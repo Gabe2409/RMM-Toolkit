@@ -123,6 +123,22 @@
 
   "expectedLsaAuthenticationPackages": ["msv1_0"],
 
+  "_knownAttacksComment": "Attacks with a name. clientIds and folders are compared exactly, everything else is a pattern: hosts = addresses, tasks and runValues = names of scheduled tasks and startup entries, processes = running programs, commands = the command line of a ScreenConnect client, events = lines from the event logs. Sources: Huntress, ConnectWise, Beazley and Field Effect, November 2026.",
+  "knownAttacks": [
+    {
+      "name": "SCKit worm (RelayTrap)",
+      "advice": "It spreads through ScreenConnect, from support companies to their customers. Do not clean this PC through a ScreenConnect session, work at the PC itself, and keep it off the network until it is clean. It switches the support company's own ScreenConnect client to manual start. It also steals signed-in browser sessions: whoever worked on this PC remotely should sign out everywhere, change passwords and check their own ScreenConnect server.",
+      "clientIds": ["2588ef5c15954b10", "ed630cc2c873b091", "de362a425905bcc4"],
+      "hosts": ["^185\\.99\\.255\\.28$", "^155\\.94\\.150\\.39$"],
+      "tasks": ["^TrapWatch$"],
+      "runValues": ["^RelayTrap"],
+      "folders": ["%ProgramData%\\RelayTrap"],
+      "processes": ["^RelayTrap(\\.exe)?$"],
+      "commands": ["[?&]c=Exploited\\d"],
+      "events": ["[?&]c=Exploited\\d", "\\((2588ef5c15954b10|ed630cc2c873b091|de362a425905bcc4)\\)", "\\\\RelayTrap\\\\"]
+    }
+  ],
+
   "knownBadHosts": [
     "_comment: add callback hostnames from confirmed incidents here, one per string, exact match or regex"
   ],

@@ -124,7 +124,7 @@ function Get-JobSummary {
     $job.Ask = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Browser' -and $_.Severity -eq 'Medium' -and -not (Get-FindingFix $_) } | ForEach-Object { [string]$_.Title } | Select-Object -First 8)
     $all = $scans; $found = @($all | ForEach-Object { $_.Findings })
     $job.SomeoneIn = [bool](@($scans | ForEach-Object { $_.Instances } | Where-Object { $_ -and -not $_.Trusted }).Count -or @($scans | ForEach-Object { $_.Tools } | Where-Object { $_ -and $_.Severity -eq 'High' }).Count -or
-                            @($found | Where-Object { $_ -and $_.Severity -eq 'High' -and $_.Category -in 'Hiding', 'Windows remote access' }).Count)
+                            @($found | Where-Object { $_ -and $_.Severity -eq 'High' -and $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }).Count)
     $told = @($scans | Where-Object { @(Get-Prop $_ 'Story' | Where-Object { $_ }).Count })[0]
     $job.Story = @(Get-Prop $told 'Story' | Where-Object { $_ })
     $job.Sessions = @($job.Scan.Sessions | Where-Object { $_ })

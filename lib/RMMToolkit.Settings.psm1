@@ -25,17 +25,6 @@ function Get-SidUser([string]$Sid) {
     return $Sid
 }
 
-function Test-ManagedPC {
-    # Run by a company (domain or device management)? Then policies are its business, not a sign of trouble.
-    $c = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
-    if ($c -and $c.PartOfDomain) { return $true }
-    foreach ($n in (Get-RegSubKeyNames HKLM 'SOFTWARE\Microsoft\Enrollments')) {
-        $v = Get-RegValues HKLM "SOFTWARE\Microsoft\Enrollments\$n"
-        if ($v -and $v['ProviderID'] -and $v['UPN']) { return $true }
-    }
-    return $false
-}
-
 # ---------------------------------------------------------------------------
 # Commands somebody was told to paste ("press Windows+R, paste, press Enter")
 # ---------------------------------------------------------------------------
@@ -247,7 +236,9 @@ function Get-LockoutFindings {
                      @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', 'DisableRegistryTools', 'The registry editor'),
                      @('SOFTWARE\Policies\Microsoft\Windows\System', 'DisableCMD', 'The command prompt'),
                      @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoControlPanel', 'Settings and Control Panel'),
-                     @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoRun', 'The Run box'))) {
+                     @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoRun', 'The Run box'),
+                     @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'DisallowRun', 'Starting certain programs'),
+                     @('SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'RestrictRun', 'Starting most programs'))) {
         $v = & $Read $Hive "$Prefix$($x[0])"
         if (-not $v -or -not $v[$x[1]]) { continue }
         New-SettingFinding $(if ($Managed) { 'Info' } else { 'High' }) 'Protection' "$($x[2]) is blocked ($User)" $(if ($Managed) { 'Set by this company.' } else { "$($x[1]) = $($v[$x[1]]). Scammers and malware do this so nobody can stop them." }) `
@@ -287,10 +278,35 @@ function Get-ProtectionFindings {
     }
 }
 
+function Get-BlockRuleFindings {
+    <#
+        Pure except for -Read and -Keys. Rules (software restriction, AppLocker) that keep Windows'
+        own tools or an antivirus from starting. Worms add them so that nobody can clean up. Rules
+        that block other programs are normal: protection programs use them too.
+    #>
+    param([scriptblock]$Read = { param($h, $p) Get-RegValues $h $p }, [scriptblock]$Keys = { param($h, $p) Get-RegSubKeyNames $h $p }, [bool]$Managed)
+    $tools = '(^|[\\/*])(powershell|pwsh|cmd|taskmgr|regedit|reg|msconfig|mmc|msiexec|schtasks|sc|net|netsh|MpCmdRun|MsMpEng|SecurityHealth\w*|mbam\w*|mbsetup\w*|MBSetup|adwcleaner\w*|autoruns\w*|procexp\w*|ScreenConnect[\w.]*)(\.(exe|\*))?$|Windows Defender|Malwarebytes|\\(ESET|Avast|AVG|Bitdefender|Kaspersky|Norton|McAfee|Sophos)'
+    $hit = [ordered]@{}; $changes = @(); $lock = $false; $pol = 'SOFTWARE\Policies\Microsoft\Windows'
+    foreach ($id in (& $Keys 'HKLM' "$pol\Safer\CodeIdentifiers\0\Paths")) {
+        $p = "$pol\Safer\CodeIdentifiers\0\Paths\$id"; $v = & $Read 'HKLM' $p
+        if ($v -and [string]$v['ItemData'] -match $tools) { $hit[[string]$v['ItemData']] = $true; $changes += @{ Hive = 'HKLM'; Path = $p; Name = 'ItemData'; To = $null } }
+    }
+    foreach ($kind in 'Exe', 'Msi', 'Script') {
+        foreach ($id in (& $Keys 'HKLM' "$pol\SrpV2\$kind")) {
+            $v = & $Read 'HKLM' "$pol\SrpV2\$kind\$id"
+            if ($v -and [string]$v['Value'] -match 'Action="Deny"') { foreach ($m in [regex]::Matches([string]$v['Value'], '<FilePathCondition\s+Path="([^"]+)"')) { if ($m.Groups[1].Value -match $tools) { $hit[$m.Groups[1].Value] = $true; $lock = $true } } }
+        }
+    }
+    if (-not $hit.Count) { return }
+    $names = @($hit.Keys | Select-Object -First 8) -join ', '; if ($hit.Count -gt 8) { $names += " and $($hit.Count - 8) more" }
+    New-SettingFinding $(if ($Managed) { 'Info' } else { 'Medium' }) 'Protection' "Rules keep these from starting: $names" $(if ($Managed) { 'Set by this company.' } else { "Worms do this so that nobody can clean up; some protection programs do it too.$(if ($lock) { ' Part of it are AppLocker rules: remove those in Local Security Policy (secpol.msc) or from the management that set them.' })" }) `
+        $(if (-not $Managed -and $changes) { New-Fix -Kind 'Registry' -Target "HKLM\$pol\Safer" -Value ($changes.Path -join '|') -Text 'Take these rules away (works after a restart)' -Data @{ Changes = $changes } })
+}
+
 function Get-SettingFindings {
-    # All of the above for this PC and every user
+    # All of the above for this PC and every user. Needs RMMToolkit.Hidden.psm1.
     param($Watchlist)
-    $managed = Test-ManagedPC
+    $managed = Test-ManagedPC -Watchlist $Watchlist
     $read = { param($h, $p) Get-RegValues $h $p }
     $hosts = Get-HostsPath
     if ($hosts -notlike "$env:SystemRoot\*") {
@@ -304,6 +320,7 @@ function Get-SettingFindings {
     $inet = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings'
     Get-BrowserPolicyFindings -Read $read -Hive HKLM -Managed $managed
     Get-LockoutFindings -Read $read -Hive HKLM -Managed $managed
+    Get-BlockRuleFindings -Managed $managed
     foreach ($sid in (Get-UserHiveSids)) {
         $user = Get-SidUser $sid
         Get-ProxyFindings -Values (Get-RegValues HKU "$sid\$inet") -Hive HKU -Path "$sid\$inet" -User $user
@@ -363,6 +380,7 @@ function Test-UnwantedFile {
     param([string]$Path, $Config)
     $w = $Config.Watchlist; $name = ($Path -split '\\')[-1]
     if (Get-HelperKind $name $w) { return $true }
+    if (@(Get-Prop $w 'knownAttacks' | ForEach-Object { Get-Prop $_ 'folders' } | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_) -ieq $Path }).Count) { return $true }
     if ([IO.Directory]::Exists($Path)) { return $false }
     $dir = [IO.Path]::GetDirectoryName($Path).TrimEnd('\')
     if (@($w.suspiciousDropLocations | Where-Object { $_.TrimEnd('\') -ieq $dir }).Count -and (Test-PatternMatch -Text $name -Patterns @($w.suspiciousDropFileNames))) { return $true }
@@ -440,6 +458,7 @@ function Get-FixCandidates {
     foreach ($w in $d['Wmi']) { foreach ($x in $w.Consumers) { & $give (New-WmiFix $x) "Hidden WMI startup: $($x.Name)" } }
     foreach ($x in $d['BuiltIn']) { & $give (Get-Prop $x 'Fix') $x.Title }
     foreach ($x in $d['Settings']) { & $give $x.Fix $x.Title }
+    foreach ($x in $d['Hidden']) { & $give (New-HiddenStartFix $x) (Get-HiddenStartTitle $x) }
     foreach ($x in $d['Browser']) { & $give $(if ($x.Kind -eq 'notifications') { New-NotifyFix $x } else { New-ExtensionFix $x }) "$($x.Browser) $(if ($x.Kind -eq 'notifications') { 'notifications from' } else { 'extension' }) $($x.Name) ($($x.User))" }
     $def = @($d['Defender'])[0]
     if ($def) {
@@ -463,6 +482,7 @@ function Get-FixWork {
         Accounts = { Get-LocalAdminInventory }
         BuiltIn  = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
         Settings = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
+        Hidden   = { param($Watchlist) Get-HiddenStarts -Watchlist $Watchlist -All }
         Browser  = { Get-BrowserItems }
     }
 }
