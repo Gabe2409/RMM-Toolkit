@@ -617,7 +617,10 @@ function Remove-OneTrace {
     param([Parameter(Mandatory)]$Trace, [string[]]$Settings = @())
     switch ($Trace.Kind) {
         'Firewall rule'       { Remove-NetFirewallRule -Name $Trace.Value -ErrorAction Stop }
-        'Antivirus exclusion' { $a = @{ $Trace.Value = $Trace.Name }; Remove-MpPreference @a -ErrorAction Stop }
+        'Antivirus exclusion' {
+            $a = @{ $Trace.Value = $Trace.Name }
+            for ($try = 1; ; $try++) { try { Remove-MpPreference @a -ErrorAction Stop; break } catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds 2 } }      # no answer while Defender updates itself
+        }
         'Driver package'      { $r = & "$env:SystemRoot\System32\pnputil.exe" /delete-driver $Trace.Value /uninstall /force 2>&1; if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil exit $LASTEXITCODE $((@($r) -join ' ').Trim())" } }
         'Driver'              { & "$env:SystemRoot\System32\sc.exe" stop $Trace.Name *> $null; $r = & "$env:SystemRoot\System32\sc.exe" delete $Trace.Name 2>&1; if ($LASTEXITCODE -notin 0, 1060, 1072) { throw "$r" }; if ($LASTEXITCODE -eq 1072 -or (Test-TracePresent $Trace)) { $script:AtRestart.Add("service:$($Trace.Name)") } }
         'Printer'             { Remove-Printer -Name $Trace.Name -ErrorAction Stop; if ($Trace.Detail) { Remove-PrinterDriver -Name $Trace.Detail -ErrorAction SilentlyContinue } }

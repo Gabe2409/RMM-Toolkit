@@ -225,9 +225,20 @@ function Get-SystemTraces {
 
 function Get-ExclusionTraces {
     # Folders and programs Microsoft Defender was told to ignore. Readable by administrators only.
-    if (-not (Get-Command Get-MpPreference -ErrorAction SilentlyContinue)) { return }
-    try { $p = Get-MpPreference -ErrorAction Stop } catch { return }
-    foreach ($k in 'ExclusionPath', 'ExclusionProcess') { foreach ($x in @($p.$k | Where-Object { $_ -and $_ -notlike 'N/A*' })) { New-Trace 'Antivirus exclusion' $x ([Environment]::ExpandEnvironmentVariables($x).TrimEnd('\', '*')) '' $k } }
+    $p = $null
+    if (Get-Command Get-MpPreference -ErrorAction SilentlyContinue) { try { $p = Get-MpPreference -ErrorAction Stop } catch { $p = $null } }
+    if (-not $p) {      # off because another antivirus is in charge: its old exclusions do nothing
+        $service = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Services\WinDefend'
+        if (-not $service -or $service['Start'] -ne 2) { return }
+    }
+    $keys = @{ ExclusionPath = 'Paths'; ExclusionProcess = 'Processes' }
+    foreach ($k in 'ExclusionPath', 'ExclusionProcess') {
+        # Defender doesn't answer while it updates itself; its settings are in the registry as well
+        $list = if ($p) { $p.$k } else { $v = Get-RegValues HKLM "SOFTWARE\Microsoft\Windows Defender\Exclusions\$($keys[$k])"; if ($v) { $v.Keys } }
+        foreach ($x in @($list | Where-Object { $_ -and $_ -notlike 'N/A*' })) {
+            New-Trace 'Antivirus exclusion' $x ([Environment]::ExpandEnvironmentVariables($x).TrimEnd('\', '*')) '' $k
+        }
+    }
 }
 
 # ---------------------------------------------------------------------------

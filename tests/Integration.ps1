@@ -262,7 +262,7 @@ Check (-not (Get-NetFirewallRule -Name 'rmmtk-mesh' -ErrorAction SilentlyContinu
 Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties['Notes']) 'tools removal: startup entry through a shortcut gone'
 Check (-not (Test-Path $menu)) 'tools removal: shortcut and its empty Start menu folder gone'
 Check ((Test-Path "Registry::$cls\CLSID\$guidKeep") -and (Test-Path "Registry::$lm\SOFTWARE\Open Source\Something Else")) 'tools removal: components and settings of other programs kept'
-if ($defender) { Check (@((Get-MpPreference).ExclusionPath) -notcontains $meshDir) 'tools removal: antivirus exclusion gone' }
+if ($defender) { Check (-not (Get-RegValues HKLM 'SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths').ContainsKey($meshDir)) 'tools removal: antivirus exclusion gone' }
 Check ((Test-Path "$env:SystemDrive\rmmtk-linked2\c.txt") -and (Get-Acl "$env:SystemDrive\rmmtk-linked2\c.txt").Sddl -eq $aclBefore) 'tools removal: data behind a link in a locked folder keeps its content and permissions'
 if ($otherSid) {
     Check (-not (Test-Path "Registry::HKEY_USERS\$otherSid.rmmtk")) 'tools removal: closes the registry of the user who is not signed in'
