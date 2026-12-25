@@ -7,19 +7,19 @@ on:
     paths: ['lib/**', '*.ps1', 'config/rmm-signatures.json', 'tests/Restart.ps1', 'tests/vm/**', '.github/workflows/restart.yml']
   workflow_dispatch:
     inputs:
-      quick: { description: 'Only the window and the restarts', type: boolean, default: false }
+      only: { description: 'Only these, for example: probe, window, fixes, restart (empty = everything)', type: string, default: '' }
 
 permissions:
   contents: read
 
 concurrency:
-  group: restart-${{ github.ref }}
+  group: restart-${{ github.ref }}-${{ inputs.only }}
   cancel-in-progress: true
 
 jobs:
   windows-10-generation:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 105
     env:
       # From https://www.microsoft.com/en-us/evalcenter/download-windows-server-2019 (VHD, 64-bit, English)
       DISK: https://go.microsoft.com/fwlink/p/?linkid=2195334&clcid=0x409&culture=en-us&country=us
@@ -34,7 +34,7 @@ jobs:
           wait $load; qemu-img info -f vpc /mnt/vm/windows.vhd
       - name: Test, restart, test
         env:
-          QUICK: ${{ inputs.quick }}
+          ONLY: ${{ inputs.only }}
         run: tests/vm/run.sh /mnt/vm/windows.vhd /mnt/vm/work
       - name: Keep the pictures of the screen
         if: always()

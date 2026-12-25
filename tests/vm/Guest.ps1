@@ -20,8 +20,10 @@ function Run([string]$Name, [string[]]$Command) {
 if (-not (Test-Path $kit)) {
     # Windows runs this before the desktop is there. Prepare, restart, and test after an ordinary sign-in.
     Copy-Item (Join-Path $PSScriptRoot 'kit') $kit -Recurse; & attrib.exe -r "$kit\*" /s /d
-    Copy-Item $PSCommandPath 'C:\Guest.ps1'; [IO.File]::WriteAllText('C:\step.txt', '0'); if (Test-Path (Join-Path $PSScriptRoot 'quick.txt')) { 'x' | Set-Content C:\quick.txt }
+    Copy-Item $PSCommandPath 'C:\Guest.ps1'; [IO.File]::WriteAllText('C:\step.txt', '0'); if (Test-Path (Join-Path $PSScriptRoot 'only.txt')) { Copy-Item (Join-Path $PSScriptRoot 'only.txt') C:\only.txt }
     Register-ScheduledTask -TaskName 'rmmtk-vm' -RunLevel Highest -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Guest.ps1') -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2)) | Out-Null
+    # No updates: after an hour the restart would install years of them and never come back in time
+    & reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' /v NoAutoUpdate /t REG_DWORD /d 1 /f | Out-Null; foreach ($s in 'wuauserv', 'UsoSvc') { & sc.exe stop $s | Out-Null; & sc.exe config $s start= disabled | Out-Null }
     & reg.exe add 'HKCU\SOFTWARE\Microsoft\ServerManager' /v DoNotOpenServerManagerAtLogon /t REG_DWORD /d 1 /f | Out-Null
     $os = Get-CimInstance Win32_OperatingSystem; $net = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full').Version
     Say 'info.txt' "$($os.Caption) $($os.Version), PowerShell $($PSVersionTable.PSVersion), .NET $net, virus protection on: $(try { (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' })"
@@ -30,8 +32,9 @@ if (-not (Test-Path $kit)) {
 $step = [int](Get-Content C:\step.txt)
 if ($step -eq 0) {
     for ($i = 0; $i -lt 60 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 20
-    $quick = Test-Path C:\quick.txt      # only the window and the restarts
-    foreach ($t in @('probe', "$kit\tests\vm\Probe.ps1"), @('window', "$kit\tests\Run-Guarded.ps1", 'Window.ps1'), @('unit', "$kit\tests\Run-Tests.ps1"), @('fixes', "$kit\tests\Run-Guarded.ps1", 'Fixes.ps1'), @('awkward', "$kit\tests\Run-Guarded.ps1", 'Awkward.ps1'), @('end-to-end', "$kit\tests\Run-Guarded.ps1", 'Integration.ps1')) { if ($quick -and $t[0] -notin 'probe', 'window') { continue }; [void](Run $t[0] $t[1..9]) }
+    $only = @(if (Test-Path C:\only.txt) { (Get-Content -Raw C:\only.txt).Trim() -split '\s*,\s*' })      # empty = everything
+    foreach ($t in @('probe', "$kit\tests\vm\Probe.ps1"), @('window', "$kit\tests\Run-Guarded.ps1", 'Window.ps1'), @('unit', "$kit\tests\Run-Tests.ps1"), @('fixes', "$kit\tests\Run-Guarded.ps1", 'Fixes.ps1'), @('awkward', "$kit\tests\Run-Guarded.ps1", 'Awkward.ps1'), @('end-to-end', "$kit\tests\Run-Guarded.ps1", 'Integration.ps1')) { if ($only.Count -and $only -notcontains $t[0]) { continue }; if (Run $t[0] $t[1..9]) { 'x' | Set-Content C:\bad.txt } }
+    if ($only.Count -and $only -notcontains 'restart') { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
     $step = 1
 }
 $code = Run "restart-$step" @("$kit\tests\Restart.ps1", '-Step', "$step")

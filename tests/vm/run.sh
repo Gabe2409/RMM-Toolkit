@@ -6,7 +6,7 @@ vhd=$(realpath "$1"); mkdir -p "$2"; work=$(realpath "$2"); here=$(cd "$(dirname
 mkdir -p "$work/cd" "$work/out" "$work/shots"
 password="Aa1-$(openssl rand -hex 12)"
 sed "s/@PASSWORD@/$password/g" "$here/Unattend.xml" > "$work/cd/Unattend.xml"
-cp "$here/Guest.ps1" "$work/cd/"; if [ "${QUICK:-}" = true ]; then echo x > "$work/cd/quick.txt"; fi
+cp "$here/Guest.ps1" "$work/cd/"; if [ -n "${ONLY:-}" ]; then echo "$ONLY" > "$work/cd/only.txt"; fi
 git -C "$root" archive --prefix=kit/ HEAD | tar -x -C "$work/cd"
 genisoimage -quiet -allow-limited-size -J -joliet-long -r -V RMMTK -o "$work/cd.iso" "$work/cd"
 qemu-img create -q -f qcow2 -b "$vhd" -F vpc "$work/disk.qcow2"
@@ -17,7 +17,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 8G -machine pc -rtc 
   -nic user,model=e1000 -vga std -display none -monitor unix:"$work/monitor",server,nowait & vm=$!
 trap 'kill $vm $server 2>/dev/null || true' EXIT
 
-for ((i = 0; i < 240; i++)); do                       # 60 minutes at most
+for ((i = 0; i < 300; i++)); do                       # 75 minutes at most
   sleep 15
   [ -f "$work/out/done" ] && break
   kill -0 $vm 2>/dev/null || { echo "The virtual machine stopped by itself"; break; }

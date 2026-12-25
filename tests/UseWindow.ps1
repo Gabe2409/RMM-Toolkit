@@ -1,12 +1,66 @@
 # Shared by Integration.ps1 and Window.ps1. Needs $root (the toolkit's folder).
-# Clicks through the real window from outside, the way a person would (UI Automation)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# Clicks through the real window from outside, the way a person would (UI Automation).
+# Through Windows' own interface: the one that comes with .NET sees nothing inside a window on Windows 10 1809.
+if (-not ('Rmmtk.El' -as [type])) {
+    # Windows brings the description of that interface along, in the file itself
+    $uiaLib = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) "rmmtk-uia-$PID.dll"
+    Add-Type -TypeDefinition @"
+using System; using System.IO; using System.Reflection; using System.Runtime.InteropServices;
+namespace Rmmtk {
+    public class Tlb : ITypeLibImporterNotifySink {
+        [DllImport("oleaut32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] static extern void LoadTypeLibEx(string file, int kind, [MarshalAs(UnmanagedType.Interface)] out object lib);
+        public void ReportEvent(ImporterEventKind kind, int code, string text) { }
+        public Assembly ResolveRef(object lib) { return null; }
+        public static void Make(string from, string to) {
+            object lib; LoadTypeLibEx(from, 2, out lib);
+            new TypeLibConverter().ConvertTypeLibToAssembly(lib, to, TypeLibImporterFlags.None, new Tlb(), null, null, "UIAutomationClientLib", null).Save(Path.GetFileName(to));
+        }
+    }
+}
+"@
+    [Rmmtk.Tlb]::Make("$env:SystemRoot\System32\UIAutomationCore.dll", $uiaLib)
+    $uiaHow = New-Object CodeDom.Compiler.CompilerParameters; $uiaHow.GenerateInMemory = $true; $uiaHow.CompilerOptions = "/link:`"$uiaLib`""; [void]$uiaHow.ReferencedAssemblies.Add('System.dll')
+    Add-Type -CompilerParameters $uiaHow -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using UIAutomationClientLib;
+namespace Rmmtk {
+    public class El {      // one element on the screen
+        static readonly IUIAutomation ui = new CUIAutomation();
+        readonly IUIAutomationElement e;
+        El(IUIAutomationElement x) { e = x; }
+        public static El Root() { return new El(ui.GetRootElement()); }
+        El First(int prop, object value, bool children) {
+            try { IUIAutomationElement x = e.FindFirst(children ? TreeScope.TreeScope_Children : TreeScope.TreeScope_Descendants, ui.CreatePropertyCondition(prop, value)); return x == null ? null : new El(x); }
+            catch (COMException) { return null; }      // gone, or not ready yet
+        }
+        public El Find(string how, string value, bool children) { return First(how == "id" ? 30011 : how == "name" ? 30005 : 30012, value, children); }
+        public El Find(string how, string value) { return Find(how, value, false); }
+        public El Row() { return First(30003, 50007, true); }
+        public El[] All(bool children) {
+            List<El> list = new List<El>();
+            try { IUIAutomationElementArray a = e.FindAll(children ? TreeScope.TreeScope_Children : TreeScope.TreeScope_Descendants, ui.CreateTrueCondition()); for (int i = 0; i < a.Length; i++) list.Add(new El(a.GetElement(i))); } catch (COMException) { }
+            return list.ToArray();
+        }
+        public string Name { get { try { return e.CurrentName ?? ""; } catch (COMException) { return ""; } } }
+        public string Id { get { try { return e.CurrentAutomationId ?? ""; } catch (COMException) { return ""; } } }
+        public string Class { get { try { return e.CurrentClassName ?? ""; } catch (COMException) { return ""; } } }
+        public string Framework { get { try { return e.CurrentFrameworkId ?? ""; } catch (COMException) { return ""; } } }
+        public int Kind { get { try { return e.CurrentControlType; } catch (COMException) { return 0; } } }
+        public int ProcessId { get { try { return e.CurrentProcessId; } catch (COMException) { return 0; } } }
+        public void Press() { ((IUIAutomationInvokePattern)e.GetCurrentPattern(10000)).Invoke(); }
+        public void Toggle() { ((IUIAutomationTogglePattern)e.GetCurrentPattern(10015)).Toggle(); }
+        public void Select() { ((IUIAutomationSelectionItemPattern)e.GetCurrentPattern(10010)).Select(); }
+        public void Type(string text) { ((IUIAutomationValuePattern)e.GetCurrentPattern(10002)).SetValue(text); }
+        public string Text { get { IUIAutomationValuePattern v = e.GetCurrentPattern(10002) as IUIAutomationValuePattern; return v == null ? Name : v.CurrentValue; } }
+    }
+}
+"@
+}
 function Show-WhyNoWindow($Process) {
     # What is there instead: a message box, a crash, or just a slow PC
-    $Process.Refresh(); $all = [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)
+    $Process.Refresh(); $all = [Rmmtk.El]::Root().All($true)
     Write-Host "  NO WINDOW: session $([Diagnostics.Process]::GetCurrentProcess().SessionId), interactive $([Environment]::UserInteractive); program $(if ($Process.HasExited) { "ended with $($Process.ExitCode)" } else { "runs, $([int]$Process.TotalProcessorTime.TotalSeconds) s of work, title '$($Process.MainWindowTitle)'" })"
-    Write-Host "  WINDOWS OPEN: $(@($all | ForEach-Object { $e = $_; try { "'$($e.Current.Name)' ($($e.Current.ClassName), $((Get-Process -Id $e.Current.ProcessId).Name))" } catch { } }) -join '; ')"
-    foreach ($e in $all) { try { if ($e.Current.ProcessId -eq $Process.Id -and $e.Current.ClassName -eq '#32770') { Write-Host "  IT SAYS: $(@($e.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')" } } catch { } }
+    Write-Host "  WINDOWS OPEN: $(@($all | ForEach-Object { "'$($_.Name)' ($($_.Class), $((Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).Name))" }) -join '; ')"
+    foreach ($e in $all) { if ($e.ProcessId -eq $Process.Id -and $e.Class -eq '#32770') { Write-Host "  IT SAYS: $(@($e.All($false) | ForEach-Object { $_.Name } | Where-Object { $_ }) -join ' | ')" } }
     $said = "$env:TEMP\rmmtk-window-said.txt"
     $try = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardError $said -RedirectStandardOutput "$said.out" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$env:TEMP\rmmtk-nothing`" -SavePicture `"$env:TEMP\rmmtk-window.png`""
     if (-not $try.WaitForExit(120000)) { & taskkill.exe /PID $try.Id /T /F *> $null; Write-Host '  Drawing it without showing it did not finish in 2 minutes' } else { Write-Host "  Drawing it without showing it: exit $($try.ExitCode), picture $(Test-Path "$env:TEMP\rmmtk-window.png")" }
@@ -16,23 +70,22 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
     if ((Get-Content -Raw "$root\lib\RMMToolkit.Common.psm1") -match "function Get-ToolkitVersion { '([\d.]+)' }") { $version = $Matches[1] }
     $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
     try {
-        $find = { param($from, $prop, $value, $scope) $from.FindFirst($scope, (New-Object Windows.Automation.PropertyCondition($prop, $value))) }
-        $id = [Windows.Automation.AutomationElement]::AutomationIdProperty
         $win = $null
-        for ($i = 0; $i -lt 180 -and -not $win -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit $version - $env:COMPUTERNAME" 'Children' }
+        for ($i = 0; $i -lt 180 -and -not $win -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $win = [Rmmtk.El]::Root().Find('name', "RMM Toolkit $version - $env:COMPUTERNAME", $true) }
         if (-not $win) { Show-WhyNoWindow $p; throw 'the window did not open' }
         if ($i -gt 40) { Write-Host "  The window took $([int]($i / 2)) s to open" }
-        $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { [string]$e.Current.Name } else { '' } }
-        $click = { param($name) $e = & $find $win $id $name 'Descendants'; if (-not $e) { & $show; throw "the window has no $name" }; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        # One element by its name in the layout, or by what is written on it
+        $part  = { param($value, $how = 'id') $e = $win.Find($how, $value); if (-not $e) { & $show; throw "the window has no $value" }; $e }
+        $text  = { param($name) $e = $win.Find('id', $name); if ($e) { $e.Name } else { '' } }
+        $click = { param($name) (& $part $name).Press() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
         # A question of the window: 1 = OK, 2 = Cancel, 6 = Yes, 7 = No
-        $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = & $find $win ([Windows.Automation.AutomationElement]::ClassNameProperty) '#32770' 'Descendants'; if ($box) { $b = & $find $box $id "$button" 'Descendants'; if ($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } } }; $false }
+        $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = $win.Find('class', '#32770'); if ($box) { $b = $box.Find('id', "$button"); if ($b) { $b.Press(); return $true } } }; $false }
         # What a person would see, for when a step fails
         $show  = {
-            $all = $win.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
-            Write-Host "  ON SCREEN: $(@($all | ForEach-Object { $_.Current } | Where-Object { $_.Name -and $_.ControlType.ProgrammaticName -match 'Text|Button|TabItem|Window' } | ForEach-Object { $_.Name } | Select-Object -Unique -First 60) -join ' | ')"
-            $e = & $find $win $id 'TabLog' 'Descendants'; if ($e) { $e.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep -Milliseconds 500 }
-            $e = & $find $win $id 'TxtLog' 'Descendants'; if ($e) { try { Write-Host "  LOG: $($e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value)" } catch { Write-Host "  LOG: $($e.Current.Name)" } }
+            Write-Host "  ON SCREEN: $(@($win.All($false) | Where-Object { $_.Name -and $_.Kind -in 50000, 50019, 50020, 50032 } | ForEach-Object { $_.Name } | Select-Object -Unique -First 60) -join ' | ')"
+            $e = $win.Find('id', 'TabLog'); if ($e) { $e.Select(); Start-Sleep 1 }
+            $e = $win.Find('id', 'TxtLog'); if ($e) { Write-Host "  LOG: $($e.Text)" }
         }
         $failed = $script:fail
         & $Steps
