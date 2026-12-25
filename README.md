@@ -240,6 +240,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
 - `installed-programs.csv`, `recent-programs.csv` (new programs and scripts in user folders)
 - `recent-opened.csv`: files Windows recorded as opened, names only; the files are not read
+- `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail
 - removals and fixes add `actions.csv`, `cleanup-summary.txt` and `evidence\`; fixes keep the way back in `evidence\undo\`
 - `result.json`: what the window reads
@@ -249,7 +250,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - **Another remote tool:** add a block to `config\rmm-signatures.json`; the fields are explained at the
   top of the file. Folder rules that are too broad are refused when the toolkit starts.
 - **Newer catalogue:** `.\tools\Update-RmmCatalog.ps1`, then run the tests.
-- **New bait wording or hiding tool:** `lureFileNames`, `hidingToolFiles`. Leave out everyday words such
+- **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
+  `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
   as "setup" or "update".
 - **New check:** add a read-only function to a module and a line to `$work` in `RMM-Triage.ps1`, so it
   is read alongside the others.
@@ -257,15 +259,17 @@ A ScreenConnect **server** on the PC is reported and never touched.
 ### Tests
 
 GitHub Actions runs these on throw-away machines: Windows 11, Server 2022 and Server 2025 for the fake tools,
-Server 2025 for real tools and everyday software. Only the first test is safe on your own PC.
+Server 2025 for real tools and everyday software, and Server 2019, which has the same core as Windows 10, in a
+virtual machine that can restart. Only the first test is safe on your own PC.
 
 | Test | What it does |
 |---|---|
 | `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
 | `tests\Fixes.ps1` | Plants 21 changed settings, back doors and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
-| `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, broken WMI. |
+| `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, another program holding a user's registry open, broken WMI. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
+| `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
 | `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |
 
@@ -273,7 +277,7 @@ Server 2025 for real tools and everyday software. Only the first test is safe on
 
 Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`
 and get both into `main`. Then open **Actions > release** on GitHub and press **Run workflow**, or push a tag such as
-`v2.1.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
+`v2.2.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
 
 ## Working with endpoint protection
 
