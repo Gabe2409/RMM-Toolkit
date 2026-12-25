@@ -14,7 +14,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-it'; Remove-Item $outRoot -Recurse -Force -ErrorAction SilentlyContinue
 $script:fail = 0
 Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -DisableNameChecking
-function Check([bool]$Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
+function Check($Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 function Invoke-Toolkit([string]$Script, [string]$Arguments) {
     $progress = Join-Path $env:TEMP "rmmtk-progress-$([guid]::NewGuid().ToString('N')).txt"
     $before = @(Get-ChildItem $outRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })

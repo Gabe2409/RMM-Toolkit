@@ -25,4 +25,6 @@ foreach ($m in 'Common', 'Report', 'JobFile') { try { Import-Module "$root\lib\R
 try { [void](Import-ToolkitConfig -ConfigDir "$root\config"); Write-Host 'PASS  configuration loads' } catch { $bad++; Write-Host "FAIL  configuration: $($_.Exception.Message) $($_.ScriptStackTrace)" }
 # The way Toolkit-GUI.ps1 does it, in a program of its own
 try { $xml = New-Object Xml.XmlDocument; $xml.Load("$root\ui\MainWindow.xaml"); $w = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xml)); Write-Host "PASS  the way the toolkit loads it: $($w.Title)" } catch { $bad++; $x = $_.Exception; while ($x) { Write-Host "  $($x.GetType().Name): $($x.Message)"; $x = $x.InnerException }; Write-Host 'FAIL  the way the toolkit loads it' }
+# Can the tests see what is in the window? Tried with both kinds of threads.
+foreach ($t in '-STA', '-MTA') { & powershell.exe $t -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\ProbeWindow.ps1" }
 if ($bad) { exit 1 } else { Write-Host 'All checks passed'; exit 0 }

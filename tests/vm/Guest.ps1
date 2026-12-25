@@ -7,10 +7,15 @@ $host1 = 'http://10.0.2.2:8099'; $kit = 'C:\kit'; $env:RMMTK_THROWAWAY_PC = 'yes
 function Send([string]$Name, [string]$File) { for ($i = 0; $i -lt 10; $i++) { try { Invoke-WebRequest "$host1/$Name" -Method Put -InFile $File -UseBasicParsing | Out-Null; return } catch { Start-Sleep 3 } } }
 function Say([string]$Name, [string]$Text) { $Text | Set-Content "C:\say.txt" -Encoding UTF8; Send $Name 'C:\say.txt' }
 function Run([string]$Name, [string[]]$Command) {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File @Command *>&1 | ForEach-Object { "$_" } | Set-Content "C:\$Name.txt" -Encoding UTF8
-    $code = $LASTEXITCODE; "exit $code, $([int]$sw.Elapsed.TotalSeconds) s" | Add-Content "C:\$Name.txt" -Encoding UTF8
-    Send "$Name.txt" "C:\$Name.txt"; $code
+    # Says when it starts, and never waits longer than 15 minutes: what was printed until then comes out anyway
+    Say 'now.txt' "$(Get-Date -Format 'HH:mm:ss') starting $Name"
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $f = "C:\$Name.txt"; '' | Set-Content $f
+    $p = Start-Process powershell.exe -PassThru -NoNewWindow -RedirectStandardOutput "C:\out.txt" -RedirectStandardError "C:\err.txt" -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File ' + (@($Command | ForEach-Object { "`"$_`"" }) -join ' '))
+    $null = $p.Handle; $late = -not $p.WaitForExit(900000)
+    if ($late) { & taskkill.exe /PID $p.Id /T /F *> $null; Start-Sleep 2 }
+    $code = if ($late) { 1 } else { $p.WaitForExit(); $p.ExitCode }
+    $lines = @(Get-Content 'C:\out.txt' -ErrorAction SilentlyContinue) + @(Get-Content 'C:\err.txt' -ErrorAction SilentlyContinue | Where-Object { $_.Trim() }) + @(if ($late) { "FAIL  $Name was still busy after 15 minutes" }) + "exit $code, $([int]$sw.Elapsed.TotalSeconds) s"
+    $lines | Set-Content $f -Encoding UTF8; Send "$Name.txt" $f; $code
 }
 if (-not (Test-Path $kit)) {
     # Windows runs this before the desktop is there. Prepare, restart, and test after an ordinary sign-in.
@@ -30,6 +35,7 @@ if ($step -eq 0) {
     $step = 1
 }
 $code = Run "restart-$step" @("$kit\tests\Restart.ps1", '-Step', "$step")
-if ($step -ge 3 -or $code) { Say 'done' "$code"; Stop-Computer -Force; return }
+if ($code) { 'x' | Set-Content C:\bad.txt }       # go on: one round shows as much as possible
+if ($step -ge 3) { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
 [IO.File]::WriteAllText('C:\step.txt', "$($step + 1)")
 Restart-Computer -Force

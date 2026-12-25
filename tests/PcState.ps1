@@ -10,7 +10,7 @@ if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Se
 $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-real'
 $script:fail = 0
-function Check([bool]$Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
+function Check($Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 
 function Get-PcState {
     # One line per thing Windows knows about. Deliberately simple and independent of the toolkit.

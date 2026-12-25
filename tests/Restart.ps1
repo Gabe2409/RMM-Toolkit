@@ -16,7 +16,7 @@ $vnc = "$env:ProgramFiles\TightVNC"; $mesh = "$env:ProgramFiles\Mesh Agent"; $ba
 $uac = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services'
 function Show-Bad($Run) { $Run.Text | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED|RESTART|REMAINING|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
-function Get-Title { $script:title = ''; Use-Window $outRoot { [void](& $wait 'Restart|Check that|still there|is gone|Scan this' 30); Start-Sleep 1; $script:title = & $text 'TxtTitle' }; $script:title }
+function Get-Title { $script:title = ''; try { Use-Window $outRoot { [void](& $wait 'Restart|Check that|still there|is gone|Scan this' 30); Start-Sleep 1; $script:title = & $text 'TxtTitle' } } catch { Write-Host "  $($_.Exception.Message)" }; $script:title }
 
 # A small program that is a proper Windows service, so it really runs again after a restart
 function New-ServiceExe([string]$Path) {

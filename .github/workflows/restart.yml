@@ -29,7 +29,7 @@ jobs:
         run: |
           df -h / /mnt; sudo mkdir -p /mnt/vm; sudo chown "$USER" /mnt/vm
           curl -fsSL --retry 3 -o /mnt/vm/windows.vhd "$DISK" & load=$!
-          sudo apt-get update -qq; sudo apt-get install -yqq --no-install-recommends qemu-system-x86 qemu-utils genisoimage socat > /dev/null
+          sudo apt-get update -qq; sudo apt-get install -yqq --no-install-recommends qemu-system-x86 qemu-utils genisoimage socat tesseract-ocr > /dev/null
           sudo chmod 666 /dev/kvm
           wait $load; qemu-img info -f vpc /mnt/vm/windows.vhd
       - name: Test, restart, test

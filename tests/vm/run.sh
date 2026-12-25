@@ -23,7 +23,12 @@ for ((i = 0; i < 240; i++)); do                       # 60 minutes at most
   kill -0 $vm 2>/dev/null || { echo "The virtual machine stopped by itself"; break; }
   if ((i % 8 == 0)); then echo "screendump $work/shots/$(printf %03d $i).png -f png" | socat - unix-connect:"$work/monitor" > /dev/null || true; fi
 done
-[ -f "$work/out/done" ] || { echo "FAIL  not finished in time"; exit 1; }
+if [ ! -f "$work/out/done" ]; then
+  echo "FAIL  not finished in time. What the screen says, every 10 minutes and at the end:"
+  echo "screendump $work/shots/last.png -f png" | socat - unix-connect:"$work/monitor" > /dev/null 2>&1 || true; sleep 2
+  for f in $(ls "$work"/shots/*0.png "$work"/shots/last.png 2>/dev/null); do echo "--- $(basename "$f")"; tesseract "$f" - 2>/dev/null | grep -v '^ *$' | head -25 || true; done
+  exit 1
+fi
 echo; echo "##### Result"; tail -qn1 "$work"/out/*.txt
 if grep -h "^FAIL" "$work"/out/*.txt; then exit 1; fi
 [ "$(tr -dc 0-9 < "$work/out/done")" = 0 ]

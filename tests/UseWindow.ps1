@@ -22,8 +22,8 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
         for ($i = 0; $i -lt 180 -and -not $win -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit $version - $env:COMPUTERNAME" 'Children' }
         if (-not $win) { Show-WhyNoWindow $p; throw 'the window did not open' }
         if ($i -gt 40) { Write-Host "  The window took $([int]($i / 2)) s to open" }
-        $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { $e.Current.Name } }
-        $click = { param($name) $e = & $find $win $id $name 'Descendants'; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { [string]$e.Current.Name } else { '' } }
+        $click = { param($name) $e = & $find $win $id $name 'Descendants'; if (-not $e) { & $show; throw "the window has no $name" }; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
         # A question of the window: 1 = OK, 2 = Cancel, 6 = Yes, 7 = No
         $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = & $find $win ([Windows.Automation.AutomationElement]::ClassNameProperty) '#32770' 'Descendants'; if ($box) { $b = & $find $box $id "$button" 'Descendants'; if ($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } } }; $false }
