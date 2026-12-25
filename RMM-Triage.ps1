@@ -61,7 +61,7 @@ catch { Write-TriageLog "Config error: $($_.Exception.Message) Fix the config fi
 $wl     = $cfg.Watchlist
 $trustedHosts = @($wl.trustedTenantHosts)
 $since  = (Get-Date).AddDays(-$RecentDays)
-$findings = New-Object System.Collections.Generic.List[object]
+$findings = [System.Collections.Generic.List[object]]::new()
 
 function Save-Raw([string]$Name, $Object) { ConvertTo-Json -InputObject $Object -Depth 6 | Set-Content -Path (Join-Path $rawDir "$Name.json") -Encoding UTF8 }
 function Save-Csv([string]$Name, $Rows) { @($Rows) | Where-Object { $_ } | Export-Csv -Path (Join-Path $out "$Name.csv") -NoTypeInformation -Encoding UTF8 }
@@ -182,7 +182,7 @@ $others = @($found | Where-Object { $_.Key -ne 'screenconnect' })
 foreach ($t in $others) { $t.Controller = Get-ToolController $t; $t.SafeMode = @($t.Services | Where-Object { $safe -contains $_.Name }).Count -gt 0 }
 $newcomers = @($others | Where-Object { ($_.Running -or $_.Installed) -and -not $_.Trusted -and $_.InstalledOn -and $_.InstalledOn -ge $since.Date }).Count + $(if ($scArrived -and $scArrived -ge $since) { 1 } else { 0 })
 
-$toolRows = New-Object System.Collections.Generic.List[object]
+$toolRows = [System.Collections.Generic.List[object]]::new()
 foreach ($t in $others) {
     $r = Get-ToolRating -Tool $t -Since $since -KnownBadHosts @($wl.knownBadHosts) -Company ($newcomers -ge 2)
     $items = @(Get-ToolRemains $t)
@@ -237,7 +237,7 @@ foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
 # 5. Everything that starts by itself, one line each
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 85 'Checking what starts by itself'
-$auto = New-Object System.Collections.Generic.List[object]
+$auto = [System.Collections.Generic.List[object]]::new()
 foreach ($r in $d['RunKeys']) { $auto.Add([pscustomobject]@{ Kind = 'Startup entry'; Name = $r.Name; Command = $r.Command; Trigger = 'sign-in'; Where = $r.Location; Added = $null }) }
 foreach ($s in $d['Startup']) { $auto.Add([pscustomobject]@{ Kind = 'Startup folder'; Name = $s.Name; Command = $(if ($s.Target) { $s.Target } else { "`"$($s.Location)\$($s.Name)`"" }); Trigger = 'sign-in'; Where = $s.Location; Added = $s.LastWrite }) }
 foreach ($t in ($tasks | Where-Object { -not $_.IsMicrosoft -or $_.NetworkTrigger -or $_.Actions -match '\\(Users|ProgramData|Temp)\\' })) {
@@ -249,7 +249,7 @@ foreach ($s in ($services | Where-Object { $netServices -contains $_.Name })) { 
 
 $ownStartup = @{}   # already reported with its remote tool
 foreach ($t in $found) { foreach ($x in $t.RunKeys) { $ownStartup["Startup entry|$($x.Name)"] = $t.Name }; foreach ($x in $t.Startup) { $ownStartup["Startup folder|$($x.Name)"] = $t.Name }; foreach ($x in $t.Tasks) { $ownStartup["Scheduled task|$($x.TaskPath)$($x.TaskName)"] = $t.Name } }
-$autoRows = New-Object System.Collections.Generic.List[object]
+$autoRows = [System.Collections.Generic.List[object]]::new()
 foreach ($e in $auto) {
     $path = Get-CommandTargetPath $e.Command
     $facts = Get-FileFacts $path $since
@@ -271,7 +271,7 @@ foreach ($e in $auto) {
     $autoRows.Add([pscustomobject]@{ Kind = $e.Kind; Name = $e.Name; Trigger = $e.Trigger; Severity = $sev; Why = $why; Path = $path; Created = $(if ($facts) { $facts.Created }); Signature = $(if ($facts) { $facts.Status }); Signer = $(if ($facts) { $facts.Signer }); Command = $e.Command; Location = $e.Where })
     if ($sev) { Add-Finding $sev 'Startup' "$($e.Kind) '$($e.Name)': $why" "$($e.Command)  ($($e.Where))" }
 }
-Save-Csv 'autostart' $autoRows
+Save-Csv 'autostart' $autoRows.ToArray()
 
 $wmi = @($d['Wmi'])[0]
 foreach ($c in @(if ($wmi) { $wmi.Consumers })) {
@@ -356,7 +356,7 @@ if ($opened) { Add-Finding 'Info' 'Snooping' "$($opened.Count) files and folders
 # ---------------------------------------------------------------------------
 if ($IncludeBrowser) {
     Write-ToolkitProgress 94 'Checking browsers'
-    $browser = New-Object System.Collections.Generic.List[object]
+    $browser = [System.Collections.Generic.List[object]]::new()
     foreach ($user in (Get-UserProfileFolders)) {
         $u = ($user -split '\\')[-1]
         foreach ($b in @(@('Chrome', 'Google\Chrome'), @('Edge', 'Microsoft\Edge'), @('Brave', 'BraveSoftware\Brave-Browser'))) {
@@ -379,7 +379,7 @@ if ($IncludeBrowser) {
             }
         }
     }
-    Save-Csv 'browser' $browser
+    Save-Csv 'browser' $browser.ToArray()
 }
 
 # ---------------------------------------------------------------------------
@@ -388,6 +388,7 @@ if ($IncludeBrowser) {
 Write-ToolkitProgress 97 'Writing the reports'
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
 $first = @{ ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
+$toolRows = $toolRows.ToArray()
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
 $sorted | Select-Object Severity, Category, Vendor, Title, Detail | Export-Csv -Path (Join-Path $out 'findings.csv') -NoTypeInformation -Encoding UTF8
 $timeline = @($d['Events'] | Where-Object { $_ } | Select-Object Time, Source, User, Message) +
@@ -410,7 +411,7 @@ $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($
         elseif ($medium) { 'Go through the findings with the customer.', '' }
         else { 'Nothing to do. Keep the report on file.', '' }
 
-$s = New-Object System.Collections.Generic.List[string]
+$s = [System.Collections.Generic.List[string]]::new()
 $block = { param($title, $lines) $s.Add(''); $s.Add($title); if (@($lines).Count) { foreach ($l in $lines) { $s.Add("  $l") } } else { $s.Add('  none') } }
 $s.Add('REMOTE ACCESS SCAN - SUMMARY'); $s.Add('============================')
 $s.Add("Computer name   : $env:COMPUTERNAME$(if ($computer) { " ($($computer.Manufacturer) $($computer.Model))" })")

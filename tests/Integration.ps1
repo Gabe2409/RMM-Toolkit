@@ -18,6 +18,7 @@ function Invoke-Toolkit([string]$Script, [string]$Arguments) {
     $progress = Join-Path $env:TEMP "rmmtk-progress-$([guid]::NewGuid().ToString('N')).txt"
     $before = @(Get-ChildItem $outRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $ErrorActionPreference = 'Continue'     # error text of the script under test must not stop the test itself
     $text = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$root\$Script' -OutputRoot '$outRoot' -ProgressFile '$progress' $Arguments; exit `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     $dir = Get-ChildItem $outRoot -Directory | Where-Object { $before -notcontains $_.Name } | Select-Object -First 1

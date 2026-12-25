@@ -167,7 +167,7 @@ function New-SignatureIndex {
     $vendors = @($Signatures.vendors)
     $byField = @{}
     foreach ($f in $script:SignatureFields) {
-        $alts = New-Object System.Collections.Generic.List[string]
+        $alts = [System.Collections.Generic.List[string]]::new()
         for ($i = 0; $i -lt $vendors.Count; $i++) {
             $pats = @(Get-Prop $vendors[$i] $f | Where-Object { $_ })
             foreach ($p in $pats) { Assert-Pattern $p "rmm-signatures.json, $($vendors[$i].name), $f" }
@@ -188,7 +188,7 @@ function New-CatalogIndex {
     param([Parameter(Mandatory)]$Catalog)
     $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
     $programs = @{}; $services = @{}
-    $wild = New-Object System.Collections.Generic.List[string]; $names = New-Object System.Collections.Generic.List[string]
+    $wild = [System.Collections.Generic.List[string]]::new(); $names = [System.Collections.Generic.List[string]]::new()
     $tools = @($Catalog.tools)
     for ($i = 0; $i -lt $tools.Count; $i++) {
         foreach ($p in @(Get-Prop $tools[$i] 'programs')) {
@@ -328,7 +328,7 @@ function ConvertFrom-ScreenConnectCommandLine {
     if ($CommandLine -match '\?([^"\s]*=[^"\s]*)') { $q = $Matches[1] }
     if ($q) {
         $result.RawQuery = $q
-        $custom = New-Object System.Collections.Generic.List[string]
+        $custom = [System.Collections.Generic.List[string]]::new()
         foreach ($pair in ($q -split '&')) {
             if (-not $pair) { continue }
             $kv  = $pair -split '=', 2
@@ -467,7 +467,7 @@ $script:ProfileFolders = $null
 function Get-UserProfileFolders {
     # Every user profile folder, wherever it lives (not only C:\Users)
     if ($null -ne $script:ProfileFolders) { return $script:ProfileFolders }
-    $dirs = New-Object System.Collections.Generic.List[string]
+    $dirs = [System.Collections.Generic.List[string]]::new()
     $list = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     foreach ($sid in (Get-RegSubKeyNames HKLM $list)) {
         if ($sid -notmatch '^S-1-(5-21|12-1)-') { continue }
@@ -505,7 +505,7 @@ function Get-UninstallEntries {
     [CmdletBinding()]
     param()
     $sub = 'Microsoft\Windows\CurrentVersion\Uninstall'
-    $roots = New-Object System.Collections.Generic.List[object]
+    $roots = [System.Collections.Generic.List[object]]::new()
     $roots.Add(@('HKLM', "SOFTWARE\$sub"))
     $roots.Add(@('HKLM', "SOFTWARE\WOW6432Node\$sub"))
     # No HKCU root: the current user's hive is already loaded under HKU, reading both listed it twice
@@ -637,7 +637,7 @@ function Get-ScreenConnectInstances {
 
 function Get-RunKeyEntries {
     $sub = 'Microsoft\Windows\CurrentVersion'
-    $keys = New-Object System.Collections.Generic.List[object]
+    $keys = [System.Collections.Generic.List[object]]::new()
     foreach ($p in "SOFTWARE\$sub\Run", "SOFTWARE\$sub\RunOnce", "SOFTWARE\WOW6432Node\$sub\Run", "SOFTWARE\WOW6432Node\$sub\RunOnce", "SOFTWARE\$sub\Policies\Explorer\Run") {
         $keys.Add(@('HKLM', $p, "HKLM:\$p"))
     }
@@ -721,7 +721,7 @@ function Test-WinlogonValue {
 function Get-LogonHijackEntries {
     # Winlogon Shell/Userinit that aren't the Windows defaults, and any IFEO "Debugger" redirect
     $sub = 'Microsoft\Windows NT\CurrentVersion'
-    $keys = New-Object System.Collections.Generic.List[object]
+    $keys = [System.Collections.Generic.List[object]]::new()
     $keys.Add(@('HKLM', "SOFTWARE\$sub\Winlogon"))
     foreach ($sid in (Get-UserHiveSids)) { $keys.Add(@('HKU', "$sid\SOFTWARE\$sub\Winlogon")) }
     foreach ($k in $keys) {
@@ -983,8 +983,8 @@ function Invoke-FileSweep {
     $rxDrop    = New-Object regex('\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)', $opt)
     $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
     $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
-    $out = [pscustomobject]@{ Hiding = (New-Object System.Collections.Generic.List[object]); NewPrograms = (New-Object System.Collections.Generic.List[object])
-        DropPrograms = (New-Object System.Collections.Generic.List[object]); BrowserData = (New-Object System.Collections.Generic.List[object]); Folders = 0; Files = 0; Truncated = $false }
+    $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $queue = New-Object System.Collections.Queue
     $visited = @{}
@@ -1015,6 +1015,7 @@ function Invoke-FileSweep {
         } catch { }   # folder not readable or gone meanwhile
     }
     $out.Folders = $folders; $out.Files = $files
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData') { $out.$p = $out.$p.ToArray() }
     return $out
 }
 
@@ -1081,7 +1082,7 @@ function Write-VerificationReport {
     # Shared items (ProgramData\ScreenConnect, System32 DLLs, LSA token) are kept whenever any survivor exists.
     $ids  = @($survivors | ForEach-Object { $_.ClientId } | Where-Object { $_ })
     $dirs = @($survivors | ForEach-Object { $_.InstallFolder } | Where-Object { $_ })
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     $add = { param($label, $text, $shared) $items.Add([pscustomobject]@{ Label = $label; Text = [string]$text; Shared = [bool]$shared }) }
     foreach ($x in $state.Instances)     { & $add $(if ($x.ServiceName) { "Service: $($x.ServiceName)" } else { "Running support session: $($x.ClientId)$(Get-Prop $x 'SessionId')" }) "$($x.ServiceName) ($($x.ClientId)) $(Get-Prop $x 'InstallFolder')" $false }
     foreach ($x in $state.OtherServices) { & $add "Service: $($x.Name)" $x.Name $false }
@@ -1095,7 +1096,7 @@ function Write-VerificationReport {
     foreach ($x in $state.SystemDlls)    { & $add "System DLL: $x" $x $true }
     foreach ($x in $state.LsaScreenConnect) { & $add "LSA package entry: $x" $x $true }
 
-    $remaining = New-Object System.Collections.Generic.List[string]
+    $remaining = [System.Collections.Generic.List[string]]::new()
     Write-TriageLog "--- $heading ---"
     foreach ($i in $items) {
         $kept = $survivors -and ($i.Shared -or ($ids -and (Test-InScope $i.Text $ids)) -or @($dirs | Where-Object { $i.Text -like "$_*" }).Count)
@@ -1177,7 +1178,7 @@ function Get-ToolkitGate {
     $dry = @(if ($triage) { $Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt [datetime]$triage.Time } })
     $covered = @($dry | ForEach-Object { Get-Prop $_ 'Targets' })
     $missing = @($Selected | Where-Object { $covered -notcontains $_ })
-    $why = New-Object System.Collections.Generic.List[string]
+    $why = [System.Collections.Generic.List[string]]::new()
     if (-not $triage) { $why.Add('run a scan first') }
     elseif (-not $dry -or $missing) { $why.Add($(if ($dry) { 'preview again: the selection changed' } else { 'preview the removal first' })) }
     if (-not $Disconnected) { $why.Add('confirm the network is disconnected') }

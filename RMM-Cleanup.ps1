@@ -71,7 +71,7 @@ $isAdmin = Test-IsAdmin
 Write-TriageLog "RMM-Cleanup | Host $env:COMPUTERNAME | Admin=$isAdmin | VerifyOnly=$VerifyOnly | DryRun=$DryRun"
 if (-not $isAdmin -and -not $VerifyOnly -and -not $List) { Write-TriageLog 'Must be run as Administrator. Nothing was changed.' -Level ERROR; exit 10 }
 
-$readErrors = New-Object System.Collections.Generic.List[string]
+$readErrors = [System.Collections.Generic.List[string]]::new()
 function Get-Tools {
     $snap = Get-ToolSnapshot -LibPath $lib
     foreach ($k in $snap.Errors.Keys) { Write-TriageLog "Could not read $($k): $($snap.Errors[$k])" -Level WARN; $readErrors.Add($k) }
@@ -98,7 +98,7 @@ if ($VerifyOnly -and -not $wanted) {
     $wanted = @(Get-Prop $last 'Targets' | Where-Object { $_ -and $_ -notlike 'sc:*' })
 }
 $vendors = @{}; foreach ($v in $cfg.Index.Vendors) { $vendors[$v.key] = $v }
-$targets = New-Object System.Collections.Generic.List[string]
+$targets = [System.Collections.Generic.List[string]]::new()
 foreach ($w in $wanted) {
     if ($w -eq 'screenconnect') { Write-TriageLog 'ScreenConnect is removed with ScreenConnect-Cleanup.ps1. Skipped here.' -Level WARN }
     elseif (-not $vendors.ContainsKey($w)) { Write-TriageLog "'$w' is not a tool this script can remove. Run with -List to see the keys; less common tools are removed with their own uninstaller." -Level ERROR }

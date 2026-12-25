@@ -102,11 +102,11 @@ function New-ToolRecord {
         Removable = ($Source -eq 'known' -and $Key -ne 'screenconnect')
         Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false
         InstalledOn = $null; Signer = ''; Controller = ''; SafeMode = $false
-        Services = (New-Object System.Collections.Generic.List[object]); Processes = (New-Object System.Collections.Generic.List[object])
-        Uninstall = (New-Object System.Collections.Generic.List[object]); Msi = (New-Object System.Collections.Generic.List[object])
-        Tasks = (New-Object System.Collections.Generic.List[object]); RunKeys = (New-Object System.Collections.Generic.List[object])
-        Startup = (New-Object System.Collections.Generic.List[object]); Folders = (New-Object System.Collections.Generic.List[string])
-        Files = (New-Object System.Collections.Generic.List[string]); Connections = (New-Object System.Collections.Generic.List[object])
+        Services = [System.Collections.Generic.List[object]]::new(); Processes = [System.Collections.Generic.List[object]]::new()
+        Uninstall = [System.Collections.Generic.List[object]]::new(); Msi = [System.Collections.Generic.List[object]]::new()
+        Tasks = [System.Collections.Generic.List[object]]::new(); RunKeys = [System.Collections.Generic.List[object]]::new()
+        Startup = [System.Collections.Generic.List[object]]::new(); Folders = [System.Collections.Generic.List[string]]::new()
+        Files = [System.Collections.Generic.List[string]]::new(); Connections = [System.Collections.Generic.List[object]]::new()
     }
 }
 
@@ -222,6 +222,8 @@ function Resolve-RemoteTools {
         # products register helper packages that are hidden by design.
         $visible = @($t.Uninstall | Where-Object { -not $_.SystemComponent }).Count
         $t.Hidden = -not $visible -and ($t.Uninstall.Count -gt 0 -or $t.Msi.Count -gt 0)
+        # Plain arrays for everyone else: Windows PowerShell 5.1 can fail on @(...) around a generic list
+        foreach ($p in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Folders', 'Files', 'Connections') { $t.$p = $t.$p.ToArray() }
     }
     $tools.Values
 }
@@ -303,7 +305,7 @@ function Get-ToolRating {
     param([Parameter(Mandatory)]$Tool, [datetime]$Since, [string[]]$KnownBadHosts = @(), [bool]$Company = $false)
     $recent = $Tool.InstalledOn -and $Tool.InstalledOn -ge $Since.Date
     $active = $Tool.Running -or $Tool.Installed
-    $why = New-Object System.Collections.Generic.List[string]
+    $why = [System.Collections.Generic.List[string]]::new()
     $sev = 'Low'
     if ($active) { $sev = 'Medium'; $why.Add($(if ($Tool.Running) { 'running now' } else { 'installed' })) }
     elseif ($Tool.Files.Count) { $why.Add('downloaded, not installed'); if ($recent) { $sev = 'Medium' } }
@@ -429,7 +431,7 @@ function Read-LogText {
 function Get-RemoteSessions {
     # Every remote session the PC still has a record of since -Since
     param([Parameter(Mandatory)][datetime]$Since)
-    $all = New-Object System.Collections.Generic.List[object]
+    $all = [System.Collections.Generic.List[object]]::new()
     $from = {
         param($path, $parser)
         foreach ($f in (Get-Item -Path $path -Force -ErrorAction SilentlyContinue)) { try { foreach ($s in (& $parser (Read-LogText $f.FullName) $f.FullName)) { $all.Add($s) } } catch { } }

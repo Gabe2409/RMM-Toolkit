@@ -15,13 +15,13 @@ Set-StrictMode -Version 2.0
 $script:DryRun = $true          # safe until Initialize-Removal says otherwise
 $script:ApproveAll = $false
 $script:Evidence = ''
-$script:Actions = New-Object System.Collections.Generic.List[object]
+$script:Actions = [System.Collections.Generic.List[object]]::new()
 $script:RegCount = 0
 
 function Initialize-Removal {
     param([bool]$DryRun, [bool]$Force, [Parameter(Mandatory)][string]$EvidenceFolder)
     $script:DryRun = $DryRun; $script:ApproveAll = $Force; $script:Evidence = $EvidenceFolder
-    $script:Actions = New-Object System.Collections.Generic.List[object]; $script:RegCount = 0
+    $script:Actions = [System.Collections.Generic.List[object]]::new(); $script:RegCount = 0
     New-Item -ItemType Directory -Path $EvidenceFolder -Force | Out-Null
 }
 
@@ -65,7 +65,7 @@ function Save-RegistryEvidence {
 function Save-FolderEvidence {
     # Hash and signer of every file, copies of settings and logs, and (size-limited) a zip of the folders
     param([string[]]$Folders, [switch]$SkipArchive, [long]$MaxZipBytes = 300MB)
-    $rows = New-Object System.Collections.Generic.List[object]; $size = 0; $n = 0
+    $rows = [System.Collections.Generic.List[object]]::new(); $size = 0; $n = 0
     $keep = Join-Path $script:Evidence 'settings-and-logs'
     foreach ($f in ($Folders | Where-Object { $_ })) {
         if (-not (Test-Path -LiteralPath $f)) { continue }
