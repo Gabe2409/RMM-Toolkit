@@ -265,4 +265,8 @@ Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($D
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code
+} catch {
+    # Without this, PowerShell would leave with exit code 0 as if all was well
+    Write-TriageLog "Stopped by an unexpected error: $($_.Exception.Message) ($(@($_.InvocationInfo.ScriptName -split '[\\/]')[-1]) line $($_.InvocationInfo.ScriptLineNumber)). What was done until then is listed above. Run it again." -Level ERROR
+    exit 16
 } finally { if ($isAdmin -and -not (Dismount-UserHives)) { Write-TriageLog 'The registry of a user who is not signed in is still open. Restart this PC before that user signs in.' -Level WARN } }

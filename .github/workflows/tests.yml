@@ -27,6 +27,31 @@ jobs:
       - name: Unit tests
         run: ./tests/Run-Tests.ps1
 
+  # The zip a technician downloads: build it, unpack it, scan with it, open its window
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: ./tools/Build-Release.ps1 -OutputFolder release
+      - name: Try it
+        shell: powershell
+        run: |
+          $zip = (Get-ChildItem release\*.zip).FullName; $to = 'C:\usb stick'
+          Expand-Archive $zip $to
+          Get-ChildItem $to -Recurse -File | ForEach-Object { $_.FullName }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$to\RMM-Toolkit\RMM-Triage.ps1" -OutputRoot C:\out
+          if ($LASTEXITCODE -gt 2) { throw "scan: exit $LASTEXITCODE" }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$to\RMM-Toolkit\Toolkit-GUI.ps1" -OutputRoot C:\out -SavePicture C:\out\window.png
+          if (-not (Test-Path C:\out\window.png)) { throw 'the window does not open' }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RMM-Toolkit
+          path: release
+
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:
     name: end-to-end (${{ matrix.os }})
@@ -43,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Scan, remove, verify
         shell: powershell
-        run: ./tests/Integration.ps1
+        run: ./tests/Run-Guarded.ps1 Integration.ps1
       - name: Keep the pictures of the window
         if: always()
         uses: actions/upload-artifact@v4
@@ -67,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Files in use, odd paths, no rights, killed halfway, broken WMI
         shell: powershell
-        run: ./tests/Awkward.ps1
+        run: ./tests/Run-Guarded.ps1 Awkward.ps1
 
   # Changed settings, back doors and bait: found, put right, undone again
   fixes:
@@ -84,7 +109,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Plant, scan, fix, verify, undo
         shell: powershell
-        run: ./tests/Fixes.ps1
+        run: ./tests/Run-Guarded.ps1 Fixes.ps1
 
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
@@ -103,4 +128,4 @@ jobs:
       - uses: actions/checkout@v4
       - name: The whole job through the window, offline
         shell: powershell
-        run: ./tests/Window.ps1 ${{ matrix.args }}
+        run: ./tests/Run-Guarded.ps1 Window.ps1 ${{ matrix.args }}

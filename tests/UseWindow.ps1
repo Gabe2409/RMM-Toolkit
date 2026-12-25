@@ -14,6 +14,15 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
         # A question of the window: 1 = OK, 2 = Cancel, 6 = Yes, 7 = No
         $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = & $find $win ([Windows.Automation.AutomationElement]::ClassNameProperty) '#32770' 'Descendants'; if ($box) { $b = & $find $box $id "$button" 'Descendants'; if ($b) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } } }; $false }
+        # What a person would see, for when a step fails
+        $show  = {
+            $all = $win.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+            Write-Host "  ON SCREEN: $(@($all | ForEach-Object { $_.Current } | Where-Object { $_.Name -and $_.ControlType.ProgrammaticName -match 'Text|Button|TabItem|Window' } | ForEach-Object { $_.Name } | Select-Object -Unique -First 60) -join ' | ')"
+            $e = & $find $win $id 'TabLog' 'Descendants'; if ($e) { $e.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep -Milliseconds 500 }
+            $e = & $find $win $id 'TxtLog' 'Descendants'; if ($e) { try { Write-Host "  LOG: $($e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value)" } catch { Write-Host "  LOG: $($e.Current.Name)" } }
+        }
+        $failed = $script:fail
         & $Steps
+        if ($script:fail -ne $failed) { & $show }
     } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
 }

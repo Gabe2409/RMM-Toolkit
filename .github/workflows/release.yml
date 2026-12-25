@@ -1,0 +1,27 @@
+name: release
+
+# Publishes a version: push a tag such as v2.1.0 that fits the version in RMM-Triage.ps1.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        shell: powershell
+        run: ./tests/Run-Tests.ps1
+      - name: Build
+        shell: pwsh
+        run: ./tools/Build-Release.ps1 -OutputFolder release -Tag '${{ github.ref_name }}'
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create '${{ github.ref_name }}' (Get-ChildItem release/*.zip, release/*.sha256).FullName --title 'RMM Toolkit ${{ github.ref_name }}' --notes-file release/notes.md --verify-tag

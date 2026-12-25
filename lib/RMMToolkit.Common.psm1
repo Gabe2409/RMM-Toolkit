@@ -115,7 +115,15 @@ function Split-RegPath {
     # Any way of writing a registry path -> Hive (HKLM or HKU) and Path
     param([Parameter(Mandatory)][string]$Path)
     if ($Path -notmatch '^(?:Registry::)?(HKEY_LOCAL_MACHINE|HKLM|HKEY_USERS|HKU):?\\(.+)$') { throw "not a registry path: $Path" }
-    [pscustomobject]@{ Hive = $(if ($Matches[1] -match 'USERS|HKU') { 'HKU' } else { 'HKLM' }); Path = $Matches[2].TrimEnd('\') }
+    $hive = $Matches[1]; $rest = $Matches[2].TrimEnd('\')       # the next -match overwrites $Matches
+    [pscustomobject]@{ Hive = $(if ($hive -match 'USERS|HKU') { 'HKU' } else { 'HKLM' }); Path = $rest }
+}
+
+function Get-FindingFix($Finding) {
+    # The fix of a finding from a result file, or $null when it has none
+    $x = Get-Prop $Finding 'Fix'
+    if ($x -and (Get-Prop $x 'Id') -match '^fix:[0-9a-f]{12}$') { return $x }
+    return $null
 }
 
 function Get-ResultGroup {
@@ -1388,7 +1396,7 @@ function Write-ToolkitResult {
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
-                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On } }) } })
+                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On } } else { $null }) } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
         NextStep    = $NextStep

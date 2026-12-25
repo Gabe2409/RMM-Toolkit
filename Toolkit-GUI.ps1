@@ -40,7 +40,7 @@ $script:run = $null                                          # the script that i
 $script:queue = [Collections.Generic.Queue[object]]::new()   # what runs after it
 $script:loading = $false
 $script:ticks = @{}                                          # findings to put right: fix id -> ticked
-$exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again' }
+$exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
 $tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
 
@@ -89,7 +89,7 @@ function Show-Scan($r) {
         # What was undone since the scan stays unticked: somebody wanted it back
         $undone = @($script:results | Where-Object { $_.Tool -eq 'Undo' -and [datetime]$_.Time -gt [datetime]$r.Time } | ForEach-Object { $_.Targets })
         $script:ticks = @{}
-        foreach ($f in @($r.Findings)) { $x = Get-Prop $f 'Fix'; if ($x -and $x.Id -match '^fix:[0-9a-f]{12}$') { $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id } }
+        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x) { $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id } }
     }
     $script:scan = $r
     $gone = @($script:guide.Cleaned)
@@ -144,7 +144,7 @@ function Show-Findings($list) {
     $tblFind.Clear()
     $done = @($script:guide.Cleaned)
     foreach ($r in $script:shown) { foreach ($f in @($r.Findings)) {
-        $x = Get-Prop $f 'Fix'; $id = if ($x) { [string]$x.Id } else { '' }
+        $x = Get-FindingFix $f; $id = if ($x) { [string]$x.Id } else { '' }
         $can = $id -and $script:ticks.ContainsKey($id) -and $script:scan -and $r.Time -eq $script:scan.Time -and $done -notcontains $id
         $text = if ($can) { "Fix: $($x.Text)" } elseif ($id -and $done -contains $id) { 'Put right' } else { '' }
         [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'))
@@ -381,7 +381,7 @@ function Invoke-Step([string]$Action) {
     }
 }
 function Get-FixTitle([string]$Id) {
-    foreach ($f in @($script:scan.Findings)) { $x = Get-Prop $f 'Fix'; if ($x -and $x.Id -eq $Id) { return "$($x.Text): $($f.Title)" } }
+    foreach ($f in @($script:scan.Findings)) { $x = Get-FindingFix $f; if ($x -and $x.Id -eq $Id) { return "$($x.Text): $($f.Title)" } }
     return $Id
 }
 function Open-CustomerLetter {

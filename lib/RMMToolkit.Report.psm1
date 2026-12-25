@@ -48,7 +48,8 @@ function Get-IncidentStory {
         $who = if ($c.User) { " on $($c.User)'s account" } else { '' }
         if ($c.Source -eq 'Download') { "$(& $on $c.Time): $($c.Item) was downloaded$(if ($c.From) { " from $($c.From)" })$who." } else { "$(& $on $c.Time): a suspicious command was entered in the $($c.Item)$who." }
     }
-    $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time)
+    # Two clients of the same tool are one line
+    $seen = @{}; $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time | Where-Object { -not $seen[$_.Name]; $seen[$_.Name] = $true })
     if (-not $list) {
         foreach ($c in ($causes | Where-Object { $_.Key } | Sort-Object Time | Select-Object -First 3)) { $say.Add((& $tell $c)) }
         return $say.ToArray()
@@ -98,7 +99,7 @@ function Get-JobSummary {
     foreach ($s in $scans) {
         foreach ($i in @($s.Instances)) { $name["sc:$($i.Id)"] = "ScreenConnect (connected to $($i.CallbackHost))" }
         foreach ($t in @($s.Tools)) { $name[[string]$t.Key] = [string]$t.Name }
-        foreach ($f in @($s.Findings)) { $x = Get-Prop $f 'Fix'; if ($x) { $text[[string]$x.Id] = [string]$f.Title } }
+        foreach ($f in @($s.Findings)) { $x = Get-FindingFix $f; if ($x) { $text[[string]$x.Id] = [string]$f.Title } }
     }
     $done = @{}; $undone = @{}
     foreach ($r in $all) {

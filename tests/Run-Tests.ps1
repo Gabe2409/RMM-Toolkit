@@ -112,6 +112,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
     -Findings @([pscustomobject]@{ Severity = 'High'; Category = 'ScreenConnect'; Title = 't'; Detail = 'x' }) -NextStep 'n' -NextAction DryRun -SummaryPath 's'
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
+Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
 Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
@@ -435,6 +436,10 @@ Assert-Equal (New-AccountFix ([pscustomobject]@{ Name = 'Pat'; Enabled = $true; 
 Assert-Equal (New-AccountFix ([pscustomobject]@{ Name = 'Administrator'; Enabled = $true; SID = 'S-1-5-21-1-2-3-500' })) '' 'fix: never a built-in account'
 Assert-Equal ([bool](New-AccountFix ([pscustomobject]@{ Name = 'support'; Enabled = $true; SID = 'S-1-5-21-1-2-3-1005' }) @('S-1-5-21-1-2-3-1001'))) $true 'fix: another account'
 
+foreach ($p in 'Registry::HKEY_USERS\S-1-5-21-1\SOFTWARE\Run', 'HKU:\S-1-5-21-1\SOFTWARE\Run\', 'HKU\S-1-5-21-1\SOFTWARE\Run') { $k = Split-RegPath $p; Assert-Equal "$($k.Hive) $($k.Path)" 'HKU S-1-5-21-1\SOFTWARE\Run' "registry path: $p" }
+$k = Split-RegPath 'HKLM:\SOFTWARE\Run'; Assert-Equal "$($k.Hive) $($k.Path)" 'HKLM SOFTWARE\Run' 'registry path: whole PC'
+Assert-Equal (New-RunValueFix ([pscustomobject]@{ Location = 'HKU\S-1-5-21-1\SOFTWARE\Run'; Name = 'x'; Command = 'y' })).Data.Changes[0].Hive 'HKU' 'fix: startup entry of a user'
+
 # 29. The guided steps with fixes
 $fx = 'fix:aaaaaaaaaaaa'; $mix = 'sc:a', $fx
 $pFx = & $res 'Cleanup' 48 'Amber' $true @($fx); $rFx = & $res 'Cleanup' 38 'Green' $false @($fx); $vFx = & $res 'Verify' 8 'Green' $false @($fx); $uFx = & $res 'Undo' 5 'Amber' $false @($fx)
@@ -458,6 +463,7 @@ $st = @(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'ScreenConnect';
 Assert-Equal $st.Count 4 'story: way in, arrival, session, what was opened'
 Assert-Equal $st[0] "2026-08-12 19:38: Party_Invitation.exe was downloaded from invite.example on Pat's account." 'story: the way in'
 Assert-Equal $st[1] '2026-08-12 19:41: ScreenConnect was installed, 3 minutes later.' 'story: the arrival'
+Assert-Equal "$((Get-FindingFix ('{"Fix":{}}' | ConvertFrom-Json)))$((Get-FindingFix ('{"Fix":null}' | ConvertFrom-Json)))$((Get-FindingFix $null))" '' 'fix of a finding: empty in every way it can be empty'
 Assert-Equal @(Get-IncidentStory).Count 0 'story: nothing happened, nothing told'
 Assert-Equal (@(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'AnyDesk'; Time = $t0.AddDays(30) }) -Timeline $tl) -match 'downloaded').Count 0 'story: an old download is not blamed'
 Assert-Equal "$(Get-SiteName 'https://user@a.example:8080/x?y') $(Get-SiteName 'nonsense')" 'a.example ' 'story: site name'

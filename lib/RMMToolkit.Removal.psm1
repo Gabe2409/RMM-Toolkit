@@ -824,6 +824,9 @@ function Invoke-FixAction {
         'Defender' {
             $Back.CanUndo = $false; $Back.State = @{ Registry = $before }; & $Save; & $registry
             Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            # It needs a moment; after it was switched off by policy, a restart
+            for ($i = 0; $i -lt 20; $i++) { if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) { return }; Start-Sleep -Seconds 1 }
+            $script:AtRestart.Add('Defender'); return 'Comes on with the restart; if not, open Windows Security'
         }
         'Firewall' { $Back.State = @{ Profile = $d.Profile; Registry = $before }; & $Save; & $registry; Set-NetFirewallProfile -Name $d.Profile -Enabled True -ErrorAction Stop }
         'Dns' {

@@ -56,7 +56,7 @@ jobs:
           Get-ChildItem C:\own -Recurse -Filter *.msi | Select-Object -First 1 | Copy-Item -Destination C:\own.msi
       - name: Install, find, remove, compare
         shell: powershell
-        run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}
+        run: ./tests/Run-Guarded.ps1 RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}
 
   # A PC full of ordinary software: nothing may be called a remote tool, nothing may be removed
   false-alarms:
@@ -82,4 +82,4 @@ jobs:
         with: { persist-credentials: false }
       - name: Install everyday software, scan, preview
         shell: powershell
-        run: ./tests/FalseAlarms.ps1 -Packages '${{ matrix.packages }}'
+        run: ./tests/Run-Guarded.ps1 FalseAlarms.ps1 -Packages '${{ matrix.packages }}'

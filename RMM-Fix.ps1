@@ -38,7 +38,8 @@
 
 .NOTES
     Exit code: 0 = done/clean, 1 = something remains, 10 = not administrator,
-    13 = config error, 14 = nothing valid was named, 15 = Windows could not be read.
+    13 = config error, 14 = nothing valid was named, 15 = Windows could not be read,
+    16 = stopped by an unexpected error.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -89,7 +90,7 @@ function Get-ReportedFiles {
     #>
     $scan = @($earlier | Where-Object { $_.Tool -eq 'Triage' })[0]
     foreach ($f in @(Get-Prop $scan 'Findings')) {
-        $x = Get-Prop $f 'Fix'
+        $x = Get-FindingFix $f
         if (-not $x -or (Get-Prop $x 'Kind') -ne 'File') { continue }
         $path = [string](Get-Prop $x 'Target')
         if (-not (Test-Path -LiteralPath $path)) { continue }
@@ -115,7 +116,7 @@ function Get-Candidates {
 function Get-Title([string]$Key) {
     # For items that are not on the PC any more: what the scan or the removal called them
     if ($found.Contains($Key)) { return $found[$Key].Title }
-    foreach ($r in $earlier) { foreach ($f in @(Get-Prop $r 'Findings')) { $x = Get-Prop $f 'Fix'; if ($x -and (Get-Prop $x 'Id') -eq $Key) { return [string]$f.Title } } }
+    foreach ($r in $earlier) { foreach ($f in @(Get-Prop $r 'Findings')) { $x = Get-FindingFix $f; if ($x -and $x.Id -eq $Key) { return [string]$f.Title } } }
     return $Key
 }
 
@@ -204,7 +205,7 @@ Write-ToolkitProgress 85 'Checking the result'
 $waits = @(Get-AtRestart)
 $before = $found
 $left = @(if (-not $DryRun) { $found = Get-Candidates; $todo | Where-Object { $found.Contains($_.Id) } })
-$wait = @($left | Where-Object { $_.Kind -eq 'File' -and $waits -contains $_.Data.Path }); $rem = @($left | Where-Object { $wait -notcontains $_ })
+$wait = @($left | Where-Object { ($_.Kind -eq 'File' -and $waits -contains $_.Data.Path) -or ($_.Kind -eq 'Defender' -and $waits -contains 'Defender') }); $rem = @($left | Where-Object { $wait -notcontains $_ })
 $found = $before
 $actions = @(Get-RemovalActions); $actions | Export-Csv (Join-Path $out 'actions.csv') -NoTypeInformation -Encoding UTF8
 foreach ($r in $rem) { Write-TriageLog "REMAINING: $($r.Title)" -Level WARN }
@@ -227,4 +228,8 @@ Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($D
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code
+} catch {
+    # Without this, PowerShell would leave with exit code 0 as if all was well
+    Write-TriageLog "Stopped by an unexpected error: $($_.Exception.Message) ($(@($_.InvocationInfo.ScriptName -split '[\\/]')[-1]) line $($_.InvocationInfo.ScriptLineNumber)). What was done until then is listed above. Run it again." -Level ERROR
+    exit 16
 } finally { if ($isAdmin -and -not (Dismount-UserHives)) { Write-TriageLog 'The registry of a user who is not signed in is still open. Restart this PC before that user signs in.' -Level WARN } }
