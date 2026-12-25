@@ -157,16 +157,20 @@ function Compare-WithEarlierScan {
         Marks each finding: Fresh = not in the earlier scan, Told = already in the earlier
         scan and about the past (Past), where nothing is left to do: no reason for a new alarm.
         Returns when that scan was and how many of its findings are gone, or nothing
-        when there is no earlier scan.
+        when there is no earlier scan. Parts = what this scan looked at (Files, Browser):
+        what only one of the two looked at is neither new nor gone.
     #>
-    param($Findings = @(), $Earlier = $null)
+    param($Findings = @(), $Earlier = $null, [string[]]$Parts = @('Files', 'Browser'))
     foreach ($f in $Findings) { $f | Add-Member -NotePropertyMembers @{ Fresh = $false; Told = $false } -Force }
     if (-not $Earlier) { return }
-    $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $f.Severity } }
+    $before = if ($Earlier.PSObject.Properties['Parts']) { @($Earlier.Parts) } else { @('Files', 'Browser') }
+    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
+    $apart = @('Not checked') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
+    $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category) { 'Info' } else { $f.Severity }) } }
     $now = @{}
     foreach ($f in $Findings) {
         $k = Get-FindingKey $f; $now[$k] = $true
-        if (-not $was.ContainsKey($k)) { $f.Fresh = $f.Severity -ne 'Info' }
+        if (-not $was.ContainsKey($k)) { $f.Fresh = $f.Severity -ne 'Info' -and $apart -notcontains $f.Category }
         elseif (Get-Prop $f 'Past') { $f.Told = $true }
     }
     [pscustomobject]@{ Time = [datetime]$Earlier.Time; Fresh = @($Findings | Where-Object { $_.Fresh }).Count; Gone = @($was.Keys | Where-Object { $was[$_] -ne 'Info' -and -not $now[$_] }).Count }

@@ -331,7 +331,8 @@ foreach ($u in @(if ($admins) { $admins.LocalUsers })) {
     $member = @($admins.Administrators | Where-Object { $_.SID -eq $u.SID -or $_.Name -like "*\$($u.Name)" }).Count
     if ($member -and $u.Enabled -and $u.SID -notmatch '-500$') { Add-Finding $(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { 'Low' } else { 'Info' }) 'Accounts' "Administrator account: $($u.Name)$(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { ' (password set recently)' })" "Last sign-in $($u.LastLogon); password set $($u.PasswordLastSet)" -Fix (New-AccountFix $u $inUse) }
 }
-foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
+# Numbers below 1000 are Windows' own accounts (WDAGUtilityAccount and the like), made while Windows is installed or updated
+foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 -and [string]$_.Values[2] -notmatch '-\d{3}$' })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
 $def = @($d['Defender'])[0]
 if ($def -and $def.Available) {
     if (-not $def.RealTimeProtectionEnabled) {
@@ -466,7 +467,8 @@ Save-Csv 'timeline' ($timeline | Select-Object Time, Source, User, Message)
 $story = @(Get-IncidentStory -Arrivals @($arrivals | Where-Object { $_.Bad -and $_.Time -ge $since }) -Timeline $timeline)
 
 # Compared with the scan before. What happened stays on record, but is no new alarm once an earlier scan told it.
-$compared = Compare-WithEarlierScan -Findings $sorted -Earlier (@($earlier | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time })[-1])
+$parts = @($(if (-not $SkipFileSweep) { 'Files' }), $(if ($IncludeBrowser) { 'Browser' }) | Where-Object { $_ })
+$compared = Compare-WithEarlierScan -Findings $sorted -Parts $parts -Earlier (@($earlier | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time })[-1])
 $told = @($sorted | Where-Object { $_.Told -and $_.Severity -in 'High', 'Medium' })
 $high = @($sorted | Where-Object { $_.Severity -eq 'High' -and -not $_.Told }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' -and -not $_.Told })
 $badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) })
@@ -531,7 +533,7 @@ Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Cou
 Write-Host ''
 $s | ForEach-Object { Write-Host $_ }
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
-    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Since $compared -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
 # For the customer, in plain words. The window writes it again after the removal, with everything that was done.
 New-CustomerLetter -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -Company (Import-CompanyInfo -ConfigDir (Join-Path $PSScriptRoot 'config')) | Set-Content -Path (Join-Path $out 'customer-letter.html') -Encoding UTF8
 Write-ToolkitProgress 100 'Finished'

@@ -13,15 +13,21 @@ function Run([string]$Name, [string[]]$Command) {
     Send "$Name.txt" "C:\$Name.txt"; $code
 }
 if (-not (Test-Path $kit)) {
+    # Windows runs this before the desktop is there. Prepare, restart, and test after an ordinary sign-in.
     Copy-Item (Join-Path $PSScriptRoot 'kit') $kit -Recurse; & attrib.exe -r "$kit\*" /s /d
-    Copy-Item $PSCommandPath 'C:\Guest.ps1'
+    Copy-Item $PSCommandPath 'C:\Guest.ps1'; [IO.File]::WriteAllText('C:\step.txt', '0')
     Register-ScheduledTask -TaskName 'rmmtk-vm' -RunLevel Highest -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Guest.ps1') -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2)) | Out-Null
     & reg.exe add 'HKCU\SOFTWARE\Microsoft\ServerManager' /v DoNotOpenServerManagerAtLogon /t REG_DWORD /d 1 /f | Out-Null
-    $os = Get-CimInstance Win32_OperatingSystem
-    Say 'info.txt' "$($os.Caption) $($os.Version), PowerShell $($PSVersionTable.PSVersion), virus protection on: $(try { (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' })"
-    foreach ($t in @('unit', "$kit\tests\Run-Tests.ps1"), @('fixes', "$kit\tests\Run-Guarded.ps1", 'Fixes.ps1'), @('awkward', "$kit\tests\Run-Guarded.ps1", 'Awkward.ps1'), @('window', "$kit\tests\Run-Guarded.ps1", 'Window.ps1'), @('end-to-end', "$kit\tests\Run-Guarded.ps1", 'Integration.ps1')) { [void](Run $t[0] $t[1..9]) }
+    $os = Get-CimInstance Win32_OperatingSystem; $net = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full').Version
+    Say 'info.txt' "$($os.Caption) $($os.Version), PowerShell $($PSVersionTable.PSVersion), .NET $net, virus protection on: $(try { (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' })"
+    Restart-Computer -Force; return
+}
+$step = [int](Get-Content C:\step.txt)
+if ($step -eq 0) {
+    for ($i = 0; $i -lt 60 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 20
+    foreach ($t in @('window', "$kit\tests\Run-Guarded.ps1", 'Window.ps1'), @('unit', "$kit\tests\Run-Tests.ps1"), @('fixes', "$kit\tests\Run-Guarded.ps1", 'Fixes.ps1'), @('awkward', "$kit\tests\Run-Guarded.ps1", 'Awkward.ps1'), @('end-to-end', "$kit\tests\Run-Guarded.ps1", 'Integration.ps1')) { [void](Run $t[0] $t[1..9]) }
     $step = 1
-} else { $step = [int](Get-Content C:\step.txt) }
+}
 $code = Run "restart-$step" @("$kit\tests\Restart.ps1", '-Step', "$step")
 if ($step -ge 3 -or $code) { Say 'done' "$code"; Stop-Computer -Force; return }
 [IO.File]::WriteAllText('C:\step.txt', "$($step + 1)")

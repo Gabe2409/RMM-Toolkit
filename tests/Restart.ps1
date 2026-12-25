@@ -27,7 +27,8 @@ public class Program : System.ServiceProcess.ServiceBase { public static void Ma
 }
 
 if ($Step -eq 1) {
-    Remove-Item $outRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Get-Process tvnserver, MeshAgent -ErrorAction SilentlyContinue | Stop-Process -Force; foreach ($x in 'tvnserver', 'Mesh Agent') { & sc.exe delete $x *> $null }      # left over when an earlier test failed
+    Remove-Item $outRoot, $vnc, $mesh -Recurse -Force -ErrorAction SilentlyContinue
     New-ServiceExe "$vnc\tvnserver.exe"; New-ServiceExe "$mesh\MeshAgent.exe"
     New-Service tvnserver -BinaryPathName "`"$vnc\tvnserver.exe`"" -StartupType Automatic | Start-Service
     New-Service 'Mesh Agent' -BinaryPathName "`"$mesh\MeshAgent.exe`"" -StartupType Automatic | Start-Service

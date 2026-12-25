@@ -85,14 +85,16 @@ $needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Browser'      # without t
 
 function Get-ReportedFiles {
     <#
-        Files the last scan reported. The path comes from its report, so the
+        Files a scan reported, not only the last one: that may have been a fast
+        scan, which skips files. The path comes from its report, so the
         file has to prove itself again: right id, a place where a fix may move
         files, and still judged the same way by name and content.
     #>
-    $scan = @($earlier | Where-Object { $_.Tool -eq 'Triage' })[0]
-    foreach ($f in @(Get-Prop $scan 'Findings')) {
+    $seen = @{}
+    foreach ($f in @($earlier | Where-Object { $_.Tool -eq 'Triage' } | ForEach-Object { Get-Prop $_ 'Findings' })) {
         $x = Get-FindingFix $f
-        if (-not $x -or (Get-Prop $x 'Kind') -ne 'File') { continue }
+        if (-not $x -or (Get-Prop $x 'Kind') -ne 'File' -or $seen[$x.Id]) { continue }
+        $seen[$x.Id] = $true
         $path = [string](Get-Prop $x 'Target')
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $fix = New-FileFix $path

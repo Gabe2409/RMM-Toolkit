@@ -1,6 +1,16 @@
 # Shared by Integration.ps1 and Window.ps1. Needs $root (the toolkit's folder).
 # Clicks through the real window from outside, the way a person would (UI Automation)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Show-WhyNoWindow($Process) {
+    # What is there instead: a message box, a crash, or just a slow PC
+    $Process.Refresh(); $all = [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', [Windows.Automation.Condition]::TrueCondition)
+    Write-Host "  NO WINDOW: session $([Diagnostics.Process]::GetCurrentProcess().SessionId), interactive $([Environment]::UserInteractive); program $(if ($Process.HasExited) { "ended with $($Process.ExitCode)" } else { "runs, $([int]$Process.TotalProcessorTime.TotalSeconds) s of work, title '$($Process.MainWindowTitle)'" })"
+    Write-Host "  WINDOWS OPEN: $(@($all | ForEach-Object { $e = $_; try { "'$($e.Current.Name)' ($($e.Current.ClassName), $((Get-Process -Id $e.Current.ProcessId).Name))" } catch { } }) -join '; ')"
+    $said = "$env:TEMP\rmmtk-window-said.txt"
+    $try = Start-Process powershell.exe -PassThru -WindowStyle Hidden -RedirectStandardError $said -RedirectStandardOutput "$said.out" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$env:TEMP\rmmtk-nothing`" -SavePicture `"$env:TEMP\rmmtk-window.png`""
+    if (-not $try.WaitForExit(120000)) { & taskkill.exe /PID $try.Id /T /F *> $null; Write-Host '  Drawing it without showing it did not finish in 2 minutes' } else { Write-Host "  Drawing it without showing it: exit $($try.ExitCode), picture $(Test-Path "$env:TEMP\rmmtk-window.png")" }
+    Get-Content $said, "$said.out" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -First 20 | ForEach-Object { Write-Host "    $_" }
+}
 function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
     if ((Get-Content -Raw "$root\lib\RMMToolkit.Common.psm1") -match "function Get-ToolkitVersion { '([\d.]+)' }") { $version = $Matches[1] }
     $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
@@ -8,8 +18,9 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
         $find = { param($from, $prop, $value, $scope) $from.FindFirst($scope, (New-Object Windows.Automation.PropertyCondition($prop, $value))) }
         $id = [Windows.Automation.AutomationElement]::AutomationIdProperty
         $win = $null
-        for ($i = 0; $i -lt 60 -and -not $win; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit $version - $env:COMPUTERNAME" 'Children' }
-        if (-not $win) { throw 'the window did not open' }
+        for ($i = 0; $i -lt 180 -and -not $win -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit $version - $env:COMPUTERNAME" 'Children' }
+        if (-not $win) { Show-WhyNoWindow $p; throw 'the window did not open' }
+        if ($i -gt 40) { Write-Host "  The window took $([int]($i / 2)) s to open" }
         $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { $e.Current.Name } }
         $click = { param($name) $e = & $find $win $id $name 'Descendants'; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }

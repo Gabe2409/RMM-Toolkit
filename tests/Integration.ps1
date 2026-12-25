@@ -171,9 +171,16 @@ foreach ($n in 'WebBrowserPassView', 'Supremo') {
     Start-Process "$ranDir\$n.exe" -WindowStyle Hidden -Wait
 }
 Remove-Item $ranDir -Recurse -Force
+# GitHub's machines have no desktop user, so the note Windows makes for a double-click is written here: name with every letter moved by 13, time at offset 60
+$ua = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count'; if (-not (Test-Path $ua)) { New-Item $ua -Force | Out-Null }
+[byte[]]$note = @(0) * 60 + [BitConverter]::GetBytes([long](Get-Date).AddMinutes(-20).ToFileTime()) + @(0, 0, 0, 0)
+foreach ($n in 'WebBrowserPassView', 'Supremo') {
+    $moved = -join ("$ranDir\$n.exe".ToCharArray() | ForEach-Object { $c = [int]$_; if ($c -ge 65 -and $c -le 90) { [char](65 + ($c - 52) % 26) } elseif ($c -ge 97 -and $c -le 122) { [char](97 + ($c - 84) % 26) } else { $_ } })
+    New-ItemProperty $ua -Name $moved -Value $note -PropertyType Binary -Force | Out-Null
+}
 Start-Sleep 2
 $known = @(foreach ($s in 'bam', 'dam') { foreach ($k in (Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\$s\State\UserSettings" -ErrorAction SilentlyContinue)) { $k.GetValueNames() | Where-Object { $_ -match 'rmmtk-ran' } } }) + @(Get-ChildItem "$env:SystemRoot\Prefetch" -Filter '*.pf' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(WEBBROWSERPASSVIEW|SUPREMO)' } | ForEach-Object { $_.Name })
-Write-Host "Windows recorded of the deleted programs: $($known -join ', ')"
+Write-Host "Windows itself recorded of the deleted programs: $($known -join ', ')"
 
 # ---------------------------------------------------------------------------
 # Scan
@@ -204,8 +211,8 @@ Check (@($r.Findings | Where-Object { $_.Category -eq 'Download' -and $_.Title -
 Check (@($r.Tools | Where-Object { $_.Name -match 'Domotz' -and -not $_.Removable }).Count -eq 1) 'scan: less common tool from the catalog, report only'
 Check (@($r.Sessions | Where-Object { $_.Tool -eq 'AnyDesk' -and $_.Who -match '123456789' }).Count -eq 1) 'scan: AnyDesk session history'
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'HideUL' }).Count -ge 1) 'scan: hiding tool found'
+Import-Csv (Join-Path $t.Dir 'programs-run.csv') | Group-Object Sources | ForEach-Object { Write-Host "  programs that ran, from $($_.Name): $($_.Count)" }
 foreach ($n in 'WebBrowserPassView', 'Supremo') {
-    if (-not ($known -match $n)) { Write-Host "SKIP  scan: ${n}: this Windows keeps no record of programs that ran"; continue }
     $f = @($r.Findings | Where-Object { $_.Title -match $n }); $f | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
     Check ($f.Count -eq 1 -and $f[0].Severity -eq $(if ($n -eq 'Supremo') { 'Low' } else { 'High' })) "scan: $n ran and was deleted"
 }
@@ -284,7 +291,7 @@ $s = & $read
 if ($s) {
     $t3 = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
     Check ($t3.Errors -eq 0 -and @($t3.Result.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and $_.Title -match 'known-bad address' }).Count -eq 1) 'settings: the next scan knows the address'
-    Check ([bool]$t3.Result.Since -and @($t3.Result.Findings | Where-Object { $_.Told }).Count -gt 0) "compare: the scan before is taken into account ($($t3.Result.Since.Fresh) new, $($t3.Result.Since.Gone) gone)"
+    Check ([bool]$t3.Result.Since -and @($t3.Result.Findings | Where-Object { $_.Told -and $_.Title -match 'WebBrowserPassView' }).Count -eq 1 -and @($t3.Result.Findings | Where-Object { $_.Fresh -and $_.Title -match 'known-bad address' }).Count -eq 1 -and $t3.Result.Since.Gone -le 3) "compare: new and known findings are told apart, skipped parts are not called gone ($($t3.Result.Since.Fresh) new, $($t3.Result.Since.Gone) gone)"
     Check ((Get-Content -Raw (Join-Path $t3.Dir 'customer-letter.html')) -match 'Test IT') 'settings: the letter carries the company name'
     Remove-Item $mine -Force
 }

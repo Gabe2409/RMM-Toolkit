@@ -113,7 +113,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Since,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -562,6 +562,11 @@ $old = [pscustomobject]@{ Time = $t0.ToString('o'); Findings = @((& $mk High 'Ty
 $now = @((& $mk High 'Typed command' 'Entered 2026-12-20 13:59: x' -Past), (& $mk Medium 'Startup' 'Startup entry new'), (& $mk Info 'New program' 'y'))
 $c = Compare-WithEarlierScan -Findings $now -Earlier $old
 Assert-Equal "$($c.Fresh) $($c.Gone) $(@($now | ForEach-Object { "$($_.Fresh)/$($_.Told)" }) -join ' ')" '1 1 False/True True/False False/False' 'compare: new, gone, and told before'
+$old | Add-Member Parts @('Files', 'Browser'); $old.Findings = @((& $mk Low 'Browser' 'site'), (& $mk High 'Hiding' 'tool'), (& $mk Medium 'Startup' 'entry'))
+$now = @((& $mk High 'Protection' 'off'), (& $mk Low 'Not checked' 'x')); $c = Compare-WithEarlierScan -Findings $now -Earlier $old -Parts @()
+Assert-Equal "$($c.Fresh) $($c.Gone)" '1 1' 'compare: a fast scan does not call things gone that it did not look for'
+$old.Parts = @(); $old.Findings = @(); $now = @((& $mk Low 'Browser' 'site'), (& $mk High 'Hiding' 'tool'), (& $mk Medium 'Startup' 'entry')); $c = Compare-WithEarlierScan -Findings $now -Earlier $old
+Assert-Equal "$($c.Fresh) $($c.Gone)" '1 0' 'compare: and what it did not look for is not new in the next scan'
 $now = @((& $mk High 'Typed command' 'z' -Past)); $c = Compare-WithEarlierScan -Findings $now
 Assert-Equal "$([bool]$c) $($now[0].Fresh) $($now[0].Told)" 'False False False' 'compare: first scan'
 
@@ -608,5 +613,12 @@ Assert-Equal "$($r.Files) $($r.LeftOut) $([Text.Encoding]::UTF8.GetString((& $re
 $z.Dispose(); [void](New-JobFile -OutputRoot $jr -Path $zf); Assert-Equal "$(Test-Path $zf) $(Test-Path "$zf.tmp")" 'True False' 'job file: replaces an older one'
 $none = Join-Path $jr 'none'; [void](New-Item -ItemType Directory $none); Assert-Equal $(try { [void](New-JobFile -OutputRoot $none -Path (Join-Path $jr 'n.zip')); 'no error' } catch { $_.Exception.Message }) 'There are no results on this PC yet.' 'job file: nothing to save'
 Remove-Item -LiteralPath $jr -Recurse -Force; $env:COMPUTERNAME = $pc
+
+# 36. An older Defender (Windows 10 1809) that lacks some of its answers must not hide the rest
+function global:Get-MpComputerStatus { [CmdletBinding()] param() [pscustomobject]@{ AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $false } }
+function global:Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = 'C:\bad'; ExclusionExtension = $null } }
+$s = Get-DefenderStatus
+Assert-Equal "$($s.Available) $($s.AMRunningMode) $($s.RealTimeProtectionEnabled) $($s.ExclusionPath -join ',') $($null -eq $s.IsTamperProtected) $(Get-Prop $s 'Error')" 'True Normal False C:\bad True ' 'defender: an older version is read as far as it goes'
+Remove-Item Function:\Get-MpComputerStatus, Function:\Get-MpPreference
 
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
