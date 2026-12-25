@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   tool:
-    name: ${{ matrix.key }}
+    name: ${{ matrix.key }}${{ matrix.how }}
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
@@ -45,6 +45,7 @@ jobs:
           - { key: zerotier,      source: 'choco:zerotier-one|winget:ZeroTier.ZeroTierOne' }
           - { key: pulseway,      source: 'winget:MMSOFTDesign.PCMonitorManager|choco:pulseway' }
           - { key: supremo,       source: 'winget:Nanosystems.Supremo|choco:supremo' }
+          - { key: tightvnc,      source: 'choco:tightvnc|winget:GlavSoft.TightVNC', how: ', uninstall broken', args: '-BreakInstaller' }
     env:
       RMMTK_THROWAWAY_PC: 'yes'
     steps:
@@ -52,4 +53,4 @@ jobs:
         with: { persist-credentials: false }     # the tool under test must not find a token
       - name: Install, find, remove, compare
         shell: powershell
-        run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}'
+        run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}

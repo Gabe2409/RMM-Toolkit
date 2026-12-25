@@ -172,7 +172,7 @@ Assert-Equal (Test-PatternMatch 'vacation photos' @($wl.sensitiveFileNames)) $fa
 # ===========================================================================
 # Version 2: other remote tools, removal rules, guided steps
 # ===========================================================================
-foreach ($m in 'Tools', 'Removal') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
 $recent = (Get-Date).AddDays(-1); $long = (Get-Date).AddDays(-900)
 function New-Id($Signer, $Product, $Created) { [pscustomobject]@{ Path = ''; Created = $Created; Size = 1; Product = $Product; Description = $Product; OriginalName = ''; Company = ''; Signer = $Signer } }
@@ -226,6 +226,71 @@ $plan = { param($u, $q) Get-UninstallPlan -Entry ([pscustomobject]@{ DisplayName
 Assert-Equal (& $plan 'MsiExec.exe /I{11111111-2222-3333-4444-555555555555}' '').Method 'Msi' 'uninstall: Windows Installer product'
 Assert-Equal (& $plan 'C:\Users\b\AppData\Local\Temp\evil.exe /S' '').Method 'Manual' 'uninstall: program in a user folder is never run'
 Assert-Equal (& $plan 'cmd.exe /c del C:\' '').Method 'Manual' 'uninstall: a command shell is never run'
+
+$own = { param($u, $dirs) Get-UninstallPlan -Entry ([pscustomobject]@{ DisplayName = 'x'; KeyName = 'NoMachine_is1'; UninstallString = $u; QuietUninstall = '' }) -ToolFolders $dirs }
+$p = & $own '"C:\ProgramData\NoMachine\var\uninstall\unins000.exe"' 'C:\ProgramData\NoMachine'
+Assert-Equal "$($p.Method) $($p.Copy)" 'Exe True' 'uninstall: Inno Setup in the tool''s own ProgramData folder runs from a protected copy'
+Assert-Equal (& $own '"C:\ProgramData\Other\unins000.exe"' 'C:\ProgramData\NoMachine').Method 'Manual' 'uninstall: not from someone else''s ProgramData folder'
+Assert-Equal (& $own '"C:\Users\b\AppData\Local\NoMachine\unins000.exe"' 'C:\Users\b\AppData\Local\NoMachine').Method 'Manual' 'uninstall: not from a folder the user can write to'
+$trust = { param($status, $made, $in, $file = 'C:\Program Files\T\unins000.exe') Test-UninstallerTrusted -File $file -SignatureStatus $status -MadeByKey $made -ToolKey 'tigervnc' -InToolFolder $in -Signer 'X' }
+Assert-Equal (& $trust 'Valid' 'tigervnc' $false) '' 'uninstaller: signed by its maker'
+Assert-Equal ((& $trust 'Valid' 'anydesk' $true) -match 'someone else') $true 'uninstaller: signed by another maker is not run'
+Assert-Equal ((& $trust 'Valid' '' $true) -match 'someone else') $true 'uninstaller: signed by a stranger is not run'
+Assert-Equal (& $trust 'NotSigned' '' $true) '' 'uninstaller: unsigned stock uninstaller in the tool''s own folder'
+Assert-Equal ([bool](& $trust 'NotSigned' '' $false)) $true 'uninstaller: unsigned elsewhere is not run'
+Assert-Equal ([bool](& $trust 'NotSigned' '' $true 'C:\Program Files\T\remove-me.exe')) $true 'uninstaller: unsigned program with another name is not run'
+Assert-Equal ([bool](& $trust 'HashMismatch' 'tigervnc' $true)) $true 'uninstaller: damaged signature is never run'
+
+# 20b. Traces: whose they are
+$g = '{97E1814E-5601-41C8-9971-10C319EF61CC}'
+$tr = @(
+    New-Trace 'Firewall rule' 'AnyDesk' 'C:\Program Files (x86)\AnyDesk\AnyDesk.exe' 'HKEY_LOCAL_MACHINE\x' '{1}'
+    New-Trace 'Firewall rule' 'Other' 'C:\Program Files\Other\other.exe' 'HKEY_LOCAL_MACHINE\x' '{2}'
+    New-Trace 'Link handler' 'AnyDesk' 'C:\Program Files (x86)\AnyDesk\AnyDesk.exe' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\AnyDesk'
+    New-Trace 'File type' '.anydesk' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.anydesk' '' 'AnyDesk'
+    New-Trace 'File type' '.txt' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.txt' '' 'txtfile'
+    New-Trace 'Component' $g 'C:\Program Files (x86)\AnyDesk\x.dll' "HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$g"
+    New-Trace 'Link handler' 'Any.Thing' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Any.Thing' '' $g
+    New-Trace 'Driver package' 'AnyDesk Software GmbH' 'C:\Windows\INF\oem7.inf' '' 'oem7.inf'
+    New-Trace 'Driver' 'adprn' 'C:\Windows\System32\drivers\adprn.sys' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\adprn' '' 'oem7.inf'
+    New-Trace 'Driver' 'wintun' 'C:\Windows\System32\drivers\wintun.sys' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\wintun' '' 'oem8.inf'
+    New-Trace 'Safe Mode start' 'AnyDesk' '' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\AnyDesk')
+$adv = $cfg.Index.Vendors | Where-Object { $_.key -eq 'anydesk' }
+$nobody = { param($p) $null }
+$mine = @(Select-Traces -Traces $tr -Owns { param($t) Test-ToolOwnsTrace -Trace $t -Vendor $adv -Index $cfg.Index -Identity $nobody })
+Assert-Equal (($mine | ForEach-Object { $_.Name }) -join ',') "AnyDesk,AnyDesk,AnyDesk Software GmbH,adprn,Any.Thing,AnyDesk,.anydesk,$g" 'traces: everything of the tool, linked items included, nothing else'
+$busy = { param($p) New-Id 'Foo Inc' 'Foo' $long }
+Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Firewall rule' 'x' 'C:\src\AnyDesk\foo.exe') -Vendor $adv -Index $cfg.Index -Identity $busy) $false 'traces: a folder name alone does not make another program part of the tool'
+Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'x' 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\icon.exe') -Vendor $adv -Index $cfg.Index -Codes '{11111111-2222-3333-4444-555555555555}' -Identity $nobody) $true 'traces: shortcut of a Windows Installer product'
+$scx = { param($name, $path, $ids, $shared) Test-ScreenConnectTrace -Trace (New-Trace 'Firewall rule' $name $path) -Ids $ids -Shared $shared }
+Assert-Equal (& $scx 'sc-0123456789abcdef' '' '0123456789abcdef' $false) $true 'traces: ScreenConnect link handler of the client'
+Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $false) $false 'traces: another ScreenConnect client is left alone'
+Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $true) $true 'traces: any ScreenConnect once no client stays'
+Assert-Equal (& $scx 'Screen saver' 'C:\x\ScreenConnector\a.exe' '' $true) $false 'traces: similar names are not ScreenConnect'
+foreach ($n in 'ScreenConnect Web Server', 'ScreenConnect Relay', 'ScreenConnect Session Manager', 'ScreenConnect Security Manager') { Assert-Equal (Test-ScreenConnectServerService $n) $true "server: $n is recognised" }
+Assert-Equal (Test-ScreenConnectServerService 'ScreenConnect Client (0123456789abcdef)') $false 'server: a client is not a server'
+Assert-Equal (Get-ScreenConnectServerFolders @([pscustomobject]@{ Name = 'ScreenConnect Relay'; PathName = '"C:\Program Files (x86)\ScreenConnect\Bin\ScreenConnect.Service.exe" "Relay"' })) 'C:\Program Files (x86)\ScreenConnect' 'server: its folder'
+
+# 20c. Traces: which registry keys may be deleted at all
+$lm = 'HKEY_LOCAL_MACHINE'; $u1 = 'HKEY_USERS\S-1-5-21-1-2-3-1001'
+foreach ($k in "$lm\SOFTWARE\Classes\anydesk", "$lm\SOFTWARE\Classes\.anydesk", "${u1}_Classes\rustdesk", "$lm\SOFTWARE\Classes\CLSID\$g", "$lm\SOFTWARE\Classes\WOW6432Node\CLSID\$g", "$lm\SOFTWARE\Classes\Applications\AnyDesk.exe",
+        "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$g", "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\tvnserver", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\AnyDesk",
+        "$u1\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\x.exe", "$lm\SOFTWARE\WOW6432Node\AnyDesk", "$u1\SOFTWARE\AnyDesk", 'HKEY_USERS\.DEFAULT\SOFTWARE\AnyDesk') { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk')) $true "key may go: $k" }
+foreach ($k in $lm, "$lm\SOFTWARE", "$lm\SOFTWARE\Classes", "$lm\SOFTWARE\Classes\CLSID", "$lm\SOFTWARE\Classes\exefile", "$lm\SOFTWARE\Classes\.exe", "$lm\SOFTWARE\Classes\http", "$lm\SOFTWARE\Classes\*", "$lm\SOFTWARE\Classes\Directory", "$lm\SOFTWARE\Classes\anydesk\shell",
+        "$lm\SOFTWARE\Classes\ms-settings", "$lm\SOFTWARE\Classes\Applications", "$lm\SOFTWARE\Microsoft", "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers",
+        "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application", "$lm\SYSTEM\CurrentControlSet\Services\Spooler", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\$g",
+        "$lm\SOFTWARE\OtherTool", "$lm\SOFTWARE\AnyDesk\", "$u1\SOFTWARE", $u1, '') { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk', 'Microsoft', 'Classes', '*')) $false "key stays: $k" }
+foreach ($x in 'Microsoft', 'Microsoft\Windows', 'Classes', 'Google', 'Citrix', 'Policies\X', 'A', '*', 'a\*', '', '..\x\') { Assert-Equal ([bool](Test-CleanupRegistryRule $x)) $false "settings rule '$x' is refused" }
+
+# 20d. In use: goes at the restart
+$w = @('C:\Program Files\Tool', 'service:Tool Svc')
+Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool' $w) $true 'restart: the folder itself'
+Assert-Equal (Test-WaitsForRestart 'Tool - Program file: C:\Program Files\Tool\a.exe' $w) $true 'restart: a file in it'
+Assert-Equal (Test-WaitsForRestart 'Tool - Service: Tool Svc [Stopped]' $w) $true 'restart: a service marked for deletion'
+Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool2' $w) $false 'restart: a similar name does not count'
+Assert-Equal (Test-WaitsForRestart 'Tool - Service: Tool Svc 2 [Running]' $w) $false 'restart: another service does not count'
+$j = Join-ToolRecord ([pscustomobject]@{ Services = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @('C:\a'); Files = @() }) ([pscustomobject]@{ Services = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @('c:\A', 'C:\b'); Files = @('C:\x.exe') })
+Assert-Equal "$($j.Folders -join ',') $($j.Files -join ',')" 'C:\a,C:\b C:\x.exe' 'cleanup: what the uninstaller left behind is added once'
 
 # 21. Session logs
 $s = @(ConvertFrom-AnyDeskTrace -Text "Incoming    2026-12-06, 02:47    Passwd    123456789    123456789`r`n" -Source 'x')

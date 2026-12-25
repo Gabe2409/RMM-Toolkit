@@ -142,7 +142,9 @@ $computer = @($d['Computer'])[0]
 Write-ToolkitProgress 68 'Checking ScreenConnect'
 $scInstances = @(Get-ScreenConnectInstances -Services $services -Processes $processes)
 $scIds = @($scInstances | ForEach-Object { $_.ClientId } | Where-Object { $_ })
-$scFolders = @(Get-ScreenConnectFolders -ClientIds $scIds)
+$scServer = @(Get-ScreenConnectServerFolders $services | Select-Object -Unique)
+$scFolders = @(Get-ScreenConnectFolders -ClientIds $scIds | Where-Object { $scServer -notcontains $_ })
+if ($scServer) { Add-Finding 'Medium' 'ScreenConnect' "This PC runs its own ScreenConnect SERVER: $($scServer -join ', ')" 'Normal on a support company''s own server, wrong on a customer''s PC. The toolkit never removes it; if nobody here set it up, uninstall it from the installed-programs list.' 'ScreenConnect' }
 $scArrived = $null     # when the first client that isn't yours got here
 foreach ($i in $scInstances) {
     $trusted = Test-HostListed $i.CallbackHost $trustedHosts -Trusted
@@ -179,7 +181,7 @@ $found = @(Resolve-RemoteTools -Snapshot $snapshot -Index $cfg.Index -Catalog $c
 $safe = @($d['SafeMode'])
 $scTool = $found | Where-Object { $_.Key -eq 'screenconnect' } | Select-Object -First 1
 $others = @($found | Where-Object { $_.Key -ne 'screenconnect' })
-foreach ($t in $others) { $t.Controller = Get-ToolController $t; $t.SafeMode = @($t.Services | Where-Object { $safe -contains $_.Name }).Count -gt 0 }
+foreach ($t in $others) { $key = $t.Key; $t.ViewerOnly = Test-ViewerOnly $t ($cfg.Index.Vendors | Where-Object { $_.key -eq $key } | Select-Object -First 1); $t.Controller = Get-ToolController $t; $t.SafeMode = @($t.Services | Where-Object { $safe -contains $_.Name }).Count -gt 0 }
 $newcomers = @($others | Where-Object { ($_.Running -or $_.Installed) -and -not $_.Trusted -and $_.InstalledOn -and $_.InstalledOn -ge $since.Date }).Count + $(if ($scArrived -and $scArrived -ge $since) { 1 } else { 0 })
 
 $toolRows = [System.Collections.Generic.List[object]]::new()
@@ -192,7 +194,7 @@ foreach ($t in $others) {
         Live = @($t.Connections | Where-Object { $_.State -eq 'Established' }).Count; InstalledOn = $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd') } else { '' }); Controller = $t.Controller; Signer = $t.Signer; Note = $t.Note; Items = $items })
 }
 # ScreenConnect with no client left: one line for whatever remains
-if (-not $scInstances -and ($scFolders -or $lsaSc -or ($scTool -and ($scTool.Uninstall.Count -or $scTool.Msi.Count -or $scTool.Services.Count)))) {
+if (-not $scInstances -and ($scFolders -or $lsaSc -or ($scTool -and ($scTool.Uninstall.Count -or $scTool.Msi.Count -or $scTool.Services.Count) -and -not $scServer))) {
     $toolRows.Add([pscustomobject][ordered]@{ Key = 'sc:*'; Name = 'ScreenConnect leftovers'; Kind = 'remote'; Severity = 'Medium'; Why = 'no client left, only remains'; Removable = $true; Trusted = $false; Running = $false; Live = 0; InstalledOn = ''; Controller = ''; Signer = ''; Note = ''
         Items = @(@($scFolders | ForEach-Object { "Folder: $_" }) + @(if ($scTool) { Get-ToolRemains $scTool | Where-Object { $_ -notlike 'Program file:*' } }) | Select-Object -Unique) })
 }

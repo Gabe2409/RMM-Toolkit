@@ -156,6 +156,14 @@ function Test-CleanupFolderRule {
            ($Rule -notmatch '^(%WINDIR%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$')
 }
 
+function Test-CleanupRegistryRule {
+    # A settings rule names a key that cleanup may delete below SOFTWARE, so it must be the vendor's own
+    param([string]$Rule)
+    return ($Rule -match '^[^\\*?/]{3,}(\\[^\\*?/]{2,})*$') -and
+           ($Rule -notmatch '^(Microsoft.*|Windows.*|Classes|Policies|WOW6432Node|RegisteredApplications|Clients|Google|Citrix|Intel|ODBC|OpenSSH|Oracle|JavaSoft|Mozilla|Adobe|Apple.*|Open Source|Wow.*)$') -and
+           ($Rule -notmatch '^(Microsoft|Classes|Policies|WOW6432Node|Clients)\\')
+}
+
 function New-SignatureIndex {
     <#
         Turns the vendor list into one regex per field, with a named group per
@@ -178,6 +186,12 @@ function New-SignatureIndex {
     foreach ($v in $vendors) {
         foreach ($rule in @(Get-Prop $v 'folders' | Where-Object { $_ })) {
             if (-not (Test-CleanupFolderRule $rule)) { throw "rmm-signatures.json, $($v.name), folders: '$rule' is too broad or not allowed." }
+        }
+        foreach ($rule in @(Get-Prop $v 'regKeys' | Where-Object { $_ })) {
+            if (-not (Test-CleanupRegistryRule $rule)) { throw "rmm-signatures.json, $($v.name), regKeys: '$rule' is too broad or not allowed." }
+        }
+        foreach ($n in @(Get-Prop $v 'systemFiles' | Where-Object { $_ })) {
+            if ($n -notmatch '^[\w\-. ]+\.(dll|exe|sys)$') { throw "rmm-signatures.json, $($v.name), systemFiles: '$n' must be a plain file name." }
         }
     }
     [pscustomobject]@{ PSTypeName = 'RmmToolkit.Index'; Vendors = $vendors; Fields = $byField }
@@ -1053,6 +1067,21 @@ function Get-ScreenConnectFolders {
                     Where-Object { $_.Name -match '^(scre\.\.[a-z]+_[0-9a-f]{16}_|ScreenConnect)' } | Select-Object -ExpandProperty FullName
             }
         }
+    }
+}
+
+function Test-ScreenConnectServerService {
+    # The services of a self-hosted ScreenConnect SERVER (the support company's side), which must never be cleaned up as a leftover client
+    param([string]$Name)
+    return $Name -match '^ScreenConnect (Web Server|Relay|Session Manager|Security Manager)$'
+}
+
+function Get-ScreenConnectServerFolders {
+    # Where a self-hosted server lives, from its services (their programs sit in <server folder>\Bin)
+    param($Services)
+    foreach ($s in @($Services | Where-Object { $_ -and (Test-ScreenConnectServerService $_.Name) })) {
+        $p = Get-CommandTargetPath $s.PathName
+        if ($p -match '^(.+?)(\\Bin)?\\[^\\]+$') { $Matches[1] }
     }
 }
 

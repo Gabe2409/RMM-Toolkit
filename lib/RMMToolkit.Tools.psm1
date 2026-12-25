@@ -34,16 +34,18 @@ function New-ToolSnapshot {
     $h = [ordered]@{}
     foreach ($k in (Get-ToolSnapshotWork).Keys) { $h[$k] = @($Collected.Data[$k]) }
     $h['Files']  = @($Files)                # loose programs in Downloads, Desktop, Temp... (full paths)
+    $h['Traces'] = @($Collected.Data.Keys | Where-Object { $_ -like 'Trace*' } | ForEach-Object { $Collected.Data[$_] } | Where-Object { $_ })
     $h['Errors'] = $Collected.Errors
     [pscustomobject]$h
 }
 
 function Get-ToolSnapshot {
-    # For the cleanup scripts: read everything now. Loose files are looked for only in the usual places.
+    # For the cleanup scripts: read everything now, with the traces (needs RMMToolkit.Traces.psm1). Loose files are looked for only in the usual places.
     param([Parameter(Mandatory)][string]$LibPath)
-    $mods = @((Join-Path $LibPath 'RMMToolkit.Common.psm1'), (Join-Path $LibPath 'RMMToolkit.Tools.psm1'))
+    $mods = @('Common', 'Tools', 'Traces' | ForEach-Object { Join-Path $LibPath "RMMToolkit.$_.psm1" })
     $work = Get-ToolSnapshotWork
     $work['Loose'] = { Get-LooseProgramPaths }
+    $more = Get-TraceWork; foreach ($k in $more.Keys) { $work[$k] = $more[$k] }
     $c = Invoke-ParallelCollect -Work $work -Modules $mods
     New-ToolSnapshot -Collected $c -Files @($c.Data['Loose'])
 }
@@ -100,7 +102,7 @@ function New-ToolRecord {
     [pscustomobject][ordered]@{
         Key = $Key; Name = $Name; Kind = $Kind; Source = $Source; Note = $Note
         Removable = ($Source -eq 'known' -and $Key -ne 'screenconnect')
-        Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false
+        Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false; ViewerOnly = $false
         InstalledOn = $null; Signer = ''; Controller = ''; SafeMode = $false
         Services = [System.Collections.Generic.List[object]]::new(); Processes = [System.Collections.Generic.List[object]]::new()
         Uninstall = [System.Collections.Generic.List[object]]::new(); Msi = [System.Collections.Generic.List[object]]::new()
@@ -228,6 +230,21 @@ function Resolve-RemoteTools {
     $tools.Values
 }
 
+function Join-ToolRecord {
+    # Pure: -First plus whatever -Second has on top. Uninstallers leave new things behind, and forget old ones.
+    param([Parameter(Mandatory)]$First, $Second)
+    if (-not $Second) { return $First }
+    $id = @{
+        Services = { $_.Name }; Processes = { $_.ProcessId }; Uninstall = { $_.RegistryPath }; Msi = { $_.PackedGuid }; Tasks = { "$($_.TaskPath)$($_.TaskName)" }
+        RunKeys = { "$($_.Location)\$($_.Name)" }; Startup = { "$($_.Location)\$($_.Name)" }; Folders = { $_ }; Files = { $_ }
+    }
+    foreach ($p in $id.Keys) {
+        $have = @($First.$p | ForEach-Object $id[$p])
+        $First.$p = @($First.$p) + @($Second.$p | Where-Object { $_ -and $have -notcontains ($_ | ForEach-Object $id[$p]) })
+    }
+    return $First
+}
+
 function Get-ToolRemains {
     # Pure: one line per thing that is still there, for previews, verification and reports
     param([Parameter(Mandatory)]$Tool)
@@ -296,6 +313,17 @@ function Find-ToolFolders {
 # Rating
 # ---------------------------------------------------------------------------
 
+function Test-ViewerOnly {
+    # VNC tools share one name with their viewer. Installed without the program that lets others in, and without a service: only the viewer.
+    param([Parameter(Mandatory)]$Tool, $Vendor)
+    $need = @(Get-Prop $Vendor 'serverFiles' | Where-Object { $_ })
+    if (-not $need -or $Tool.Services.Count -or -not $Tool.Installed) { return $false }
+    $dirs = @(@($Tool.Folders) + @($Tool.Uninstall | ForEach-Object { ([string]$_.InstallLocation).Trim('" ') }) | Where-Object { $_ -and [IO.Directory]::Exists($_) -and $_ -match '\\Program Files' })
+    if (-not $dirs) { return $false }      # can't look, so don't play it down
+    foreach ($d in $dirs) { foreach ($n in $need) { if (Get-ChildItem -LiteralPath $d -Filter $n -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 1) { return $false } } }
+    return $true
+}
+
 function Get-ToolRating {
     <#
         Pure decision: how worrying is this tool? A remote tool on its own is a
@@ -312,6 +340,7 @@ function Get-ToolRating {
     else { $why.Add('leftovers only: the tool itself is gone') }
     if ($recent) { $why.Add("arrived $($Tool.InstalledOn.ToString('yyyy-MM-dd'))") }
     if ($Tool.Source -eq 'catalog') { if (-not ($recent -and $active)) { $sev = 'Low' } }
+    elseif ($Tool.ViewerOnly -and -not $Tool.Renamed) { $sev = 'Low'; $why.Add('only its viewer: lets this PC look at others, not the other way round') }
     elseif ($Tool.Trusted -and -not $Tool.Renamed) { $sev = 'Info'; $why.Add('on your trusted list') }
     else {
         if ($Tool.UserWritable -and $active) { $why.Add('runs from a folder any program can write to'); if ($recent) { $sev = 'High' } }

@@ -7,7 +7,7 @@
       - does nothing but log "WHATIF" in a dry run
       - asks first, unless -Force was given
       - records what it did for actions.csv
-    Needs RMMToolkit.Common.psm1 to be imported first.
+    Needs RMMToolkit.Common.psm1, .Tools.psm1 and .Traces.psm1 to be imported first.
 #>
 
 Set-StrictMode -Version 2.0
@@ -17,11 +17,13 @@ $script:ApproveAll = $false
 $script:Evidence = ''
 $script:Actions = [System.Collections.Generic.List[object]]::new()
 $script:RegCount = 0
+$script:AtRestart = [System.Collections.Generic.List[string]]::new()     # in use now, Windows deletes them while it starts
 
 function Initialize-Removal {
     param([bool]$DryRun, [bool]$Force, [Parameter(Mandatory)][string]$EvidenceFolder)
     $script:DryRun = $DryRun; $script:ApproveAll = $Force; $script:Evidence = $EvidenceFolder
     $script:Actions = [System.Collections.Generic.List[object]]::new(); $script:RegCount = 0
+    $script:AtRestart = [System.Collections.Generic.List[string]]::new()
     New-Item -ItemType Directory -Path $EvidenceFolder -Force | Out-Null
 }
 
@@ -41,6 +43,17 @@ function Add-Action([string]$Step, [string]$Target, [string]$Result, [switch]$Qu
 }
 
 function Get-RemovalActions { $script:Actions.ToArray() }
+function Get-AtRestart { $script:AtRestart.ToArray() }
+
+function Test-WaitsForRestart {
+    # Is this line of a verification something Windows has already been told to delete at the restart?
+    param([string]$Line, [string[]]$Waiting = @(Get-AtRestart))
+    foreach ($w in $Waiting) {
+        if ($w -match '^service:(.+)$') { if ($Line -match ('(Service|Driver): ' + [regex]::Escape($Matches[1]) + '( \[|$)')) { return $true } }
+        elseif ($Line -match ('(^|: )' + [regex]::Escape($w) + '(\\|$)')) { return $true }
+    }
+    return $false
+}
 
 # ---------------------------------------------------------------------------
 # Evidence (also written in a dry run)
@@ -95,16 +108,30 @@ function Save-FolderEvidence {
 # Stop
 # ---------------------------------------------------------------------------
 
-function Stop-ToolService {
-    # Disabled first, so the service's own recovery settings can't bring it back
-    param([Parameter(Mandatory)][string]$Name)
-    if (-not (Approve-Step $Name 'Disable and stop service')) { return }
-    try { Set-Service -Name $Name -StartupType Disabled -ErrorAction Stop; Add-Action 'Stop' $Name 'Disabled' } catch { Add-Action 'Stop' $Name "disable FAILED: $($_.Exception.Message)" }
-    try {
-        $svc = Get-Service -Name $Name -ErrorAction Stop
-        if ($svc.Status -ne 'Stopped') { $svc.Stop(); $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) }
-        Add-Action 'Stop' $Name 'Stopped'
-    } catch { Add-Action 'Stop' $Name "didn't stop by itself ($($_.Exception.Message)); its program is ended next" }
+function Stop-ToolServices {
+    <#
+        All of them are disabled before the first one is stopped: tools with two
+        services let each one start the other again. A disabled service isn't
+        restarted by its own recovery settings either.
+    #>
+    param([string[]]$Names)
+    $go = @(foreach ($n in ($Names | Where-Object { $_ } | Select-Object -Unique)) { if (Approve-Step $n 'Disable and stop service') { $n } })
+    foreach ($n in $go) {
+        try { Set-Service -Name $n -StartupType Disabled -ErrorAction Stop; Add-Action 'Stop' $n 'Disabled' }
+        catch {
+            # Some tools take the right to change their service away from administrators. The registry says the same thing.
+            $why = $_.Exception.Message
+            try { Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name Start -Value 4 -Type DWord -ErrorAction Stop; Add-Action 'Stop' $n 'Disabled (in the registry)' }
+            catch { Add-Action 'Stop' $n "disable FAILED: $why" }
+        }
+    }
+    foreach ($n in $go) {
+        try {
+            $svc = Get-Service -Name $n -ErrorAction Stop
+            if ($svc.Status -ne 'Stopped') { $svc.Stop(); $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) }
+            Add-Action 'Stop' $n 'Stopped'
+        } catch { Add-Action 'Stop' $n 'did not stop by itself; its program is ended next' }
+    }
 }
 
 function Stop-ToolProcess {
@@ -144,67 +171,164 @@ function Uninstall-MsiProduct {
     Add-Action 'Uninstall' "$Name $ProductCode".Trim() $meaning
 }
 
+function Wait-SecondUninstaller {
+    # NSIS and Inno Setup copy themselves to Temp and return at once; the copy does the work
+    param([int]$Seconds = 120)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds 1
+    while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
+        $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -match '\\(~nsu[^\\]*\.tmp\\[^\\]+\.exe|_(iu|unins)[^\\]*\.(tmp|exe))$' })
+        if (-not $busy) { return }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 function Get-UninstallPlan {
     <#
         Pure decision: how to run a tool's registered uninstaller silently.
         Method 'Msi' (ProductCode), 'Exe' (File, Arguments) or 'Manual' (Why).
         The registry entry can be edited by whoever installed the tool, so an
-        .exe is only run when it sits in a protected folder; the caller also
-        checks that it is signed by the tool's own maker.
+        .exe is only run when it sits in a protected folder. One exception: an
+        Inno Setup uninstaller in the tool's own ProgramData folder, which is
+        run from a copy in a protected folder (Copy). The caller also checks
+        who made it.
     #>
-    param([Parameter(Mandatory)]$Entry, [string]$SilentArgs)
+    param([Parameter(Mandatory)]$Entry, [string]$SilentArgs, [string[]]$ToolFolders = @())
+    $plan = { param($method, $code, $file, $arguments, $why, $copy = $false) [pscustomobject]@{ Method = $method; ProductCode = $code; File = $file; Arguments = $arguments; Why = $why; Copy = $copy } }
     $s = [string]$Entry.UninstallString; $q = [string]$Entry.QuietUninstall
-    if ($s -match 'msiexec(\.exe)?["\s].*?(\{[0-9A-Fa-f\-]{36}\})') { return [pscustomobject]@{ Method = 'Msi'; ProductCode = $Matches[2].ToUpper(); File = ''; Arguments = ''; Why = '' } }
-    $manual = { param($w) [pscustomobject]@{ Method = 'Manual'; ProductCode = ''; File = ''; Arguments = ''; Why = $w } }
-    if (-not $s -and -not $q) { return & $manual 'no uninstaller registered' }
+    if ($s -match 'msiexec(\.exe)?["\s].*?(\{[0-9A-Fa-f\-]{36}\})') { return & $plan 'Msi' $Matches[2].ToUpper() '' '' '' }
+    if (-not $s -and -not $q) { return & $plan 'Manual' '' '' '' 'no uninstaller registered' }
     $from = if ($q) { $q } else { $s }
     $file = Get-CommandTargetPath $from
-    if ($file -notmatch '^[A-Za-z]:\\.+\.exe$') { return & $manual "uninstaller isn't a program: $from" }
-    if ($file -match '\\\.{1,2}\\') { return & $manual "uninstaller path isn't direct: $file" }
-    if (-not (Test-StandardPath $file)) { return & $manual "uninstaller is in a folder anyone can change: $file" }
+    if ($file -notmatch '^[A-Za-z]:\\.+\.exe$') { return & $plan 'Manual' '' '' '' "uninstaller isn't a program: $from" }
+    if ($file -match '\\\.{1,2}\\') { return & $plan 'Manual' '' '' '' "uninstaller path isn't direct: $file" }
+    $inno = $file -match '\\unins\d{3}\.exe$'
+    $copy = $false
+    if (-not (Test-StandardPath $file)) {
+        $own = @($ToolFolders | Where-Object { $_ -and $file.StartsWith("$($_.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+        if (-not ($own -and $inno -and $file -match '^[A-Za-z]:\\ProgramData\\')) { return & $plan 'Manual' '' '' '' "uninstaller is in a folder anyone can change: $file" }
+        $copy = $true
+    }
     $rest = $from.Substring($from.IndexOf($file, [StringComparison]::OrdinalIgnoreCase) + $file.Length).TrimStart('"').Trim()
-    $silent = if ($Entry.KeyName -match '_is1$' -or $file -match '\\unins\d{3}\.exe$') { '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } elseif ($q) { $rest } elseif ($SilentArgs) { $SilentArgs } else { '' }
-    if (-not $silent) { return & $manual 'its uninstaller has no known silent switch' }
-    [pscustomobject]@{ Method = 'Exe'; ProductCode = ''; File = $file; Arguments = $silent; Why = '' }
+    $silent = if ($Entry.KeyName -match '_is1$' -or $inno) { '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' } elseif ($q) { $rest } elseif ($SilentArgs) { $SilentArgs } else { '' }
+    if (-not $silent) { return & $plan 'Manual' '' '' '' 'its uninstaller has no known silent switch' }
+    & $plan 'Exe' '' $file $silent '' $copy
+}
+
+function New-ProtectedFolder {
+    # A fresh folder only administrators and Windows can write to
+    $d = "$env:SystemRoot\Temp\rmmtk-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))) }
+    Set-Acl -LiteralPath $d -AclObject $acl -ErrorAction Stop
+    return $d
+}
+
+function Test-UninstallerTrusted {
+    <#
+        Pure: may this uninstaller be run? '' = yes, otherwise why not. Signed by
+        the tool's own maker, or an unsigned stock uninstaller (Inno Setup, NSIS)
+        inside the tool's own folder: many honest tools ship that one unsigned.
+        A damaged signature is never accepted.
+    #>
+    param([string]$File, [string]$SignatureStatus, [string]$MadeByKey, [string]$ToolKey, [bool]$InToolFolder, [string]$Signer = '')
+    if ($SignatureStatus -eq 'Valid') { if ($MadeByKey -eq $ToolKey) { return '' }; return "uninstaller is signed by someone else: $Signer" }
+    if ($SignatureStatus -eq 'NotSigned') {
+        if ($InToolFolder -and $File -match '\\(unins\d{3}|uninst|uninstall)\.exe$') { return '' }
+        return 'uninstaller is not signed'
+    }
+    return "uninstaller has no valid signature ($SignatureStatus)"
 }
 
 function Uninstall-ToolEntry {
-    # Runs a tool's registered uninstaller. $true when it ran to the end.
-    param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)]$Vendor, [Parameter(Mandatory)]$Index)
-    $plan = Get-UninstallPlan -Entry $Entry -SilentArgs ([string](Get-Prop $Vendor 'uninstallArgs'))
+    # Runs a tool's registered uninstaller. -Folders: the tool's own folders that were found.
+    param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)]$Vendor, [Parameter(Mandatory)]$Index, [string[]]$Folders = @())
+    $plan = Get-UninstallPlan -Entry $Entry -SilentArgs ([string](Get-Prop $Vendor 'uninstallArgs')) -ToolFolders $Folders
     if ($plan.Method -eq 'Msi') { Uninstall-MsiProduct -ProductCode $plan.ProductCode -Name $Entry.DisplayName; return }
+    $why = $plan.Why
     if ($plan.Method -eq 'Exe') {
-        $sig = Get-SignatureSummary $plan.File; $id = Get-FileIdentity $plan.File
-        $own = $id -and (Get-ProgramVendor -Path $plan.File -Index $Index -Identity { param($p) Get-FileIdentity $p })
-        if (-not $id) { $plan = [pscustomobject]@{ Method = 'Manual'; Why = "uninstaller is missing: $($plan.File)" } }
-        elseif ($sig.Status -ne 'Valid') { $plan = [pscustomobject]@{ Method = 'Manual'; Why = "uninstaller has no valid signature ($($sig.Status))" } }
-        elseif (-not $own -or $own.Vendor.key -ne $Vendor.key) { $plan = [pscustomobject]@{ Method = 'Manual'; Why = "uninstaller is signed by someone else: $($id.Signer)" } }
+        $id = Get-FileIdentity $plan.File
+        if (-not $id) { $why = "uninstaller is missing: $($plan.File)" }
+        else {
+            $sig = Get-SignatureSummary $plan.File
+            $made = Get-ProgramVendor -Path $plan.File -Index $Index -Identity { param($p) Get-FileIdentity $p }
+            $inside = @($Folders | Where-Object { $_ -and $plan.File.StartsWith("$($_.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+            $why = Test-UninstallerTrusted -File $plan.File -SignatureStatus $sig.Status -MadeByKey $(if ($made) { $made.Vendor.key }) -ToolKey $Vendor.key -InToolFolder $inside -Signer $id.Signer
+        }
     }
-    if ($plan.Method -eq 'Manual') { Add-Action 'Uninstall' $Entry.DisplayName "not run: $($plan.Why). Its service, files and startup entries are removed directly instead."; return }
+    if ($why) { Add-Action 'Uninstall' $Entry.DisplayName "not run: $why. Its service, files and startup entries are removed directly instead."; return }
     if (-not (Approve-Step "$($plan.File) $($plan.Arguments)" 'run its own uninstaller')) { return }
-    try { $code = Invoke-WithTimeout $plan.File $plan.Arguments 180 } catch { Add-Action 'Uninstall' $Entry.DisplayName "FAILED: $($_.Exception.Message)"; return }
+    $dir = ''
+    try {
+        $run = $plan.File
+        if ($plan.Copy) {
+            $dir = New-ProtectedFolder
+            Get-ChildItem -LiteralPath (Split-Path -Parent $plan.File) -File -Force | Where-Object { $_.Name -like "$([IO.Path]::GetFileNameWithoutExtension($plan.File)).*" } | Copy-Item -Destination $dir -ErrorAction Stop
+            $run = Join-Path $dir (Split-Path -Leaf $plan.File)
+            if ((Get-FileHashSafe $run) -ne (Get-FileHashSafe $plan.File)) { throw 'the uninstaller changed while it was copied' }
+        }
+        $code = Invoke-WithTimeout $run $plan.Arguments 180
+        Wait-SecondUninstaller
+    } catch { Add-Action 'Uninstall' $Entry.DisplayName "FAILED: $($_.Exception.Message)"; return }
+    finally { if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue } }
     Add-Action 'Uninstall' $Entry.DisplayName $(if ($null -eq $code) { 'FAILED: no answer after 3 minutes; continuing by hand' } elseif ($code -in 0, 3010, 1641) { "Uninstalled (exit $code)" } else { "ended with exit $code; continuing by hand" })
-    Start-Sleep -Seconds 3   # NSIS and Inno finish in a second process
+}
+
+function Get-MsiRegistrationKeys {
+    # Pure list of the places where Windows Installer keeps one product, from its packed code
+    param([Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{32}$')][string]$PackedGuid, [string[]]$Users = @('S-1-5-18'))
+    'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Installer\Products', 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Installer\Features' | ForEach-Object { "$_\$PackedGuid" }
+    foreach ($u in $Users) { "HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\$u\Products\$PackedGuid" }
+}
+
+function Remove-MsiRegistration {
+    <#
+        Only for a product Windows Installer can't uninstall any more (its cached
+        setup file is gone, for example): takes it off Windows Installer's list,
+        as Microsoft's own install/uninstall troubleshooter does. Without this it
+        would show up as installed forever.
+    #>
+    param([Parameter(Mandatory)][string]$ProductCode, [string]$Name)
+    $reg = Get-MsiProductRegistrations | Where-Object { $_.ProductCode -ieq $ProductCode } | Select-Object -First 1
+    if (-not $reg) { return }
+    if (-not (Approve-Step "$Name $ProductCode" 'Remove its broken Windows Installer registration')) { return }
+    $users = @(Get-RegSubKeyNames HKLM 'SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData')
+    try {
+        foreach ($k in (Get-MsiRegistrationKeys -PackedGuid $reg.PackedGuid -Users $users)) { if (Test-Path -LiteralPath "Registry::$k") { [void](Save-RegistryEvidence $k); Remove-RegistryTree $k } }
+        foreach ($p in 'SOFTWARE\Classes\Installer\UpgradeCodes', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes') {
+            foreach ($u in (Get-RegSubKeyNames HKLM $p)) { $v = Get-RegValues HKLM "$p\$u"; if ($v -and $v.ContainsKey($reg.PackedGuid)) { Remove-ItemProperty -LiteralPath "HKLM:\$p\$u" -Name $reg.PackedGuid -ErrorAction Stop } }
+        }
+        Add-Action 'Uninstall' "$Name $ProductCode" 'Removed from the Windows Installer list'
+    } catch { Add-Action 'Uninstall' "$Name $ProductCode" "Windows Installer list FAILED: $($_.Exception.Message)" }
 }
 
 # ---------------------------------------------------------------------------
 # Remove what is left
 # ---------------------------------------------------------------------------
 
+function Remove-RegistryTree {
+    # Deletes one key with everything in it. Callers check first that the key is allowed to go.
+    param([Parameter(Mandatory)][string]$Key)
+    if ($Key -notmatch '^HKEY_(LOCAL_MACHINE|USERS)\\(.+)\\([^\\]+)$') { throw "not a key that can be removed: $Key" }
+    $hive = if ($Matches[1] -eq 'USERS') { 'HKU' } else { 'HKLM' }; $parent = $Matches[2]; $leaf = $Matches[3]
+    $k = (Get-RegistryHive $hive).OpenSubKey($parent, $true)
+    if ($k) { try { $k.DeleteSubKeyTree($leaf, $false) } finally { $k.Dispose() } }
+}
+
 function Remove-ToolService {
     param([Parameter(Mandatory)][string]$Name)
-    if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name")) { if (-not $script:DryRun) { Add-Action 'Service' $Name 'Removed (already gone after uninstall)' } }
-    elseif (Approve-Step $Name 'Delete service') {
-        $r = & "$env:SystemRoot\System32\sc.exe" delete "$Name" 2>&1
-        Add-Action 'Service' $Name $(if ($LASTEXITCODE -in 0, 1072) { 'Removed' } else { "FAILED: $r" })   # 1072 = already marked for deletion
-    }
-    foreach ($m in 'Network', 'Minimal') {     # permission to run in Safe Mode
-        $k = "HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\$m\$Name"
-        if (-not (Test-Path -LiteralPath $k)) { continue }
-        if (Approve-Step "SafeBoot\$m\$Name" 'Remove Safe Mode start') {
-            try { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction Stop; Add-Action 'Service' "SafeBoot\$m\$Name" 'Removed' } catch { Add-Action 'Service' "SafeBoot\$m\$Name" "FAILED: $($_.Exception.Message)" }
-        }
-    }
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    if (-not (Test-Path -LiteralPath $key)) { if (-not $script:DryRun) { Add-Action 'Service' $Name 'Removed (already gone after uninstall)' }; return }
+    if (-not (Approve-Step $Name 'Delete service')) { return }
+    $r = & "$env:SystemRoot\System32\sc.exe" delete "$Name" 2>&1
+    $code = $LASTEXITCODE
+    if ($code -eq 0 -and -not (Test-Path -LiteralPath $key)) { Add-Action 'Service' $Name 'Removed'; return }
+    if ($code -in 0, 1072) { $script:AtRestart.Add("service:$Name"); Add-Action 'Service' $Name 'Removed (Windows finishes this at the restart)'; return }   # 1072 = marked for deletion, something still has it open
+    # Not allowed to delete it through Windows: take its registration away, so it can't start again
+    try { Remove-RegistryTree "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$Name"; $script:AtRestart.Add("service:$Name"); Add-Action 'Service' $Name 'Removed from the registry (gone from the list after the restart)' }
+    catch { Add-Action 'Service' $Name "FAILED: $("$r".Trim()) / $($_.Exception.Message)" }
 }
 
 function Remove-ToolTask {
@@ -232,6 +356,13 @@ function Remove-ToolRunValue {
     } catch { Add-Action 'RunKey' $full "FAILED: $($_.Exception.Message)" }
 }
 
+function Register-DeleteAtRestart {
+    # Windows itself deletes these early in the next start, before anything can lock them again. Folders must come after their files.
+    param([string[]]$Paths)
+    if (-not ('RmmToolkit.Restart' -as [type])) { Add-Type -Namespace RmmToolkit -Name Restart -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, int flags);' }
+    foreach ($p in $Paths) { if (-not [RmmToolkit.Restart]::MoveFileExW($p, $null, 4)) { throw (New-Object ComponentModel.Win32Exception) } }
+}
+
 function Move-ToEvidence {
     # Files are moved, not destroyed: renamed so they can't be started by accident
     param([Parameter(Mandatory)][string]$Path, [string]$Step = 'File', [string]$Operation = 'move to the evidence folder')
@@ -241,8 +372,12 @@ function Move-ToEvidence {
         $dir = Join-Path $script:Evidence 'removed-files'; New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $sha = Get-FileHashSafe $Path
         $dest = Join-Path $dir ((Split-Path -Leaf $Path) + '.' + $(if ($sha) { $sha.Substring(0, 8) } else { [guid]::NewGuid().ToString('N').Substring(0, 8) }) + '.removed')
-        Move-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction Stop
-        Add-Action $Step $Path "Moved to evidence (SHA256 $sha)"
+        try { Move-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction Stop; Add-Action $Step $Path "Moved to evidence (SHA256 $sha)" }
+        catch {
+            Copy-Item -LiteralPath $Path -Destination $dest -Force -ErrorAction SilentlyContinue
+            Register-DeleteAtRestart $Path; $script:AtRestart.Add($Path)
+            Add-Action $Step $Path "Removed at the restart (in use now, SHA256 $sha)"
+        }
     } catch { Add-Action $Step $Path "FAILED: $($_.Exception.Message)" }
 }
 
@@ -254,18 +389,111 @@ function Remove-InnerLinks([string]$Dir) {
 }
 
 function Remove-ToolFolder {
-    # -Allowed is the caller's safety rule, checked again right here. Links are removed as links, never followed.
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][bool]$Allowed)
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { if (-not $script:DryRun) { Add-Action 'Folder' $Path 'Removed (already gone after uninstall)' }; return }
+    <#
+        -Allowed is the caller's safety rule, checked again right here. Links are removed as links, never followed.
+        A folder that won't go: end whatever still runs from it, take back the permissions, and leave the rest to the restart.
+        -Stop: known parents, which are never removed even when they end up empty.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][bool]$Allowed, [string[]]$Stop = @())
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { if (-not $script:DryRun) { Add-Action 'Folder' $Path 'Removed (already gone after uninstall)'; Remove-EmptyParent $Path $Stop }; return }
     if (-not $Allowed) { Add-Action 'Folder' $Path 'left alone (outside the safety rules)'; return }
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Add-Action 'Folder' $Path 'left alone (it is a link to another folder); check it by hand'; return }
     if (-not (Approve-Step $Path 'Delete folder')) { return }
+    $err = ''
+    for ($try = 1; $try -le 4; $try++) {
+        try {
+            Remove-InnerLinks $Path
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            Add-Action 'Folder' $Path 'Removed'; Remove-EmptyParent $Path $Stop
+            return
+        } catch { $err = $_.Exception.Message }
+        if (-not (Test-Path -LiteralPath $Path)) { Add-Action 'Folder' $Path 'Removed'; Remove-EmptyParent $Path $Stop; return }
+        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$Path\", [StringComparison]::OrdinalIgnoreCase) })) { Stop-ToolProcess -Id $p.Id -Name $p.Name -Path $p.Path }
+        if ($try -eq 2) {
+            & "$env:SystemRoot\System32\icacls.exe" $Path /setowner '*S-1-5-32-544' /t /c /l /q *> $null
+            & "$env:SystemRoot\System32\icacls.exe" $Path /reset /t /c /l /q *> $null
+        }
+        Start-Sleep -Milliseconds (700 * $try)
+    }
     try {
-        Remove-InnerLinks $Path
-        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
-        Add-Action 'Folder' $Path 'Removed'
-    } catch { Add-Action 'Folder' $Path "FAILED (probably in use, run again after the reboot): $($_.Exception.Message)" }
+        $files = @([IO.Directory]::GetFiles($Path, '*', 'AllDirectories')); $dirs = @([IO.Directory]::GetDirectories($Path, '*', 'AllDirectories') | Sort-Object Length -Descending)
+        Register-DeleteAtRestart (@($files) + @($dirs) + $Path)
+        $script:AtRestart.Add($Path)
+        Add-Action 'Folder' $Path "Removed at the restart ($($files.Count) files in use now)"
+    } catch { Add-Action 'Folder' $Path "FAILED: $err" }
+}
+
+function Remove-EmptyParent([string]$Path, [string[]]$Stop) {
+    # "Program Files\Maker\Tool" is gone: take the maker's folder along if nothing else is in it
+    $up = [IO.Path]::GetDirectoryName($Path)
+    if (-not $up -or @($Stop | Where-Object { $_ -and ($_.TrimEnd('\') -ieq $up -or $_.StartsWith("$up\", [StringComparison]::OrdinalIgnoreCase)) }).Count -or -not $Stop) { return }
+    try { if ([IO.Directory]::Exists($up) -and -not @([IO.Directory]::GetFileSystemEntries($up)).Count) { [IO.Directory]::Delete($up, $false); Add-Action 'Folder' $up 'Removed (empty)' } } catch { }
+}
+
+# ---------------------------------------------------------------------------
+# What Windows still remembers (see RMMToolkit.Traces.psm1)
+# ---------------------------------------------------------------------------
+
+function Save-TraceEvidence {
+    param([AllowEmptyCollection()][object[]]$Traces = @())
+    if (-not $Traces) { return }
+    $Traces | Export-Csv (Join-Path $script:Evidence 'traces.csv') -NoTypeInformation -Encoding UTF8
+    # Component registrations come by the hundred and say nothing the list doesn't
+    Save-RegistryEvidence @($Traces | Where-Object { $_.Kind -in 'Settings', 'Sign-in add-on', 'Driver' } | ForEach-Object { $_.Key }) | Out-Null
+}
+
+function Remove-OneTrace {
+    param([Parameter(Mandatory)]$Trace, [string[]]$Settings = @())
+    switch ($Trace.Kind) {
+        'Firewall rule'       { Remove-NetFirewallRule -Name $Trace.Value -ErrorAction Stop }
+        'Antivirus exclusion' { $a = @{ $Trace.Value = $Trace.Name }; Remove-MpPreference @a -ErrorAction Stop }
+        'Driver package'      { $r = & "$env:SystemRoot\System32\pnputil.exe" /delete-driver $Trace.Value /uninstall /force 2>&1; if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil exit $LASTEXITCODE $((@($r) -join ' ').Trim())" } }
+        'Driver'              { & "$env:SystemRoot\System32\sc.exe" stop $Trace.Name *> $null; $r = & "$env:SystemRoot\System32\sc.exe" delete $Trace.Name 2>&1; if ($LASTEXITCODE -notin 0, 1060, 1072) { throw "$r" }; if ($LASTEXITCODE -eq 1072 -or (Test-TracePresent $Trace)) { $script:AtRestart.Add("service:$($Trace.Name)") } }
+        'Printer'             { Remove-Printer -Name $Trace.Name -ErrorAction Stop; if ($Trace.Detail) { Remove-PrinterDriver -Name $Trace.Detail -ErrorAction SilentlyContinue } }
+        default {
+            if (-not (Test-TraceKeyRemovable -Key $Trace.Key -Settings $Settings)) { throw 'left alone (outside the safety rules)' }
+            Remove-RegistryTree $Trace.Key
+        }
+    }
+}
+
+function Remove-ToolTraces {
+    # One question (or preview line) per kind, one record per item. Settings = the registry keys this tool's rules name.
+    param([AllowEmptyCollection()][object[]]$Traces = @(), [string[]]$Settings = @())
+    foreach ($kind in (Get-TraceKinds).Keys) {
+        $set = @($Traces | Where-Object { $_ -and $_.Kind -eq $kind -and ($script:DryRun -or (Test-TracePresent $_)) })
+        if (-not $set) { continue }
+        if ($kind -in 'Shortcut', 'System file') {
+            foreach ($t in $set) {
+                $f = if ($kind -eq 'Shortcut') { $t.Key } else { $t.Path }
+                Move-ToEvidence -Path $f -Step $kind -Operation "Remove $((Get-TraceKinds)[$kind])"
+                if ($kind -eq 'Shortcut' -and -not $script:DryRun) { Remove-EmptyMenuFolder ([IO.Path]::GetDirectoryName($f)) }
+            }
+            continue
+        }
+        $names = @($set | ForEach-Object { if ($kind -eq 'Settings') { $_.Key } else { $_.Name } } | Select-Object -Unique)
+        $list = ($names[0..([Math]::Min(3, $names.Count - 1))] -join ', ') + $(if ($names.Count -gt 4) { " and $($names.Count - 4) more" })
+        if (-not (Approve-Step $list "Remove $($set.Count) $((Get-TraceKinds)[$kind])$(if ($set.Count -ne 1) { 's' })")) { continue }
+        $ok = 0; $label = if ($kind -eq 'Component') { "$($set.Count) registrations" } else { '' }
+        foreach ($t in $set) {
+            $name = if ($kind -eq 'Settings') { $t.Key } else { $t.Name }
+            try {
+                Remove-OneTrace -Trace $t -Settings $Settings; $ok++
+                if (-not $label) { Add-Action $kind $name $(if ((Get-AtRestart) -contains "service:$($t.Name)") { 'Removed (Windows finishes this at the restart)' } else { 'Removed' }) }
+            } catch { Add-Action $kind $name $(if ($_.Exception.Message -like 'left alone*') { $_.Exception.Message } else { "FAILED: $($_.Exception.Message)" }) }
+        }
+        if ($label -and $ok) { Add-Action $kind $label 'Removed' }
+    }
+}
+
+function Remove-EmptyMenuFolder([string]$Dir) {
+    # The tool's own folder in the Start menu, once nothing is left in it
+    while ($Dir -match '\\Start Menu\\Programs\\.+' -and [IO.Directory]::Exists($Dir)) {
+        if (@([IO.Directory]::GetFileSystemEntries($Dir) | Where-Object { $_ -notmatch '\\desktop\.ini$' }).Count) { return }
+        try { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction Stop } catch { return }
+        $Dir = [IO.Path]::GetDirectoryName($Dir)
+    }
 }
 
 function Remove-UninstallEntry {

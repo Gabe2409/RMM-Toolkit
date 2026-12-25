@@ -55,7 +55,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Tools', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so evidence and reports are still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -72,8 +72,10 @@ Write-TriageLog "RMM-Cleanup | Host $env:COMPUTERNAME | Admin=$isAdmin | VerifyO
 if (-not $isAdmin -and -not $VerifyOnly -and -not $List) { Write-TriageLog 'Must be run as Administrator. Nothing was changed.' -Level ERROR; exit 10 }
 
 $readErrors = [System.Collections.Generic.List[string]]::new()
+$script:Traces = @()          # what Windows remembers about programs, read together with the tools
 function Get-Tools {
     $snap = Get-ToolSnapshot -LibPath $lib
+    $script:Traces = $snap.Traces
     foreach ($k in $snap.Errors.Keys) { Write-TriageLog "Could not read $($k): $($snap.Errors[$k])" -Level WARN; $readErrors.Add($k) }
     $found = @(Resolve-RemoteTools -Snapshot $snap -Index $cfg.Index -Catalog $cfg.Catalog -Folders @(Find-ToolFolders -Index $cfg.Index) -TrustedTools $cfg.Watchlist.trustedTools)
     foreach ($t in $found) { $t.Controller = Get-ToolController $t }
@@ -116,12 +118,18 @@ if (-not $targets.Count) {
 }
 $names = ($targets | ForEach-Object { $vendors[$_].name }) -join ', '
 
-function Test-Remaining($Tools) {
-    foreach ($t in ($Tools | Where-Object { $targets -contains $_.Key })) { foreach ($l in (Get-ToolRemains $t)) { "$($t.Name) - $l" } }
+function Get-Left($Found, $Known = @()) {
+    # One line per thing that is still there. $Known: the tools as they were before, so their own folders are still recognised.
+    foreach ($k in $targets) {
+        $now = $Found | Where-Object { $_.Key -eq $k } | Select-Object -First 1
+        $was = $Known | Where-Object { $_.Key -eq $k } | Select-Object -First 1
+        $lines = @(if ($now) { Get-ToolRemains $now }) + @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool $(if ($was) { $was } else { $now }) | ForEach-Object { Format-Trace $_ })
+        foreach ($l in ($lines | Select-Object -Unique)) { "$($vendors[$k].name) - $l" }
+    }
 }
 
 if ($VerifyOnly) {
-    $rem = @(Test-Remaining $found)
+    $rem = @(Get-Left $found)
     foreach ($r in $rem) { Write-TriageLog "REMAINING: $r" -Level WARN }
     $gap = @($readErrors | Where-Object { $_ -in 'Services', 'Processes', 'Uninstall' })
     $text = @("REMOTE TOOL VERIFICATION - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Checked: $names",
@@ -149,24 +157,31 @@ $keys = @(foreach ($t in $todo) { $t.Services | ForEach-Object { "HKLM\SYSTEM\Cu
 [void](Save-RegistryEvidence $keys)
 try { Get-RemoteSessions -Since (Get-Date).AddDays(-365) | Export-Csv (Join-Path $evid 'sessions.csv') -NoTypeInformation -Encoding UTF8 } catch { Write-TriageLog "Session history not saved: $($_.Exception.Message)" -Level WARN }
 Save-FolderEvidence -Folders @($todo | ForEach-Object { $_.Folders }) -SkipArchive:$SkipEvidenceArchive
+# Read before anything is removed: afterwards it is harder to tell whose they were
+$mine = @{}
+foreach ($k in $targets) { $mine[$k] = @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool ($todo | Where-Object { $_.Key -eq $k } | Select-Object -First 1)) }
+Save-TraceEvidence @($targets | ForEach-Object { $mine[$_] } | Where-Object { $_ })
 
 # ---------------------------------------------------------------------------
 # 2. Stop   3. Uninstall
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 40 'Stopping the tools'
-foreach ($t in $todo) { foreach ($s in $t.Services) { Stop-ToolService $s.Name } }
+Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
 foreach ($t in $todo) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
 
 Write-ToolkitProgress 55 'Uninstalling'
+$tried = @{}      # Windows Installer products: one product can be listed twice
 foreach ($t in $todo) {
     $done = @{}
     foreach ($u in $t.Uninstall) {
-        $id = if ($u.UninstallString) { [string]$u.UninstallString } else { $u.KeyName }
-        if ($done.ContainsKey($id)) { continue }; $done[$id] = $true; $done[$u.KeyName.ToUpper()] = $true
-        Uninstall-ToolEntry -Entry $u -Vendor $vendors[$t.Key] -Index $cfg.Index
+        $plan = Get-UninstallPlan -Entry $u
+        $id = if ($plan.Method -eq 'Msi') { $plan.ProductCode } elseif ($u.UninstallString) { [string]$u.UninstallString } else { $u.KeyName }
+        if ($done.ContainsKey($id)) { continue }; $done[$id] = $true
+        if ($plan.Method -eq 'Msi') { $tried[$plan.ProductCode] = $u.DisplayName }
+        Uninstall-ToolEntry -Entry $u -Vendor $vendors[$t.Key] -Index $cfg.Index -Folders $t.Folders
     }
     # Installer registrations whose entry was hidden or deleted
-    foreach ($m in $t.Msi) { if ($m.ProductCode -and -not $done.ContainsKey($m.ProductCode.ToUpper())) { Uninstall-MsiProduct -ProductCode $m.ProductCode -Name $m.ProductName } }
+    foreach ($m in $t.Msi) { if ($m.ProductCode -and -not $tried.ContainsKey($m.ProductCode.ToUpper())) { $tried[$m.ProductCode.ToUpper()] = $m.ProductName; Uninstall-MsiProduct -ProductCode $m.ProductCode -Name $m.ProductName } }
 }
 
 # ---------------------------------------------------------------------------
@@ -174,16 +189,24 @@ foreach ($t in $todo) {
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 75 'Removing leftovers'
 $parents = @(Get-ToolFolderParents)
-if (-not $DryRun) {   # some uninstallers and watchdogs start programs again
-    foreach ($t in (Get-Tools | Where-Object { $targets -contains $_.Key })) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
+if (-not $DryRun) {   # some uninstallers and watchdogs start programs again or leave new files
+    $late = @(Get-Tools | Where-Object { $targets -contains $_.Key })
+    foreach ($t in $late) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
+    $todo = @(foreach ($t in $todo) { Join-ToolRecord $t ($late | Where-Object { $_.Key -eq $t.Key } | Select-Object -First 1) }) + @($late | Where-Object { $k = $_.Key; @($todo | Where-Object { $_.Key -eq $k }).Count -eq 0 })
 }
-foreach ($t in $todo) {
-    $rules = @(Get-Prop $vendors[$t.Key] 'folders' | Where-Object { $_ })
-    foreach ($s in $t.Services) { Remove-ToolService $s.Name }
-    foreach ($x in $t.Tasks)    { Remove-ToolTask $x }
-    foreach ($x in $t.RunKeys)  { Remove-ToolRunValue $x }
-    foreach ($x in $t.Startup)  { Move-ToEvidence -Path (Join-Path $x.Location $x.Name) -Step 'Startup' }
-    foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) }
+foreach ($k in $targets) {
+    $t = $todo | Where-Object { $_.Key -eq $k } | Select-Object -First 1
+    $rules = @(Get-Prop $vendors[$k] 'folders' | Where-Object { $_ })
+    if ($t) {
+        foreach ($s in $t.Services) { Remove-ToolService $s.Name }
+        foreach ($x in $t.Tasks)    { Remove-ToolTask $x }
+        foreach ($x in $t.RunKeys)  { Remove-ToolRunValue $x }
+        foreach ($x in $t.Startup)  { Move-ToEvidence -Path (Join-Path $x.Location $x.Name) -Step 'Startup' }
+    }
+    if (-not $DryRun) { $mine[$k] = @(@($mine[$k]) + @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool $t) | Where-Object { $_ } | Sort-Object Kind, Key, Value, Path -Unique) }
+    Remove-ToolTraces -Traces $mine[$k] -Settings @(Get-Prop $vendors[$k] 'regKeys' | Where-Object { $_ })
+    if (-not $t) { continue }
+    foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
     foreach ($f in $t.Files)    { if (@($t.Folders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { Move-ToEvidence -Path $f } }
     foreach ($u in $t.Uninstall) {
         # Keep the entry while its program is still there: it is the way to uninstall it later
@@ -192,31 +215,37 @@ foreach ($t in $todo) {
         Remove-UninstallEntry $u
     }
 }
+# Products Windows Installer could not uninstall: their files are gone now, so take them off its list too
+if (-not $DryRun) { foreach ($code in @($tried.Keys)) { Remove-MsiRegistration -ProductCode $code -Name $tried[$code] } }
 
 # ---------------------------------------------------------------------------
 # 6. Verify + report
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 90 'Checking the result'
-$rem = @(if (-not $DryRun) { Test-Remaining @(Get-Tools) })
+$left = @(if (-not $DryRun) { Get-Left @(Get-Tools) $todo })
+$wait = @($left | Where-Object { Test-WaitsForRestart $_ })       # in use now, deleted while Windows starts
+$rem  = @($left | Where-Object { $wait -notcontains $_ })
 $actions = @(Get-RemovalActions)
 $actions | Export-Csv (Join-Path $out 'actions.csv') -NoTypeInformation -Encoding UTF8
-if (-not $DryRun) { foreach ($r in $rem) { Write-TriageLog "REMAINING: $r" -Level WARN } }
+foreach ($r in $rem) { Write-TriageLog "REMAINING: $r" -Level WARN }
+foreach ($r in $wait) { Write-TriageLog "GOES AT THE RESTART: $r" }
 
 $sum = @("REMOTE TOOL CLEANUP - SUMMARY$(if ($DryRun) { ' (PREVIEW, NOTHING WAS CHANGED)' })", '=============================',
     "Computer name : $env:COMPUTERNAME", "Technician    : $env:USERDOMAIN\$env:USERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Tools         : $names", '')
 foreach ($t in $todo) { $sum += @("$($t.Name)", "  Installed on : $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd HH:mm') } else { 'unknown' })", "  Reports to   : $(if ($t.Controller) { $t.Controller } else { 'not recorded' })", "  Made by      : $($t.Signer)") }
 $sum += @('', $(if ($DryRun) { 'Would do:' } else { 'Done:' })) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { if ($DryRun) { "  $($_.Result): $($_.Target)" } else { "  [$($_.Step)] $($_.Target) - $($_.Result)" } })
-if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @('', 'Next: reboot while still offline, then verify.') }
+if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @($wait | ForEach-Object { "  $_ (in use now, goes at the restart)" }) + @('', 'Next: reboot while still offline, then verify.') }
 $sum | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding UTF8
 Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
-        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
+        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
 $next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names. Disconnect the network, then remove.", 'Cleanup' }
         elseif ($rem) { 'Some items remain, often because they are locked until a reboot. Reboot offline, then verify.', 'Verify' }
+        elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
         else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
 $code = [int]($rem.Count -gt 0 -and -not $DryRun)
-Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($DryRun) { 'Amber' } elseif ($rem) { 'Red' } else { 'Green' }) -DryRun $DryRun -Targets $targets `
+Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($DryRun) { 'Amber' } elseif ($rem) { 'Red' } elseif ($wait) { 'Amber' } else { 'Green' }) -DryRun $DryRun -Targets $targets `
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code

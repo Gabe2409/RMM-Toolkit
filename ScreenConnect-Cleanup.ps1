@@ -68,7 +68,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-foreach ($m in 'Common', 'Tools', 'Removal') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. We take it over ourselves so evidence/report files are
 # still written during a dry run; only the destructive steps are skipped.
@@ -112,10 +112,30 @@ function Get-ScreenConnectState {
     $lsa   = Get-LsaAuthenticationPackages
     $lsaSc = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ -match 'ScreenConnect' })
     $orph  = @($svc | Where-Object { $_.Name -match '^ScreenConnect' -and -not ($inst | Where-Object ServiceName -eq $_.Name) })
+    # A PC that runs its own ScreenConnect server is somebody's support system, not a victim's client: hands off all of it
+    $server = @($orph | Where-Object { Test-ScreenConnectServerService $_.Name })
+    if ($server) {
+        $homes = @(Get-ScreenConnectServerFolders $server | Select-Object -Unique)
+        $inside = { param($path) [bool]@($homes | Where-Object { "$path\".StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count }
+        $orph  = @($orph | Where-Object { $server -notcontains $_ }); $procs = @($procs | Where-Object { -not (& $inside $_.ExecutablePath) })
+        $dirs  = @($dirs | Where-Object { -not (& $inside $_) }); $unin = @($unin | Where-Object { $_.DisplayName -notmatch '^ScreenConnect$|Server' }); $msi = @($msi | Where-Object { $_.ProductName -notmatch '^ScreenConnect$|Server' })
+    }
     [pscustomobject][ordered]@{
-        Instances = $inst; OtherServices = $orph; Processes = $procs; Uninstall = $unin; Msi = $msi
+        Server = @($server | ForEach-Object { $_.Name }); Instances = $inst; OtherServices = $orph; Processes = $procs; Uninstall = $unin; Msi = $msi
         Tasks = $tasks; RunKeys = $run; Startup = $start; Folders = @($dirs); SystemDlls = $sysDlls; Lsa = $lsa; LsaScreenConnect = $lsaSc
     }
+}
+
+function Get-ScreenConnectTraces {
+    # What Windows still remembers about the clients in -Ids. -Shared: also things that carry the name but no client ID (only when no client stays).
+    param([string[]]$Ids = @(), [string[]]$Folders = @(), [bool]$Shared = $false, [bool]$HasServer = $false)
+    $c = Invoke-ParallelCollect -Work (Get-TraceWork) -Modules @('Common', 'Tools', 'Traces' | ForEach-Object { Join-Path $PSScriptRoot "lib\RMMToolkit.$_.psm1" })
+    foreach ($k in $c.Errors.Keys) { Write-TriageLog "Could not read $($k): $($c.Errors[$k])" -Level WARN }
+    $all = @($c.Data.Values | ForEach-Object { $_ } | Where-Object { $_ })
+    $found = @(Select-Traces -Traces $all -Owns { param($t) Test-ScreenConnectTrace -Trace $t -Ids $Ids -Folders $Folders -Shared ($Shared -and -not $HasServer) })
+    $found
+    # The sign-in add-on's own file, when it was copied into the Windows folder
+    foreach ($f in ($found | Where-Object { $_.Kind -eq 'Sign-in add-on' -and $_.Path -match '\\Windows\\Sys(tem32|WOW64)\\ScreenConnect[^\\]*$' } | ForEach-Object { $_.Path } | Select-Object -Unique)) { if ([IO.File]::Exists($f)) { New-Trace 'System file' ([IO.Path]::GetFileName($f)) $f } }
 }
 
 $isAdmin = Test-IsAdmin
@@ -133,6 +153,7 @@ try { $before = Get-ScreenConnectState }
 catch { Write-TriageLog "Windows could not list what is on this PC: $($_.Exception.Message) Nothing was changed. Reboot and try again." -Level ERROR; exit 15 }
 $before | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $evid 'state-before.json') -Encoding UTF8
 
+if ($before.Server) { Write-TriageLog "This PC runs a ScreenConnect SERVER ($($before.Server -join ', ')). The server is left alone; only clients are handled." -Level WARN }
 foreach ($i in $before.Instances) {
     Write-TriageLog ("Instance: id={0} host={1} port={2} session={3} e={4} svc='{5}' [{6}]" -f $i.ClientId, $i.CallbackHost, $i.CallbackPort, $i.SessionId, $i.SessionType, $i.ServiceName, $i.State) -Level HIGH
 }
@@ -144,6 +165,8 @@ if ($VerifyOnly) {
     # With -ClientId only those are expected to be gone: the technician left the others on purpose
     $kept = if ($ClientId) { @($before.Instances | Where-Object { $ClientId -notcontains (Get-InstanceKey $_) }) } elseif ($IncludeTrusted) { @() } else { @($before.Instances | Where-Object { Test-HostListed $_.CallbackHost $trustedHosts -Trusted }) }
     $rem = @(Write-VerificationReport $before 'Verification' $kept)
+    $gone = @($script:KnownIds | Where-Object { $_ -notin @($kept | ForEach-Object { $_.ClientId }) })
+    $rem += @(foreach ($t in (Get-ScreenConnectTraces -Ids $gone -Shared (-not $kept) -HasServer ([bool]$before.Server))) { $l = Format-Trace $t; Write-TriageLog "REMAINING: $l" -Level WARN; $l })
     $text = @("SCREENCONNECT VERIFICATION - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
               "Result: $(if ($rem.Count) { 'FAIL - items remain' } else { 'PASS - nothing remains' })", '') + @($rem | ForEach-Object { "  $_" })
     $text | Set-Content (Join-Path $out 'verification.txt') -Encoding UTF8
@@ -191,7 +214,8 @@ $script:KnownIds = $ClientId
 $covers = @($ClientId | ForEach-Object { "sc:$_" }) + @(if (-not $survivors) { 'sc:*' })
 $scope = if ($ClientId) { $ClientId -join ', ' } else { 'ALL ScreenConnect remnants (no service found)' }
 Write-TriageLog "Target scope: $scope" -Level ACTION
-if (-not $targets -and -not $before.Folders -and -not $before.Uninstall -and -not $before.Msi -and -not $before.OtherServices -and
+$scTraces = @(Get-ScreenConnectTraces -Ids $ClientId -Folders @($targets | ForEach-Object { $_.InstallFolder } | Where-Object { $_ -and (Test-ScreenConnectFolderName $_ $ClientId) }) -Shared (-not $survivors) -HasServer ([bool]$before.Server))
+if (-not $targets -and -not $scTraces -and -not $before.Folders -and -not $before.Uninstall -and -not $before.Msi -and -not $before.OtherServices -and
     -not $before.Tasks -and -not $before.RunKeys -and -not $before.Startup -and -not $before.SystemDlls -and -not $before.LsaScreenConnect) {
     Write-TriageLog 'Nothing to remove.' -Level OK
     Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode 0 -Verdict Green -DryRun $DryRun -Targets $covers -Instances $before.Instances -TrustedHosts $trustedHosts `
@@ -217,6 +241,7 @@ $regExports = @($targets | Where-Object { $_.ServiceName } | ForEach-Object { "H
               @($before.OtherServices | ForEach-Object { "HKLM\SYSTEM\CurrentControlSet\Services\$($_.Name)" }) +
               @($before.Uninstall | Where-Object { Test-InScope $_.DisplayName $ClientId } | ForEach-Object { $_.RegistryPath })
 [void](Save-RegistryEvidence $regExports)
+Save-TraceEvidence $scTraces
 try {
     $prov = @(Get-WinEvent -ListProvider 'ScreenConnect*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
     if ($prov) {
@@ -232,7 +257,7 @@ Save-FolderEvidence -Folders $inScopeFolders -SkipArchive:$SkipEvidenceArchive
 # 2. Contain: disable + stop service, then end processes
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 40 'Stopping ScreenConnect'
-foreach ($t in $targets) { if ($t.ServiceName) { Stop-ToolService $t.ServiceName } }
+Stop-ToolServices @($targets | ForEach-Object { $_.ServiceName })
 if (-not $DryRun) { Start-Sleep -Seconds 2 }
 $pids = @($targets | Where-Object { -not $_.ServiceName } | ForEach-Object { [int]$_.ProcessId })
 $procNow = if ($DryRun) { $before.Processes } else { (Get-ScreenConnectState).Processes }
@@ -277,6 +302,9 @@ foreach ($t in $before.Tasks)   { if (-not $survivors -or (Test-InScope "$($t.Ta
 foreach ($r in $before.RunKeys) { if (-not $survivors -or (Test-InScope $r.Command $ClientId)) { Remove-ToolRunValue $r } }
 foreach ($s in $before.Startup) { if (-not $survivors -or (Test-InScope $s.Target $ClientId)) { Move-ToEvidence -Path (Join-Path $s.Location $s.Name) -Step 'Startup' } }
 
+# Firewall rules, link handler (sc-<id>:), sign-in add-on, Safe Mode start, event-log source...
+Remove-ToolTraces -Traces $scTraces
+
 # ---------------------------------------------------------------------------
 # 6. LSA packages - inspect, change only on explicit request
 # ---------------------------------------------------------------------------
@@ -319,6 +347,7 @@ foreach ($valueName in 'Authentication Packages','Security Packages','Notificati
 # ---------------------------------------------------------------------------
 $roots = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}, $env:ProgramData, "$env:SystemRoot\System32\config\systemprofile", "$env:SystemRoot\SysWOW64\config\systemprofile", "$env:SystemRoot\Temp", "$env:SystemRoot\SystemTemp") + @(Get-UserProfileFolders) | Where-Object { $_ }
 foreach ($f in $inScopeFolders) { Remove-ToolFolder -Path $f -Allowed (Test-ScreenConnectFolderRemovable -Path $f -AllowedRoots $roots -ClientIds $ClientId) }
+foreach ($code in @(if (-not $DryRun) { $productCodes.Keys })) { Remove-MsiRegistration -ProductCode $code -Name $productCodes[$code] }
 # A one-off client started straight from Downloads or the Desktop: the program file itself
 foreach ($t in $targets) { if (-not $t.ServiceName -and $t.Executable -and $targetFolders -notcontains $t.InstallFolder -and (Test-UserWritablePath $t.Executable)) { Move-ToEvidence -Path $t.Executable } }
 foreach ($dll in $before.SystemDlls) {
@@ -336,6 +365,9 @@ $unread = ''
 $after = if ($DryRun) { $before } else { try { Get-ScreenConnectState } catch { $unread = $_.Exception.Message; $before } }
 $after | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $evid 'state-after.json') -Encoding UTF8
 $blocking = @(if (-not $DryRun) { Write-VerificationReport $after 'Post-cleanup verification' $survivors })
+if (-not $DryRun) { $blocking += @($scTraces | Where-Object { Test-TracePresent $_ } | ForEach-Object { $l = Format-Trace $_; Write-TriageLog "REMAINING: $l" -Level WARN; $l }) }
+$waiting = @($blocking | Where-Object { Test-WaitsForRestart $_ })      # in use now, deleted while Windows starts
+$blocking = @($blocking | Where-Object { $waiting -notcontains $_ })
 if ($unread) { $blocking = @("Could not check the result: $unread") }
 
 $actions | Export-Csv (Join-Path $out 'actions.csv') -NoTypeInformation -Encoding UTF8
@@ -363,6 +395,7 @@ foreach ($a in $actions) { [void]$sum.AppendLine("  [$($a.Step)] $($a.Target) - 
 [void]$sum.AppendLine('')
 if (-not $DryRun) { [void]$sum.AppendLine("Verification: $(if ($blocking.Count) { 'ITEMS REMAIN' } else { 'PASS' })") }
 foreach ($r in $blocking) { [void]$sum.AppendLine("  $r") }
+foreach ($r in $waiting) { [void]$sum.AppendLine("  $r (in use now, goes at the restart)") }
 [void]$sum.AppendLine('')
 [void]$sum.AppendLine('Next steps:')
 [void]$sum.AppendLine('  1. Keep the machine OFF the network and reboot.')
@@ -376,10 +409,11 @@ Write-Host ''
 Write-Host $sum.ToString()
 $next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for ScreenConnect. Disconnect the network, then remove.", 'Cleanup' }
         elseif ($blocking.Count) { 'Some items remain, often because they are locked until a reboot. Reboot offline, then verify.', 'Verify' }
+        elseif ($waiting.Count) { "Removed. $($waiting.Count) item$(if ($waiting.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
         else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
-$verdict = if ($DryRun) { 'Amber' } elseif ($blocking.Count) { 'Red' } else { 'Green' }
+$verdict = if ($DryRun) { 'Amber' } elseif ($blocking.Count) { 'Red' } elseif ($waiting.Count) { 'Amber' } else { 'Green' }
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)|NOT changed' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
-        else { @($blocking | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
+        else { @($blocking | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($waiting | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
 Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode ([int][bool]$blocking.Count) -Verdict $verdict -DryRun $DryRun -Targets $covers `
     -Instances $targets -TrustedHosts $trustedHosts -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
