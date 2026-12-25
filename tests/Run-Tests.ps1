@@ -112,7 +112,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
     -Findings @([pscustomobject]@{ Severity = 'High'; Category = 'ScreenConnect'; Title = 't'; Detail = 'x' }) -NextStep 'n' -NextAction DryRun -SummaryPath 's'
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Instances,Connections,Findings,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -167,5 +167,221 @@ Assert-Equal (Test-PatternMatch '"C:\Program Files\Google\Chrome\Application\chr
 Assert-Equal (Test-PatternMatch 'chrome.exe --app-id=abcdef' @($wl.screenBlockerPatterns)) $false 'blocker: installed web app is not flagged'
 Assert-Equal (Test-PatternMatch 'Bank of X statement.pdf' @($wl.sensitiveFileNames)) $true 'sensitive: bank statement'
 Assert-Equal (Test-PatternMatch 'vacation photos' @($wl.sensitiveFileNames)) $false 'sensitive: ordinary name'
+
+
+# ===========================================================================
+# Version 2: other remote tools, removal rules, guided steps
+# ===========================================================================
+foreach ($m in 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+$cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
+$recent = (Get-Date).AddDays(-1); $long = (Get-Date).AddDays(-900)
+function New-Id($Signer, $Product, $Created) { [pscustomobject]@{ Path = ''; Created = $Created; Size = 1; Product = $Product; Description = $Product; OriginalName = ''; Company = ''; Signer = $Signer } }
+
+# 16. Signatures: real names of each tool are recognised, everyday software is not
+$is = { param($field, $text) $v = Find-RmmVendor -Signatures $cfg.Index -Text @($text) -Field $field; if ($v) { $v.key } }
+Assert-Equal (& $is services 'TeamViewer') 'teamviewer' 'signature: TeamViewer service'
+Assert-Equal (& $is services 'AteraAgent') 'atera' 'signature: Atera service'
+Assert-Equal (& $is services 'Mesh Agent') 'meshagent' 'signature: MeshAgent service'
+foreach ($x in 'Spooler', 'WinDefend', 'gupdate', 'AdobeARMservice', 'Steam Client Service', 'LanmanServer', 'NVDisplay.ContainerLocalSystem') { Assert-Equal (& $is services $x) '' "signature: $x is not a remote tool" }
+foreach ($x in 'Google Chrome', 'Microsoft Teams', 'Adobe Acrobat (64-bit)', 'Zoom Workplace', 'Dropbox', '7-Zip 24.08 (x64)', 'Windows Driver Package - Intel', 'HP Support Assistant', 'Logitech Options') { Assert-Equal (& $is names $x) '' "signature: $x is not a remote tool" }
+Assert-Equal (@($cfg.Signatures.vendors | Group-Object key | Where-Object Count -gt 1).Count) 0 'signature: keys are unique'
+
+# 17. What a file is, even under another name
+$ids = @{ 'C:\Users\b\Downloads\Invitation.exe' = New-Id 'AnyDesk Software GmbH' 'AnyDesk' $recent; 'C:\Program Files\App\client32.exe' = New-Id 'Foo Inc' 'Foo' $long }
+$look = { param($p) $ids[$p] }
+$v = Get-ProgramVendor -Path 'C:\Users\b\Downloads\Invitation.exe' -Index $cfg.Index -Identity $look
+Assert-Equal "$($v.Vendor.key) $($v.Renamed)" 'anydesk True' 'identity: renamed AnyDesk is recognised by its signature'
+Assert-Equal ([bool](Get-ProgramVendor -Path 'C:\Program Files\App\client32.exe' -Index $cfg.Index -Identity $look)) $false 'identity: same file name from another maker is not a hit'
+$snap = [pscustomobject]@{
+    Services = @([pscustomobject]@{ Name = 'TeamViewer'; DisplayName = 'TeamViewer'; PathName = '"C:\Program Files\TeamViewer\TeamViewer_Service.exe"'; State = 'Running'; StartMode = 'Auto'; ProcessId = 9 })
+    Processes = @([pscustomobject]@{ ProcessId = 5; Name = 'Invitation.exe'; ExecutablePath = 'C:\Users\b\Downloads\Invitation.exe'; CommandLine = '' }, [pscustomobject]@{ ProcessId = 6; Name = 'client32.exe'; ExecutablePath = 'C:\Program Files\App\client32.exe'; CommandLine = '' })
+    Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Files = @()
+    Connections = @([pscustomobject]@{ OwningProcess = 5; RemoteAddress = '1.2.3.4'; RemotePort = 443; State = 'Established' }) }
+$tools = @(Resolve-RemoteTools -Snapshot $snap -Index $cfg.Index -Catalog $cfg.Catalog -Identity $look -TrustedTools @('teamviewer'))
+Assert-Equal ((@($tools | ForEach-Object { $_.Key }) | Sort-Object) -join ',') 'anydesk,teamviewer' 'tools: exactly the two real ones'
+$ad = $tools | Where-Object Key -eq 'anydesk'; $tv = $tools | Where-Object Key -eq 'teamviewer'
+Assert-Equal "$($ad.Running) $($ad.Renamed) $($ad.Connections.Count)" 'True True 1' 'tools: running, renamed, connection attached'
+$w = @{ Since = (Get-Date).AddDays(-14) }
+Assert-Equal (Get-ToolRating $ad @w).Severity 'High' 'rating: renamed tool is High'
+Assert-Equal (Get-ToolRating $tv @w).Severity 'Info' 'rating: a tool on your trusted list is Info'
+$tv.Trusted = $false
+Assert-Equal (Get-ToolRating $tv @w).Severity 'Medium' 'rating: a plain running tool is a question, not an alarm'
+
+# 18. Downloads
+$dl = { param($n, $signed, $tool, $ren) (Get-DownloadRating -Name $n -Signed $signed -ToolName $tool -Renamed $ren -LureNames @($cfg.Watchlist.lureFileNames)).Severity }
+Assert-Equal (& $dl 'Party_Invitation.exe' $true 'AnyDesk' $true) 'High' 'download: a remote tool dressed up as an invitation'
+Assert-Equal ((& $dl 'ChromeSetup.exe' $true '' $false) -in 'High', 'Medium') $false 'download: ordinary signed installer is quiet'
+Assert-Equal ((& $dl 'support-update.exe' $true '' $false) -in 'High', 'Medium') $false 'download: everyday words alone are quiet'
+
+# 19. Folder safety: only the tool's own folder, directly inside a known place
+$par = 'C:\Program Files', 'C:\ProgramData', 'C:\Users\b\AppData\Local'
+$ok = { param($p) Test-ToolFolderMatch -Path $p -Rules @('AnyDesk', 'AnyDesk-*') -Parents $par -WinDir 'C:\Windows' }
+Assert-Equal (& $ok 'C:\ProgramData\AnyDesk') $true 'folder: own folder may go'
+foreach ($x in 'C:\ProgramData', 'C:\Program Files', 'C:\', 'C:\Users\b', 'C:\Users\b\Documents\AnyDesk', 'C:\ProgramData\AnyDesk\..\Microsoft', 'C:\Program Files\AnyDeskTools', 'C:\Windows\AnyDesk', 'C:\Program Files\*') { Assert-Equal (& $ok $x) $false "folder: $x stays" }
+foreach ($x in '*', 'a*', '..\x', 'C:\x', 'Microsoft', '') { Assert-Equal ([bool](Test-CleanupFolderRule $x)) $false "folder rule '$x' is refused" }
+foreach ($v in $cfg.Signatures.vendors) { foreach ($x in @(Get-Prop $v 'folders')) { if ($x -and -not (Test-CleanupFolderRule $x)) { Assert-Equal $x '' "folder rule of $($v.name)" } } }
+
+# 20. Uninstallers: Windows Installer, protected folder, or by hand
+$plan = { param($u, $q) Get-UninstallPlan -Entry ([pscustomobject]@{ DisplayName = 'x'; KeyName = 'x'; UninstallString = $u; QuietUninstall = $q; InstallLocation = ''; WindowsInstaller = $false; Publisher = '' }) -SilentArgs '/S' }
+Assert-Equal (& $plan 'MsiExec.exe /I{11111111-2222-3333-4444-555555555555}' '').Method 'Msi' 'uninstall: Windows Installer product'
+Assert-Equal (& $plan 'C:\Users\b\AppData\Local\Temp\evil.exe /S' '').Method 'Manual' 'uninstall: program in a user folder is never run'
+Assert-Equal (& $plan 'cmd.exe /c del C:\' '').Method 'Manual' 'uninstall: a command shell is never run'
+
+$own = { param($u, $dirs) Get-UninstallPlan -Entry ([pscustomobject]@{ DisplayName = 'x'; KeyName = 'NoMachine_is1'; UninstallString = $u; QuietUninstall = '' }) -ToolFolders $dirs }
+$p = & $own '"C:\ProgramData\NoMachine\var\uninstall\unins000.exe"' 'C:\ProgramData\NoMachine'
+Assert-Equal "$($p.Method) $($p.Copy)" 'Exe True' 'uninstall: Inno Setup in the tool''s own ProgramData folder runs from a protected copy'
+Assert-Equal (& $own '"C:\ProgramData\Other\unins000.exe"' 'C:\ProgramData\NoMachine').Method 'Manual' 'uninstall: not from someone else''s ProgramData folder'
+Assert-Equal (& $own '"C:\Users\b\AppData\Local\NoMachine\unins000.exe"' 'C:\Users\b\AppData\Local\NoMachine').Method 'Manual' 'uninstall: not from a folder the user can write to'
+$trust = { param($status, $made, $in, $file = 'C:\Program Files\T\unins000.exe') Test-UninstallerTrusted -File $file -SignatureStatus $status -MadeByKey $made -ToolKey 'tigervnc' -InToolFolder $in -Signer 'X' }
+Assert-Equal (& $trust 'Valid' 'tigervnc' $false) '' 'uninstaller: signed by its maker'
+Assert-Equal ((& $trust 'Valid' 'anydesk' $true) -match 'someone else') $true 'uninstaller: signed by another maker is not run'
+Assert-Equal ((& $trust 'Valid' '' $true) -match 'someone else') $true 'uninstaller: signed by a stranger is not run'
+Assert-Equal (& $trust 'NotSigned' '' $true) '' 'uninstaller: unsigned stock uninstaller in the tool''s own folder'
+Assert-Equal ([bool](& $trust 'NotSigned' '' $false)) $true 'uninstaller: unsigned elsewhere is not run'
+Assert-Equal ([bool](& $trust 'NotSigned' '' $true 'C:\Program Files\T\remove-me.exe')) $true 'uninstaller: unsigned program with another name is not run'
+Assert-Equal ([bool](& $trust 'HashMismatch' 'tigervnc' $true)) $true 'uninstaller: damaged signature is never run'
+
+# 20b. Traces: whose they are
+$g = '{97E1814E-5601-41C8-9971-10C319EF61CC}'
+$tr = @(
+    New-Trace 'Firewall rule' 'AnyDesk' 'C:\Program Files (x86)\AnyDesk\AnyDesk.exe' 'HKEY_LOCAL_MACHINE\x' '{1}'
+    New-Trace 'Firewall rule' 'Other' 'C:\Program Files\Other\other.exe' 'HKEY_LOCAL_MACHINE\x' '{2}'
+    New-Trace 'Link handler' 'AnyDesk' 'C:\Program Files (x86)\AnyDesk\AnyDesk.exe' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\AnyDesk'
+    New-Trace 'File type' '.anydesk' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.anydesk' '' 'AnyDesk'
+    New-Trace 'File type' '.txt' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.txt' '' 'txtfile'
+    New-Trace 'Component' $g 'C:\Program Files (x86)\AnyDesk\x.dll' "HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$g"
+    New-Trace 'Link handler' 'Any.Thing' '' 'HKEY_LOCAL_MACHINE\SOFTWARE\Classes\Any.Thing' '' $g
+    New-Trace 'Driver package' 'AnyDesk Software GmbH' 'C:\Windows\INF\oem7.inf' '' 'oem7.inf'
+    New-Trace 'Driver' 'adprn' 'C:\Windows\System32\drivers\adprn.sys' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\adprn' '' 'oem7.inf'
+    New-Trace 'Driver' 'wintun' 'C:\Windows\System32\drivers\wintun.sys' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\wintun' '' 'oem8.inf'
+    New-Trace 'Safe Mode start' 'AnyDesk' '' 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\AnyDesk')
+$adv = $cfg.Index.Vendors | Where-Object { $_.key -eq 'anydesk' }
+$nobody = { param($p) $null }
+$mine = @(Select-Traces -Traces $tr -Owns { param($t) Test-ToolOwnsTrace -Trace $t -Vendor $adv -Index $cfg.Index -Identity $nobody })
+Assert-Equal (($mine | ForEach-Object { $_.Name }) -join ',') "AnyDesk,AnyDesk,AnyDesk Software GmbH,adprn,Any.Thing,AnyDesk,.anydesk,$g" 'traces: everything of the tool, linked items included, nothing else'
+$busy = { param($p) New-Id 'Foo Inc' 'Foo' $long }
+Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Firewall rule' 'x' 'C:\src\AnyDesk\foo.exe') -Vendor $adv -Index $cfg.Index -Identity $busy) $false 'traces: a folder name alone does not make another program part of the tool'
+Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'x' 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\icon.exe') -Vendor $adv -Index $cfg.Index -Codes '{11111111-2222-3333-4444-555555555555}' -Identity $nobody) $true 'traces: shortcut of a Windows Installer product'
+$scx = { param($name, $path, $ids, $shared) Test-ScreenConnectTrace -Trace (New-Trace 'Firewall rule' $name $path) -Ids $ids -Shared $shared }
+Assert-Equal (& $scx 'sc-0123456789abcdef' '' '0123456789abcdef' $false) $true 'traces: ScreenConnect link handler of the client'
+Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $false) $false 'traces: another ScreenConnect client is left alone'
+Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $true) $true 'traces: any ScreenConnect once no client stays'
+Assert-Equal (& $scx 'Screen saver' 'C:\x\ScreenConnector\a.exe' '' $true) $false 'traces: similar names are not ScreenConnect'
+foreach ($n in 'ScreenConnect Web Server', 'ScreenConnect Relay', 'ScreenConnect Session Manager', 'ScreenConnect Security Manager') { Assert-Equal (Test-ScreenConnectServerService $n) $true "server: $n is recognised" }
+Assert-Equal (Test-ScreenConnectServerService 'ScreenConnect Client (0123456789abcdef)') $false 'server: a client is not a server'
+Assert-Equal (Get-ScreenConnectServerFolders @([pscustomobject]@{ Name = 'ScreenConnect Relay'; PathName = '"C:\Program Files (x86)\ScreenConnect\Bin\ScreenConnect.Service.exe" "Relay"' })) 'C:\Program Files (x86)\ScreenConnect' 'server: its folder'
+
+# 20c. Traces: which registry keys may be deleted at all
+$lm = 'HKEY_LOCAL_MACHINE'; $u1 = 'HKEY_USERS\S-1-5-21-1-2-3-1001'
+foreach ($k in "$lm\SOFTWARE\Classes\anydesk", "$lm\SOFTWARE\Classes\.anydesk", "${u1}_Classes\rustdesk", "$lm\SOFTWARE\Classes\CLSID\$g", "$lm\SOFTWARE\Classes\WOW6432Node\CLSID\$g", "$lm\SOFTWARE\Classes\Applications\AnyDesk.exe",
+        "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$g", "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\tvnserver", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\AnyDesk",
+        "$u1\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\x.exe", "$lm\SOFTWARE\WOW6432Node\AnyDesk", "$u1\SOFTWARE\AnyDesk", 'HKEY_USERS\.DEFAULT\SOFTWARE\AnyDesk') { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk')) $true "key may go: $k" }
+foreach ($k in $lm, "$lm\SOFTWARE", "$lm\SOFTWARE\Classes", "$lm\SOFTWARE\Classes\CLSID", "$lm\SOFTWARE\Classes\exefile", "$lm\SOFTWARE\Classes\.exe", "$lm\SOFTWARE\Classes\http", "$lm\SOFTWARE\Classes\*", "$lm\SOFTWARE\Classes\Directory", "$lm\SOFTWARE\Classes\anydesk\shell",
+        "$lm\SOFTWARE\Classes\ms-settings", "$lm\SOFTWARE\Classes\Applications", "$lm\SOFTWARE\Microsoft", "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers",
+        "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application", "$lm\SYSTEM\CurrentControlSet\Services\Spooler", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network", "$lm\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\$g",
+        "$lm\SOFTWARE\OtherTool", "$lm\SOFTWARE\AnyDesk\", "$u1\SOFTWARE", $u1, '') { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk', 'Microsoft', 'Classes', '*')) $false "key stays: $k" }
+foreach ($x in 'Microsoft', 'Microsoft\Windows', 'Classes', 'Google', 'Citrix', 'Policies\X', 'A', '*', 'a\*', '', '..\x\') { Assert-Equal ([bool](Test-CleanupRegistryRule $x)) $false "settings rule '$x' is refused" }
+
+foreach ($k in "$u1.rmmtk\SOFTWARE\AnyDesk", "$u1.rmmtk_Classes\anydesk") { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk')) $true "key may go, user not signed in: $k" }
+Assert-Equal (Test-TraceKeyRemovable "$u1.rmmtk\SOFTWARE" @('AnyDesk')) $false 'key stays: the whole registry of a user who is not signed in'
+Assert-Equal ([bool](Test-CleanupRegistryRule 'VB and VBA Program Settings')) $false 'settings rule: the shared Visual Basic key is refused'
+Assert-Equal ([bool](Test-CleanupRegistryRule 'VB and VBA Program Settings\UltraViewer_Desktop')) $true 'settings rule: one program below it is fine'
+Assert-Equal (Test-ToolFolderMatch -Path 'C:\Users\b\AppData\Local\RealVNC' -Rules '%LOCALAPPDATA%\RealVNC' -Parents 'C:\Program Files', 'C:\Users\b\AppData\Local') $true 'folder: rule for the Local folder'
+Assert-Equal (Test-ToolFolderMatch -Path 'C:\Program Files\RealVNC' -Rules '%LOCALAPPDATA%\RealVNC' -Parents 'C:\Program Files', 'C:\Users\b\AppData\Local') $false 'folder: that rule does not reach Program Files'
+Assert-Equal (Get-CommandTargetPath 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop "%1"') 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop' 'command: spaces, no quotes, no .exe'
+Assert-Equal (Get-CommandTargetPath 'C:\Tools\agent.exe -k run') 'C:\Tools\agent.exe' 'command: no quotes'
+Assert-Equal (Get-CommandTargetPath 'C:\Users\b\Start Menu\Webex.lnk /minimized') 'C:\Users\b\Start Menu\Webex.lnk' 'command: shortcut that is gone'
+if ($env:OS -eq 'Windows_NT') {
+    $lnk = Join-Path ([IO.Path]::GetTempPath()) 'rmmtk test.lnk'; $l = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $l.TargetPath = "$env:SystemRoot\System32\cmd.exe"; $l.Arguments = '/c start "" C:\Tools\agent.exe'; $l.Save()
+    Assert-Equal (Get-CommandTargetPath "$lnk /minimized") 'C:\Tools\agent.exe' 'command: shortcut to a command that starts a program'
+    Assert-Equal (Get-CommandTargetPath "cmd.exe /c `"$lnk`"") 'C:\Tools\agent.exe' 'command: command that starts a shortcut'
+    Remove-Item -LiteralPath $lnk
+}
+foreach ($odd in '""', '"C:\a|b<c>.exe" /x', "C:\x`ty.dll", '\\?\C:\a.exe', '%nosuchvariable%\x') { $e = ''; try { [void](Get-FileIdentity (Get-CommandTargetPath $odd)); [void](ConvertTo-ProgramPath $odd) } catch { $e = $_.Exception.Message }; Assert-Equal $e '' "odd path from the registry does no harm: $odd" }
+$hide = New-ToolRecord; $hide.HiddenService = $true; $hide.Installed = $true
+Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a service that hides makes it High'
+$blob = { param([int]$Version, $Programs) $m = [IO.MemoryStream]::new(); $w = [IO.BinaryWriter]::new($m); $str = { param($t) $b = [Text.Encoding]::Unicode.GetBytes($t); $w.Write([int]$b.Length); $w.Write($b) }
+    $w.Write([uint16]$Version); & $str 'Author'; foreach ($p in $Programs) { $w.Write([uint16]0x6666); & $str ''; & $str $p[0]; & $str $p[1]; & $str ''; if ($Version -ge 3) { $w.Write([uint16]0) } }; $w.Flush(); ,$m.ToArray() }
+$b = & $blob 3 @(@('C:\Mesh\agent.exe', '-run "a b"'), @('cmd.exe', '/c x'))
+Assert-Equal (@(ConvertFrom-TaskActions $b) -join '|') 'C:\Mesh\agent.exe -run "a b"|cmd.exe /c x' 'hidden task: reads both programs it starts'
+Assert-Equal (@(ConvertFrom-TaskActions (& $blob 2 @(,@('C:\a.exe', '')))) -join '|') 'C:\a.exe' 'hidden task: older format'
+foreach ($n in 0, 1, 7, 9, 30, ($b.Length - 3)) { Assert-Equal @(ConvertFrom-TaskActions ([byte[]]@($b | Select-Object -First $n))).Count ([int]($n -gt 100)) "hidden task: a value cut off after $n bytes does no harm" }
+$hide = New-ToolRecord; $hide.HiddenTask = $true; $hide.Installed = $true
+Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a scheduled task that hides makes it High'
+
+# 20e. Everyday software
+$t0 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-$([guid]::NewGuid().ToString('N'))"
+if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
+    $live = "$t0\AppData\Local\Player\Default"; [void](New-Item -ItemType Directory "$live\GPUCache" -Force); [void](New-Item -ItemType Directory "$t0\AppData\Local\Loot" -Force)
+    Assert-Equal (Test-EmbeddedBrowserProfile $live) $true 'password file of a browser inside another program: no alarm'
+    Assert-Equal (Test-EmbeddedBrowserProfile "$t0\AppData\Local\Loot") $false 'loose copy of a password file: alarm'
+    Remove-Item -LiteralPath $t0 -Recurse -Force
+}
+Assert-Equal (Test-EmbeddedBrowserProfile 'C:\Users\b\Downloads\Default') $false 'copied profile in Downloads: alarm'
+$inst = @([pscustomobject]@{ DisplayName = 'Codec Pack'; InstallLocation = '"C:\Program Files (x86)\Codec Pack\"'; SystemComponent = $false }, [pscustomobject]@{ DisplayName = 'Hidden'; InstallLocation = 'C:\Program Files\Hidden'; SystemComponent = $true }, [pscustomobject]@{ DisplayName = 'Too wide'; InstallLocation = 'C:\Program Files\'; SystemComponent = $false })
+Assert-Equal (Get-OwningProgram 'C:\Program Files (x86)\Codec Pack\Tools\t.exe' $inst) 'Codec Pack' 'startup: file of an installed program'
+foreach ($x in 'C:\Program Files (x86)\Codec Pack2\t.exe', 'C:\Program Files\Hidden\t.exe', 'C:\Program Files\x\t.exe', 'C:\Users\b\t.exe', '') { Assert-Equal (Get-OwningProgram $x $inst) '' "startup: no owner for '$x'" }
+
+$vnc = $cfg.Index.Vendors | Where-Object { $_.key -eq 'realvnc' }
+foreach ($x in @($PSCommandPath, $false, 'the program is still there, so the name proves nothing'), @('C:\Program Files\RealVNC\gone.dll', $true, 'the program is gone')) {
+    Assert-Equal (Test-ToolOwnsTrace -Trace ([pscustomobject]@{ Kind = 'Event source'; Name = 'VNC Server'; Path = $x[0]; Detail = '' }) -Vendor $vnc -Index $cfg.Index -Identity { $null }) $x[1] "event source by name: $($x[2])"
+}
+
+# 20d. In use: goes at the restart
+$w = @('C:\Program Files\Tool', 'service:Tool Svc')
+Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool' $w) $true 'restart: the folder itself'
+Assert-Equal (Test-WaitsForRestart 'Tool - Program file: C:\Program Files\Tool\a.exe' $w) $true 'restart: a file in it'
+Assert-Equal (Test-WaitsForRestart 'Tool - Service: Tool Svc [Stopped]' $w) $true 'restart: a service marked for deletion'
+Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool2' $w) $false 'restart: a similar name does not count'
+Assert-Equal (Test-WaitsForRestart 'Tool - Service: Tool Svc 2 [Running]' $w) $false 'restart: another service does not count'
+$j = Join-ToolRecord ([pscustomobject]@{ Services = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @('C:\a'); Files = @() }) ([pscustomobject]@{ Services = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @('c:\A', 'C:\b'); Files = @('C:\x.exe') })
+Assert-Equal "$($j.Folders -join ',') $($j.Files -join ',')" 'C:\a,C:\b C:\x.exe' 'cleanup: what the uninstaller left behind is added once'
+
+# 21. Session logs
+$s = @(ConvertFrom-AnyDeskTrace -Text "Incoming    2026-12-06, 02:47    Passwd    123456789    123456789`r`n" -Source 'x')
+Assert-Equal "$($s.Count) $($s[0].Start.ToString('yyyy-MM-dd HH:mm')) $($s[0].How)" '1 2026-12-06 02:47 unattended, with a password' 'sessions: AnyDesk'
+$s = @(ConvertFrom-RustDeskLog -Text '[2026-12-06 03:10:11.123 +00:00] INFO [src/server/connection.rs:1] Connection opened from 203.0.113.9:4000.' -Source 'x')
+Assert-Equal "$($s.Count) $($s[0].Who)" '1 203.0.113.9:4000' 'sessions: RustDesk'
+Assert-Equal (@(ConvertFrom-ScreenConnectEvent -Time (Get-Date) -Message 'Bob Disconnected' -Source 'x').Count) 0 'sessions: ScreenConnect disconnect is not a session'
+Assert-Equal (ConvertFrom-ToolConfig -Key meshagent -Text "MeshName=x`r`nMeshServer=wss://evil.test:443/agent.ashx") 'wss://evil.test:443/agent.ashx' 'controller: MeshAgent server'
+
+# 22. ScreenConnect without the name, and without a service
+$svc = @([pscustomobject]@{ Name = 'Support Helper (fedcba9876543210)'; DisplayName = 'x'; State = 'Running'; StartMode = 'Auto'; StartName = 'LocalSystem'; ProcessId = 1
+    PathName = '"C:\Program Files (x86)\Support Helper (fedcba9876543210)\Helper.ClientService.exe" "?e=Access&y=Guest&h=bad.test&p=8041&s=99999999-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD&c=&t="' })
+$i = @(Get-ScreenConnectInstances -Services $svc -Processes @())
+Assert-Equal "$($i.Count) $($i[0].CallbackHost) $($i[0].Rebranded)" '1 bad.test True' 'screenconnect: rebranded client'
+$proc = @([pscustomobject]@{ Name = 'ScreenConnect.WindowsClient.exe'; ProcessId = 3; ExecutablePath = 'C:\Users\b\AppData\Local\Apps\2.0\x\ScreenConnect.WindowsClient.exe'; CommandLine = '"C:\Users\b\AppData\Local\Apps\2.0\x\ScreenConnect.WindowsClient.exe" "?e=Support&y=Guest&h=one.test&p=8041&s=11111111-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD"' })
+$i = @(Get-ScreenConnectInstances -Services @() -Processes $proc)
+Assert-Equal "$($i.Count) $($i[0].CallbackHost) $($i[0].Source)" '1 one.test Process' 'screenconnect: support session without a service'
+$clean = [pscustomobject]@{ Instances = @(); OtherServices = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @(); SystemDlls = @(); LsaScreenConnect = @() }
+Assert-Equal (@(if ($true) { Write-VerificationReport $clean 'test' $null 6> $null }).Count) 0 'verify: a clean PC has nothing left, however it is asked'
+
+# 23. Reading side by side: one failure or one slow reader does not spoil the rest
+$r = Invoke-ParallelCollect -Work ([ordered]@{ Good = { 1, 2 }; Bad = { throw 'nope' }; Slow = { Start-Sleep 30 } }) -TimeoutSeconds 3
+Assert-Equal "$(@($r.Data['Good']).Count) $($r.Errors['Bad'] -match 'nope') $([bool]$r.Errors['Slow'])" '2 True True' 'parallel: result, error and timeout are kept apart'
+
+# 24. The guided steps
+$at = { param($min) (Get-Date).AddMinutes(-$min).ToString('o') }
+$res = { param($tool, $min, $verdict, $dry, $targets) [pscustomobject]@{ Tool = $tool; Time = (& $at $min); Verdict = $verdict; DryRun = $dry; Targets = $targets; NextStep = 'n' } }
+$scan = & $res 'Triage' 60 'Red' $false @(); $pSc = & $res 'Cleanup' 50 'Amber' $true @('sc:a'); $pAd = & $res 'Cleanup' 49 'Amber' $true @('anydesk')
+$rSc = & $res 'Cleanup' 40 'Green' $false @('sc:a'); $rAd = & $res 'Cleanup' 39 'Green' $false @('anydesk')
+$vSc = & $res 'Verify' 10 'Green' $false @('sc:*'); $vAd = & $res 'Verify' 9 'Green' $false @('anydesk'); $vBad = & $res 'Verify' 9 'Red' $false @('anydesk')
+$go = { param($results, $selected, $online, $boot = [datetime]::MinValue) $g = Get-ToolkitGuide -Results $results -Selected $selected -Online $online -BootTime $boot; "$($g.Step) $($g.Action)" }
+$both = 'sc:a', 'anydesk'
+Assert-Equal (& $go @() $null 'Wi-Fi') '1 Scan' 'guide: fresh PC'
+Assert-Equal (& $go @($scan) $null 'Wi-Fi') '2 Summary' 'guide: nothing ticked'
+Assert-Equal (& $go @($scan) $both 'Wi-Fi') '2 DryRun' 'guide: preview first'
+Assert-Equal (& $go @($scan, $pSc) $both $null) '2 DryRun' 'guide: a newly ticked item needs a new preview'
+Assert-Equal (& $go @($scan, $pSc, $pAd) $both 'Wi-Fi') '3 Network' 'guide: online blocks the removal'
+Assert-Equal (& $go @($scan, $pSc, $pAd) $both $null) '4 Cleanup' 'guide: previewed and offline'
+Assert-Equal (Get-ToolkitGuide -Results @($scan, $pSc, $pAd) -Selected $both -Online 'unknown (x)').Also 'Confirm' 'guide: network unknown, the technician decides'
+Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null) '5 Restart' 'guide: restart after the removal'
+Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: verify after the restart'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: both parts need their check'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vAd) $null $null) '5 Scan' 'guide: all clean, scan once more'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null) '4 Cleanup' 'guide: something came back'
+$newScan = & $res 'Triage' 1 'Green' $false @()
+Assert-Equal (& $go @($scan, $rSc, $vSc, $newScan) $null 'Wi-Fi') '2 Summary' 'guide: a new scan starts over'
 
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

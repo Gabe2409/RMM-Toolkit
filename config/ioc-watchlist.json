@@ -1,31 +1,35 @@
 {
   "_comment": "Indicators that are not tied to one RMM vendor. Extend freely. Regex is case-insensitive.",
-  "version": "2026.11.09",
+  "version": "2026.12.25",
 
   "hidingToolFiles": [
     "^HideUL(_x64)?\\.exe$",
     "^HideUL\\.ini$",
     "^HideUL.*\\.zip$",
     "^Hide.?From.?Uninstall.*",
-    "^Sordum.*"
+    "^Sordum.*",
+    "^HideFromControlPanel.*",
+    "^hide_from_cp.*"
   ],
 
   "suspiciousDropFileNames": [
     "\\.(exe|msi|zip|bat|cmd|ps1|vbs|js|hta|lnk)$"
   ],
 
+  "_dropComment": "Folders where a program lying directly inside is unusual. Subfolders are not looked at.",
   "suspiciousDropLocations": [
     "C:\\Users",
     "C:\\Users\\Public",
-    "C:\\Users\\Public\\Downloads",
     "C:\\ProgramData",
     "C:\\"
   ],
 
+  "_lureComment": "Bait names seen in phishing. Leave out everyday words such as setup, update, client or support: half of all real installers use them.",
   "lureFileNames": [
-    "invit", "invitation", "paperless", "evite", "rsvp", "e-?card", "party", "event",
-    "statement", "invoice", "document", "docusign", "secure.?message", "voicemail",
-    "captcha", "verify", "update", "support", "setup", "access", "client"
+    "invit", "paperless", "punchbowl", "\\be-?vite", "\\brsvp", "\\be-?card\\b", "gift.?card", "\\bparty\\b",
+    "statement", "invoice", "overdue", "agreement", "read.?doc", "shared.?(doc|file)", "docusign", "e-?sign(ature)?\\b",
+    "secure.?(message|doc)", "voice.?mail", "captcha", "\\bverif", "human.?check",
+    "social.?security", "\\bssa\\b", "\\birs\\b", "tax.?(form|return|doc|refund)", "\\b(w-?2|1099)\\b", "refund", "payroll", "remittance", "shipping.?label"
   ],
 
   "suspiciousCommandPatterns": [
@@ -79,6 +83,9 @@
   "knownBadHosts": [
     "_comment: add callback hostnames from confirmed incidents here, one per string, exact match or regex"
   ],
+
+  "_trustedToolsComment": "Tools YOUR company installs on customer PCs, by key from rmm-signatures.json (for example ninjaone, splashtop). Reported as expected, never pre-selected.",
+  "trustedTools": [],
 
   "trustedTenantHosts": [
     "_comment: add your OWN legitimate ScreenConnect/RMM relay hostnames here so they are reported as expected rather than suspicious. Exact hostname or wildcard (*.mymsp.com) only - NOT regex"

@@ -1,252 +1,418 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Guided window for the toolkit. Start it with Launch.bat (elevates, process-scope policy).
+    The toolkit window. Start it with Launch.bat (asks for admin, process-scope policy).
 
 .DESCRIPTION
-    No detection logic here: the window only builds arguments, runs the
-    scripts in their own console, and shows the result.json they write.
-    Guided order: Triage -> Cleanup dry run -> disconnect -> Cleanup -> reboot -> Verify.
-    Gate state is read from the output folder, so it survives closing the window.
+    No detection or removal logic here: the window builds arguments, runs the
+    scripts hidden, follows their progress file and shows the result.json they
+    write. What to do next comes from Get-ToolkitGuide in the common module.
+    The state lives in the output folder, so closing the window or restarting
+    the PC keeps your place. Layout: ui\MainWindow.xaml.
+
+.PARAMETER SavePicture
+    For tests and the README: draw the window with the results found in
+    -OutputRoot, save it as a PNG and close.
 #>
-param([string]$OutputRoot = 'C:\Users\Public\RMM-Triage')
+param(
+    [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
+    [string]$SavePicture = '',
+    [ValidateSet('Tools', 'Find', 'Who', 'Log')][string]$PictureTab = 'Tools'
+)
 
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Data, System.Xml
 Import-Module (Join-Path $PSScriptRoot 'lib\RMMToolkit.Common.psm1') -Force -DisableNameChecking
-[System.Windows.Forms.Application]::EnableVisualStyles()
 
-$script:proc = $null; $script:runTool = ''; $script:runStart = $null
-$script:results = @(); $script:gate = $null; $script:shown = $null; $script:instTime = ''; $script:tick = 0
-$exitText = @{ 10 = 'not running as Administrator'; 11 = 'more than one instance - tick the ones to remove'; 12 = 'nothing in scope while other instances exist'; 13 = 'a config file in config\ is broken' }
-$verdictColor = @{ Red = 'Firebrick'; Amber = 'DarkOrange'; Green = 'ForestGreen' }
-$verdictWord = @{ Red = 'ACTION NEEDED'; Amber = 'REVIEW'; Green = 'OK' }
+try {
+    $xml = New-Object Xml.XmlDocument; $xml.Load((Join-Path $PSScriptRoot 'ui\MainWindow.xaml'))
+    $win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xml))
+    $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $PSScriptRoot 'config')
+} catch {
+    [void][Windows.MessageBox]::Show("The toolkit can't start:`n`n$($_.Exception.Message)`n`nCopy the whole toolkit folder again, or fix the file named above.", 'RMM Toolkit', 'OK', 'Error')
+    exit 1
+}
+$ui = @{}
+foreach ($n in $xml.SelectNodes("//*[@*[local-name()='Name']]")) { $k = $n.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml'); if ($k) { $c = $win.FindName($k); if ($c) { $ui[$k] = $c } } }
+
+$script:results = @(); $script:scan = $null; $script:shown = $null; $script:guide = $null; $script:online = @(); $script:tick = 0
+$script:run = $null                                          # the script that is running now
+$script:queue = [Collections.Generic.Queue[object]]::new()   # what runs after it
+$script:loading = $false
+$exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'no removable tool was ticked'; 15 = 'Windows could not list its services; restart and try again' }
+$brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
+$tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
+
+# ---------------------------------------------------------------------------
+# Tables behind the lists
+# ---------------------------------------------------------------------------
+function New-Table([Collections.IDictionary]$Columns) {
+    $t = New-Object Data.DataTable
+    foreach ($c in $Columns.Keys) { [void]$t.Columns.Add($c, $Columns[$c]) }
+    return ,$t
+}
+$tblTools = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Severity = [string]; Name = [string]; Why = [string]; Connects = [string]; Arrived = [string]; Items = [string]; Trusted = [bool] })
+$tblFind  = New-Table ([ordered]@{ Severity = [string]; Category = [string]; Title = [string]; Detail = [string] })
+$tblWho   = New-Table ([ordered]@{ Start = [string]; Tool = [string]; Who = [string]; How = [string] })
+$ui.LstTools.ItemsSource = $tblTools.DefaultView; $ui.LstFind.ItemsSource = $tblFind.DefaultView; $ui.LstWho.ItemsSource = $tblWho.DefaultView
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-function New-Ctl([string]$Type, $Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Text = '', [string]$Anchor = 'Top,Left') {
-    $c = New-Object "System.Windows.Forms.$Type"
-    $c.SetBounds($X, $Y, $W, $H); $c.Text = $Text; $c.Anchor = $Anchor
-    $Parent.Controls.Add($c); $c
-}
-function Set-Click($Button, [scriptblock]$Action) {
-    # Errors inside WinForms handlers would vanish into the hidden console; show them in the log instead
-    $Button.Tag = $Action
-    $Button.Add_Click({ param($s) try { & $s.Tag } catch { Write-Log "ERROR: $($_.Exception.Message)" } })
-}
-function Write-Log([string]$Text) { $txtLog.AppendText("$(Get-Date -Format 'HH:mm:ss')  $Text`r`n") }
-function Show-Message([string]$Text, [string]$Buttons = 'OK') { [System.Windows.Forms.MessageBox]::Show($form, $Text, 'RMM Toolkit', $Buttons) }
+function Add-LogLine([string]$Text) { $ui.TxtLog.AppendText("$(Get-Date -Format 'HH:mm:ss')  $Text`r`n"); $ui.TxtLog.ScrollToEnd() }
+function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') { [Windows.MessageBox]::Show($win, $Text, 'RMM Toolkit', $Buttons, $Icon) }
+function Invoke-Safely([scriptblock]$Action) { try { & $Action } catch { Add-LogLine "ERROR: $($_.Exception.Message)"; $ui.Tabs.SelectedItem = $ui.TabLog } }
 
-function Get-Results {
-    Get-ChildItem -LiteralPath $OutputRoot -Filter result.json -Recurse -Depth 1 -ErrorAction SilentlyContinue |
-        ForEach-Object { try { Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json } catch { } } |
-        Where-Object { $_.Computer -eq $env:COMPUTERNAME }
-}
 function Get-OnlineAdapters {
-    # Online = an Up adapter that holds a default route
-    $idx = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ifIndex -Unique)
-    if (-not $idx) { return @() }
-    @(Get-NetAdapter -InterfaceIndex $idx -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty Name)
-}
-
-function Start-Tool([string]$Tool, [string]$Script, [string[]]$ToolArgs) {
-    if ($script:proc) { return }
-    $file = Join-Path $PSScriptRoot $Script
-    $line = "-NoProfile -ExecutionPolicy Bypass -File `"$file`" -OutputRoot `"$OutputRoot`" $($ToolArgs -join ' ')"
-    Write-Log "Running $Script $($ToolArgs -join ' ')   (progress in the console window)"
-    $script:runTool = $Tool; $script:runStart = Get-Date
-    $script:proc = Start-Process powershell.exe -ArgumentList $line -PassThru
-    [void]$script:proc.Handle   # keep the handle so ExitCode is readable after exit (PS 5.1)
-    $lblStatus.Text = "Running $Tool ..."
-    Update-Gate
-}
-
-function Get-CleanupArgs {
-    # Instances come from the last triage; trusted (own MSP) ones start unticked
-    $checked = @($lvInst.CheckedItems | ForEach-Object { $_.Tag })
-    if ($lvInst.Items.Count -and -not $checked) { [void](Show-Message 'Tick at least one ScreenConnect instance to remove.'); return $null }
-    $a = @()
-    $ids = @($checked | ForEach-Object { $_.ClientId } | Where-Object { $_ -match '^[0-9a-fA-F]+$' })
-    if ($ids) { $a += "-ClientId $($ids -join ',')" }
-    if ($checked | Where-Object { $_.Trusted }) { $a += '-IncludeTrusted' }
-    if ($chkLsa.Checked) { $a += '-RemoveLsaEntry' }
-    return ,$a
-}
-
-function Show-Result($r) {
-    $script:shown = $r
-    $when = ([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm')
-    $lblVerdict.Text = "  $($verdictWord[$r.Verdict]) - $($r.Tool)$(if ($r.DryRun) { ' (dry run, nothing changed)' })   $when"
-    $lblVerdict.BackColor = [System.Drawing.Color]::FromName($verdictColor[$r.Verdict])
-    $lblNext.Text = "Next step: $($r.NextStep)"
-    $btnNext.Enabled = [bool]$r.NextAction
-    $btnNext.Text = if ($r.NextAction) { "Do it: $($r.NextAction)" } else { 'Next step' }
-    $lvFind.Items.Clear()
-    foreach ($c in @($r.Connections)) {
-        $it = $lvFind.Items.Add($(if ($c.State -eq 'Established') { 'LIVE' } else { 'Conn' }))
-        [void]$it.SubItems.Add('Connection'); [void]$it.SubItems.Add("PID $($c.ProcessId) -> $($c.Remote) [$($c.State)]")
-        if ($c.State -eq 'Established') { $it.ForeColor = [System.Drawing.Color]::Firebrick }
-    }
-    foreach ($f in @($r.Findings)) {
-        $it = $lvFind.Items.Add([string]$f.Severity)
-        [void]$it.SubItems.Add([string]$f.Category); [void]$it.SubItems.Add([string]$f.Title)
-        if ($f.Severity -eq 'High') { $it.ForeColor = [System.Drawing.Color]::Firebrick }
-    }
-    if (-not $lvFind.Items.Count) { $it = $lvFind.Items.Add(''); [void]$it.SubItems.Add(''); [void]$it.SubItems.Add('No High or Medium findings.') }
-}
-
-function Update-Gate {
-    $online = @(Get-OnlineAdapters)
-    $g = Get-ToolkitGate -Results $script:results -OnlineAdapters $online -Disconnected $chkOffline.Checked
-    $script:gate = $g
-    if ($g.Triage -and $g.Triage.Time -ne $script:instTime) {
-        $script:instTime = $g.Triage.Time
-        $lvInst.Items.Clear()
-        foreach ($i in @($g.Triage.Instances)) {
-            $it = $lvInst.Items.Add([string]$i.ClientId)
-            foreach ($v in $i.CallbackHost, $i.CallbackPort, $i.SessionType, $(if ($i.Trusted) { 'yes (your MSP)' } else { 'NO' })) { [void]$it.SubItems.Add([string]$v) }
-            $it.Tag = $i; $it.Checked = -not $i.Trusted
+    # Online = an adapter that is up and has a gateway (Wi-Fi, cable, phone, VPN). If that can't be read, say so rather than guess.
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
+            if (@($n.GetIPProperties().GatewayAddresses | Where-Object { $_.Address -and "$($_.Address)" -notin '0.0.0.0', '::' }).Count) { $n.Name }
         }
-        $lblInst.Text = if ($lvInst.Items.Count) { 'ScreenConnect clients from the last triage (ticked = will be removed):' } else { 'Last triage found no ScreenConnect client service. Cleanup removes leftovers only.' }
+    } catch { 'unknown (the network could not be checked)' }
+}
+
+function Get-Ticked { @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { [string]$_.Key }) }
+function Get-BootTime { try { (Get-Date).AddMilliseconds(-[double][Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency * 1000) } catch { [datetime]::MinValue } }
+
+# ---------------------------------------------------------------------------
+# Showing results
+# ---------------------------------------------------------------------------
+function Show-Scan($r) {
+    # Remote tools and sessions always come from the last scan
+    $script:loading = $true
+    $script:scan = $r
+    $gone = @($script:guide.Cleaned)
+    $isGone = { param($key) $gone -contains $key -or ($key -like 'sc:*' -and $gone -contains 'sc:*') }
+    $tblTools.Clear(); $tblWho.Clear()
+    $live = @{}; foreach ($c in @($r.Connections)) { if ($c.State -eq 'Established') { $live[[string](Get-Prop $c 'Tool')] = $true } }
+    $rows = [Collections.Generic.List[object]]::new()
+    $row = {
+        param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted)
+        if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
+        if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }
+        $rows.Add([pscustomobject]@{ On = $on; Can = $can; Key = $key; Severity = $sev; Name = $name; Why = $why; Connects = $connects; Arrived = $arrived; Items = $items; Trusted = $trusted })
     }
-    $busy = [bool]$script:proc
-    $btnTriage.Enabled = -not $busy
-    $btnVerify.Enabled = -not $busy
-    $btnDry.Enabled = -not $busy -and $g.DryRunOpen
-    $btnClean.Enabled = -not $busy -and $g.CleanupOpen
-    $lblGate.Text = if ($g.CleanupOpen) { 'Cleanup unlocked.' } else { "Cleanup locked: $($g.Reason)." }
-    $lblGate.ForeColor = if ($g.CleanupOpen) { [System.Drawing.Color]::ForestGreen } else { [System.Drawing.Color]::Firebrick }
-    if (-not $busy) { $lblStatus.Text = 'Ready.' }
+    foreach ($i in @($r.Instances)) {
+        $f = @($r.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and "$($_.Detail)" -like "Client $($i.Id);*" })[0]
+        $why = if ($f -and $f.Title -match '\((.+)\)$') { $Matches[1] } else { '' }
+        & $row "sc:$($i.Id)" $true (-not $i.Trusted) $(if ($f) { $f.Severity } else { 'High' }) "ScreenConnect client $($i.Id)" "$why$(if ($live.Count -and $live.Keys -match 'ScreenConnect') { '; connected right now' })" "$($i.CallbackHost):$($i.CallbackPort)" $(if ($f -and $f.Detail -match 'installed (\d{4}-\d\d-\d\d)') { $Matches[1] } else { 'unknown' }) $(if ($f) { $f.Detail } else { '' }) ([bool]$i.Trusted)
+    }
+    foreach ($t in @($r.Tools)) {
+        $can = [bool]$t.Removable
+        # Pre-ticked only when something shows it was meant to go unnoticed. Everything else is the customer's call.
+        $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -eq 'sc:*')
+        $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
+        & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted)
+    }
+    # Worst first; ScreenConnect before others of the same weight; removed ones last
+    $rank = @{ High = 0; Medium = 1; Low = 2; Info = 3; Gone = 4 }
+    foreach ($x in ($rows | Sort-Object { $rank[[string]$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)) { [void]$tblTools.Rows.Add($x.On, $x.Can, $x.Key, $x.Severity, $x.Name, $x.Why, $x.Connects, $x.Arrived, $x.Items, $x.Trusted) }
+    foreach ($s in @($r.Sessions)) { [void]$tblWho.Rows.Add([string]$s.Start, [string]$s.Tool, $(if ($s.Who) { [string]$s.Who } else { 'not recorded' }), [string]$s.How) }
+    $n = $tblTools.Rows.Count
+    $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
+    $ui.TxtTools.Text = if ($n) { 'Ticked items will be removed. Ask the customer about the others. Click a row to see everything that belongs to it.' } else { 'The last scan found no remote-access tools.' }
+    $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Sessions recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
+    $ui.LsaBox.Visibility = if (@($r.Findings | Where-Object { $_.Category -eq 'Sign-in' -and $_.Title -match 'ScreenConnect' }).Count) { 'Visible' } else { 'Collapsed' }
+    $script:loading = $false
+}
+
+function Show-Findings($list) {
+    # Findings follow the last thing that ran: scan, preview, removal or check
+    $script:loading = $true
+    $script:shown = @($list)
+    $tblFind.Clear()
+    foreach ($r in $script:shown) { foreach ($f in @($r.Findings)) { [void]$tblFind.Rows.Add([string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail')) } }
+    foreach ($s in 'High', 'Medium', 'Low', 'Info') { $ui["Tgl$s"].Content = "$s $(@($tblFind.Rows | Where-Object { $_.Severity -eq $s }).Count)" }
+    $ui.TabFind.Header = "Findings ($($tblFind.Rows.Count))"
+    $isScan = $script:shown.Count -and $script:shown[0].Tool -eq 'Triage'
+    # A preview's steps are "Info": show them, they are the point of the preview
+    $ui.TglInfo.IsChecked = -not $isScan; $ui.TglLow.IsChecked = -not $isScan; $ui.TglHigh.IsChecked = $true; $ui.TglMedium.IsChecked = $true
+    if ($script:shown.Count) {
+        $r = $script:shown[0]
+        $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
+        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))"
+    } else { $ui.TxtShown.Text = 'No results yet' }
+    $script:loading = $false
+    Update-Filter
+}
+
+function Update-Filter {
+    if ($script:loading) { return }
+    $parts = @(foreach ($s in 'High', 'Medium', 'Low', 'Info') { if ($ui["Tgl$s"].IsChecked) { "Severity = '$s'" } })
+    $q = if ($parts) { '(' + ($parts -join ' OR ') + ')' } else { '1 = 0' }
+    $text = $ui.TxtSearch.Text.Trim()
+    if ($text) {
+        $safe = [regex]::Replace($text, "[\[\]*%]", { param($m) "[$($m.Value)]" }) -replace "'", "''"
+        $q += " AND (Title LIKE '%$safe%' OR Detail LIKE '%$safe%' OR Category LIKE '%$safe%')"
+    }
+    $tblFind.DefaultView.RowFilter = $q
+    $ui.TxtFindEmpty.Text = if ($tblFind.DefaultView.Count) { '' } elseif ($tblFind.Rows.Count) { 'Nothing matches the filter.' } else { 'No findings.' }
+}
+
+function Update-Steps([int]$Now, [bool]$Finished) {
+    $ui.Steps.Children.Clear()
+    $i = 0
+    foreach ($name in 'Scan', 'Review', 'Disconnect', 'Remove', 'Verify') {
+        $i++
+        $done = $i -lt $Now -or $Finished; $here = $i -eq $Now -and -not $Finished
+        $p = New-Object Windows.Controls.StackPanel; $p.Orientation = 'Horizontal'
+        $dot = New-Object Windows.Controls.Border; $dot.Width = 28; $dot.Height = 28; $dot.CornerRadius = 14
+        $dot.Background = & $brush $(if ($done) { '#1E8A44' } elseif ($here) { '#1F4FCC' } else { '#E3E8F2' })
+        if ($done) {
+            $t = New-Object Windows.Shapes.Path; $t.Data = [Windows.Media.Geometry]::Parse('M0,5 L4,9 L12,0'); $t.Stroke = & $brush '#FFFFFF'; $t.StrokeThickness = 2.2
+        } else {
+            $t = New-Object Windows.Controls.TextBlock; $t.Text = "$i"; $t.FontWeight = 'SemiBold'; $t.Foreground = & $brush $(if ($here) { '#FFFFFF' } else { '#5A6478' })
+        }
+        $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'
+        $dot.Child = $t; [void]$p.Children.Add($dot)
+        $l = New-Object Windows.Controls.TextBlock; $l.Text = $name; $l.Margin = '10,0,0,0'; $l.VerticalAlignment = 'Center'; $l.FontWeight = if ($here) { 'SemiBold' } else { 'Normal' }
+        $l.Foreground = & $brush $(if ($here) { '#1C2433' } else { '#5A6478' })
+        [void]$p.Children.Add($l); [void]$ui.Steps.Children.Add($p)
+    }
+}
+
+function Update-Window {
+    # One place decides what every button and text says
+    $g = Get-ToolkitGuide -Results $script:results -Selected (Get-Ticked) -Online $(if (-not $script:offline) { $script:online }) -BootTime (Get-BootTime)
+    $script:guide = $g
+    $busy = [bool]$script:run
+    $finished = $g.Step -eq 2 -and $g.Tone -eq 'Green' -and -not $busy
+    Update-Steps $(if ($busy) { $script:run.Step } else { $g.Step }) $finished
+    $ui.Stripe.Background = & $brush $tone[$(if ($busy) { 'Neutral' } else { [string]$g.Tone })]
+    $ui.TxtTitle.Text = if ($busy) { $script:run.Title } else { $g.Title }
+    $ui.TxtNext.Text = if ($busy) { $script:run.Note } else { $g.Text }
+    $ui.Busy.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
+    $ui.Options.Visibility = if ($busy -or $g.Action -ne 'Scan') { 'Collapsed' } else { 'Visible' }
+    $ui.BtnMain.Content = if ($busy) { 'Cancel' } else { $g.Label }
+    $ui.BtnMain.Visibility = if (($busy -and $script:run.Kind -ne 'Scan') -or (-not $busy -and -not $g.Action)) { 'Collapsed' } else { 'Visible' }
+    $ui.BtnMain.Background = & $brush $(if ($busy) { '#5A6478' } elseif ($g.Action -eq 'Cleanup') { '#C0262D' } else { '#1F4FCC' })
+    $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
+    $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
+    $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
+    foreach ($b in 'BtnScan', 'BtnVerify') { $ui[$b].IsEnabled = -not $busy }
+    $ui.BtnScan.Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
+    foreach ($b in 'BtnReport', 'BtnCustomer') { $ui[$b].IsEnabled = [bool]$script:scan }
+    $ui.LstTools.IsEnabled = -not $busy
+    $ui.TxtNet.Text = if ($script:online) { "Online: $($script:online -join ', ')" } else { 'Offline' }
+    $ui.PillNet.Background = & $brush $(if ($script:online) { '#2B3B62' } else { '#1E8A44' })
+}
+
+function Update-All([switch]$Newest) {
+    # Re-read the output folder. -Newest = show what just ran.
+    $script:results = @(Get-ToolkitResults -OutputRoot $OutputRoot)
+    $script:guide = Get-ToolkitGuide -Results $script:results
+    $scan = @($script:results | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time } -Descending)[0]
+    $ticked = @{}; foreach ($r in $tblTools.Rows) { $ticked[[string]$r.Key] = [bool]$r.On }
+    $same = $scan -and $script:scan -and $scan.Time -eq $script:scan.Time
+    if ($scan) { Show-Scan $scan }
+    if ($same) { foreach ($r in $tblTools.Rows) { if ($r.Severity -ne 'Gone' -and $ticked.ContainsKey([string]$r.Key)) { $r.On = $ticked[[string]$r.Key] } } }
+    if (-not $Newest) {
+        # Reopened: show the last thing that ran. ScreenConnect and the other tools are two results of one click.
+        $last = @($script:results | Sort-Object { [datetime]$_.Time } -Descending)
+        if ($last) { $last = @($last | Where-Object { $_.Tool -eq $last[0].Tool -and $_.DryRun -eq $last[0].DryRun -and ([datetime]$last[0].Time - [datetime]$_.Time).TotalMinutes -lt 30 }) }
+        $seen = @{}; Show-Findings @($last | Where-Object { $k = "$(@($_.Targets) -like 'sc:*')" -ne ''; -not $seen[$k]; $seen[$k] = $true } | Where-Object { $_ })
+    }
+    Update-Window
 }
 
 # ---------------------------------------------------------------------------
-# Window
+# Running the scripts
 # ---------------------------------------------------------------------------
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "RMM Toolkit - $env:COMPUTERNAME$(if (-not (Test-IsAdmin)) { '   [NOT ADMIN - start with Launch.bat]' })"
-$form.Size = New-Object System.Drawing.Size(1000, 760)
-$form.MinimumSize = New-Object System.Drawing.Size(900, 640)
-$form.StartPosition = 'CenterScreen'
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+function Start-Next {
+    if ($script:run -or -not $script:queue.Count) { return }
+    $job = $script:queue.Dequeue()
+    $progress = Join-Path $env:TEMP "rmm-toolkit-$([guid]::NewGuid().ToString('N')).txt"
+    [IO.File]::WriteAllText($progress, '')
+    $si = New-Object Diagnostics.ProcessStartInfo
+    $si.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $si.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot $job.Script)`" -OutputRoot `"$OutputRoot`" -ProgressFile `"$progress`" $($job.Arguments)"
+    $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($si)
+    # Read on the side: a full pipe would stop the script. Only the error text is shown, and only if it fails.
+    $job.Output = $p.StandardOutput.ReadToEndAsync(); $job.ErrorText = $p.StandardError.ReadToEndAsync()
+    $job.Process = $p; $job.Progress = $progress; $job.Started = Get-Date; $job.Percent = 0; $job.Text = 'Starting'
+    $job.Reader = New-Object IO.StreamReader((New-Object IO.FileStream($progress, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')), [Text.Encoding]::UTF8)
+    $script:run = $job
+    Add-LogLine "$($job.Script) $($job.Arguments)"
+    $ui.Bar.Value = 0
+    Update-Window
+}
+function Add-Job([string]$Kind, [int]$Step, [string]$Title, [string]$Note, [string]$Script, [string]$Arguments) {
+    $script:queue.Enqueue(@{ Kind = $Kind; Step = $Step; Title = $Title; Note = $Note; Script = $Script; Arguments = $Arguments })
+}
 
-$grpScan = New-Ctl GroupBox $form 10 8 260 262 '1. Scan (changes nothing)'
-$btnTriage = New-Ctl Button $grpScan 12 24 234 40 'Run Triage'
-$chkBrowser = New-Ctl CheckBox $grpScan 12 74 234 22 'Include browser (downloads, extensions)'
-$chkSweep = New-Ctl CheckBox $grpScan 12 98 234 22 'Skip file sweep (faster)'
-[void](New-Ctl Label $grpScan 12 126 120 20 'Look back (days):')
-$numDays = New-Ctl NumericUpDown $grpScan 136 124 60 22
-$numDays.Minimum = 1; $numDays.Maximum = 365; $numDays.Value = 14
-$btnVerify = New-Ctl Button $grpScan 12 168 234 34 'Verify (after reboot)'
-[void](New-Ctl Label $grpScan 12 206 234 46 'Verify checks that no targeted ScreenConnect remains. Always available.')
+function Read-Progress {
+    $j = $script:run
+    while ($null -ne ($line = $j.Reader.ReadLine())) {
+        $f = $line.TrimStart([char]0xFEFF) -split '\|', 3
+        if ($f.Count -lt 3) { continue }
+        if ($f[0] -eq 'P') { $j.Percent = [int]$f[1]; $j.Text = $f[2] }
+        elseif ($f[1] -in 'HIGH', 'WARN', 'ERROR', 'ACTION', 'OK') { Add-LogLine "[$($f[1])] $($f[2])" } else { Add-LogLine $f[2] }
+    }
+    $ui.Bar.Value = $j.Percent
+    $ui.TxtBusy.Text = "$($j.Text)  ($([int]((Get-Date) - $j.Started).TotalSeconds) s)"
+}
 
-$grpClean = New-Ctl GroupBox $form 280 8 694 262 '2. Remove ScreenConnect' 'Top,Left,Right'
-$lblInst = New-Ctl Label $grpClean 12 20 670 18 'Run Triage first.' 'Top,Left,Right'
-$lvInst = New-Ctl ListView $grpClean 12 40 580 100 '' 'Top,Left,Right'
-$lvInst.View = 'Details'; $lvInst.CheckBoxes = $true; $lvInst.FullRowSelect = $true
-foreach ($c in @(@('Client ID', 140), @('Callback host', 230), @('Port', 50), @('Type', 70), @('Trusted', 90))) { [void]$lvInst.Columns.Add($c[0], $c[1]) }
-$btnCopyInst = New-Ctl Button $grpClean 600 40 82 30 'Copy' 'Top,Right'
-$chkLsa = New-Ctl CheckBox $grpClean 12 146 670 22 'Also remove a leftover ScreenConnect LSA entry (backed up first; only if the summary says it is still there)'
-$chkOffline = New-Ctl CheckBox $grpClean 12 170 670 22 'I have disconnected the network (cable out, Wi-Fi off)'
-$lblGate = New-Ctl Label $grpClean 12 194 670 20 '' 'Top,Left,Right'
-$btnDry = New-Ctl Button $grpClean 12 216 200 36 'Cleanup dry run'
-$btnClean = New-Ctl Button $grpClean 222 216 200 36 'Cleanup (removes)'
-
-$grpRes = New-Ctl GroupBox $form 10 276 964 316 'Result' 'Top,Bottom,Left,Right'
-$lblVerdict = New-Ctl Label $grpRes 12 22 940 40 '  No result yet.' 'Top,Left,Right'
-$lblVerdict.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
-$lblVerdict.ForeColor = [System.Drawing.Color]::White; $lblVerdict.BackColor = [System.Drawing.Color]::Gray; $lblVerdict.TextAlign = 'MiddleLeft'
-$lblNext = New-Ctl Label $grpRes 12 68 760 36 '' 'Top,Left,Right'
-$lblNext.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnNext = New-Ctl Button $grpRes 782 66 170 34 'Next step' 'Top,Right'
-$btnNext.Enabled = $false
-$lvFind = New-Ctl ListView $grpRes 12 108 940 166 '' 'Top,Bottom,Left,Right'
-$lvFind.View = 'Details'; $lvFind.FullRowSelect = $true
-foreach ($c in @(@('Severity', 70), @('Category', 110), @('Finding', 740))) { [void]$lvFind.Columns.Add($c[0], $c[1]) }
-$btnCopyFind = New-Ctl Button $grpRes 12 280 120 28 'Copy selected' 'Bottom,Left'
-$btnSummary = New-Ctl Button $grpRes 140 280 140 28 'Open full summary' 'Bottom,Left'
-$btnFolder = New-Ctl Button $grpRes 288 280 140 28 'Open output folder' 'Bottom,Left'
-$lblStatus = New-Ctl Label $grpRes 440 284 512 20 'Ready.' 'Bottom,Left,Right'
-
-$txtLog = New-Ctl TextBox $form 10 598 964 112 '' 'Bottom,Left,Right'
-$txtLog.Multiline = $true; $txtLog.ReadOnly = $true; $txtLog.ScrollBars = 'Vertical'; $txtLog.BackColor = [System.Drawing.Color]::White
+$script:batch = @()
+function Complete-Run {
+    $j = $script:run
+    Read-Progress; $j.Reader.Dispose()
+    $code = $j.Process.ExitCode; $j.Process.Dispose()
+    Remove-Item -LiteralPath $j.Progress -Force -ErrorAction SilentlyContinue
+    $script:run = $null
+    $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify' }[$j.Kind]
+    $r = @(Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq $tool -and [datetime]$_.Time -ge $j.Started.AddSeconds(-1) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
+    if ($r) { $script:batch += $r; Add-LogLine "Finished: $($r.NextStep)" }
+    elseif (-not $j.Cancelled) {
+        $why = if ($exitText.ContainsKey($code)) { $exitText[$code] } else { "exit code $code. $(($j.ErrorText.Result -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' ')" }
+        Add-LogLine "ERROR: $($j.Title) stopped without a result: $why"
+        $script:queue.Clear()
+        [void](Show-Message "$($j.Title) did not finish: $why`n`nThe Log tab has the details." 'OK' 'Warning')
+    }
+    if ($script:queue.Count) { Start-Next; return }
+    Update-All -Newest
+    if ($script:batch) { Show-Findings $script:batch }
+    $ui.Tabs.SelectedItem = if (-not $r -and -not $j.Cancelled) { $ui.TabLog } elseif ($j.Kind -eq 'Scan' -and $tblTools.Rows.Count) { $ui.TabTools } elseif ($r) { $ui.TabFind } else { $ui.Tabs.SelectedItem }
+    $script:batch = @()
+    if (-not $win.IsActive) { [Media.SystemSounds]::Asterisk.Play() }
+}
 
 # ---------------------------------------------------------------------------
-# Actions
+# What the buttons do
 # ---------------------------------------------------------------------------
-Set-Click $btnTriage {
-    $a = @("-RecentDays $([int]$numDays.Value)")
-    if ($chkBrowser.Checked) { $a += '-IncludeBrowser' }
-    if ($chkSweep.Checked) { $a += '-SkipFileSweep' }
-    Start-Tool 'Triage' 'RMM-Triage.ps1' $a
+function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
+    $sc = @($Keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }); $tools = @($Keys | Where-Object { $_ -notlike 'sc:*' })
+    $kind = if ($Preview) { 'Preview' } else { 'Remove' }; $step = if ($Preview) { 2 } else { 4 }
+    $title = if ($Preview) { 'Preparing the preview' } else { 'Removing' }
+    $note = if ($Preview) { 'Lists every step. Nothing is changed.' } else { 'Evidence is saved first. Leave the PC on and offline.' }
+    $mode = if ($Preview) { '-WhatIf' } else { '-Force' }
+    $trust = if (@($tblTools.Rows | Where-Object { $Keys -contains $_.Key -and $_.Trusted }).Count) { ' -IncludeTrusted' } else { '' }
+    if ($sc) {
+        $ids = @($sc | Where-Object { $_ -ne '*' })
+        $a = if ($ids) { "-ClientId `"$($ids -join ',')`" " } else { '' }
+        if ($ui.ChkLsa.IsChecked -and $ui.LsaBox.Visibility -eq 'Visible') { $a += '-RemoveLsaEntry ' }
+        Add-Job $kind $step "$title ScreenConnect" $note 'ScreenConnect-Cleanup.ps1' "$a$mode$trust"
+    }
+    if ($tools) { Add-Job $kind $step "$title $($tools.Count) other tool$(if ($tools.Count -ne 1) { 's' })" $note 'RMM-Cleanup.ps1' "-Tool $($tools -join ',') $mode$trust" }
+    Start-Next
 }
-Set-Click $btnDry {
-    $a = Get-CleanupArgs
-    if ($null -ne $a) { Start-Tool 'Cleanup' 'ScreenConnect-Cleanup.ps1' (@($a) + '-WhatIf') }
+
+function Invoke-Step([string]$Action) {
+    if ($script:run) { return }
+    switch ($Action) {
+        'Scan' {
+            $a = "-RecentDays $($ui.CmbDays.SelectedItem.Tag)"
+            if ($ui.ChkBrowser.IsChecked) { $a += ' -IncludeBrowser' }
+            if ($ui.ChkFast.IsChecked) { $a += ' -SkipFileSweep' }
+            Add-Job 'Scan' 1 'Scanning' 'Reads the PC and changes nothing. You can keep working.' 'RMM-Triage.ps1' $a
+            Start-Next
+        }
+        'DryRun' { Add-RemovalJobs (Get-Ticked) $true }
+        'Network' { Start-Process 'ms-settings:network' }
+        'Confirm' { if ((Show-Message "Windows can't tell whether this PC is online.`n`nIs the cable out and Wi-Fi off?" 'YesNo' 'Question') -eq 'Yes') { $script:offline = $true; Update-Window } }
+        'Cleanup' {
+            $keys = @(Get-Ticked | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Cleaned) }
+            # '*' next to single clients only says that no other client stays; it is not something to remove by itself
+            if (@($keys | Where-Object { $_ -like 'sc:?*' -and $_ -ne 'sc:*' }).Count) { $keys = @($keys | Where-Object { $_ -ne 'sc:*' }) }
+            $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
+            if ((Show-Message "Remove from this PC?`n`n$($names -join "`n")`n`nEvidence is saved first. Removing can't be undone." 'OKCancel' 'Warning') -ne 'OK') { return }
+            Add-RemovalJobs $keys $false
+        }
+        'Verify' {
+            $keys = @($script:guide.Cleaned)
+            # Clients left on purpose must not fail the check, so name the removed ones unless all had to go
+            $ids = if ($keys -and $keys -notcontains 'sc:*') { @($keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }) -join ',' }
+            if (-not $keys -or @($keys | Where-Object { $_ -like 'sc:*' })) { Add-Job 'Verify' 5 'Checking ScreenConnect' 'Changes nothing.' 'ScreenConnect-Cleanup.ps1' "-VerifyOnly$(if ($ids) { ' -ClientId ' + $ids })" }
+            if (@($keys | Where-Object { $_ -notlike 'sc:*' })) { Add-Job 'Verify' 5 'Checking the other tools' 'Changes nothing.' 'RMM-Cleanup.ps1' "-VerifyOnly -Tool $(@($keys | Where-Object { $_ -notlike 'sc:*' }) -join ',') -IncludeTrusted" }
+            Start-Next
+        }
+        'Restart' {
+            if ((Show-Message "Restart this PC now?`n`nSave open work first. Leave the network off, then start Launch.bat again and verify." 'OKCancel' 'Warning') -eq 'OK') { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 5' -WindowStyle Hidden }
+        }
+        'Summary' { Open-ReportFile 'incident-summary.txt' }
+    }
 }
-Set-Click $btnClean {
-    $a = Get-CleanupArgs
-    if ($null -eq $a) { return }
-    $what = if ($lvInst.Items.Count) { ($lvInst.CheckedItems | ForEach-Object { "  $($_.Text) -> $($_.SubItems[1].Text)" }) -join "`r`n" } else { '  all ScreenConnect leftovers' }
-    $warn = if ($a -contains '-IncludeTrusted') { "`r`n`r`nWARNING: this includes an instance on YOUR trusted list." } else { '' }
-    if ((Show-Message "Remove these ScreenConnect clients?`r`n`r`n$what$warn`r`n`r`nEvidence is saved first. This cannot be undone." 'YesNo') -ne 'Yes') { return }
-    Start-Tool 'Cleanup' 'ScreenConnect-Cleanup.ps1' (@($a) + '-Force')
+function Open-ReportFile([string]$Name) {
+    $f = if ($script:scan) { Join-Path (Split-Path -Parent $script:scan.SummaryPath) $Name }
+    if ($f -and (Test-Path -LiteralPath $f)) { Start-Process notepad.exe -ArgumentList "`"$f`"" } else { [void](Show-Message 'Scan first: there is no report yet.') }
 }
-Set-Click $btnVerify { Start-Tool 'Verify' 'ScreenConnect-Cleanup.ps1' @('-VerifyOnly') }
-Set-Click $btnNext {
-    $b = @{ Triage = $btnTriage; DryRun = $btnDry; Cleanup = $btnClean; Verify = $btnVerify }[[string]$script:shown.NextAction]
-    if (-not $b) { return }
-    if ($b.Enabled) { $b.PerformClick() }
-    elseif ($script:proc) { [void](Show-Message 'A script is still running.') }
-    else { [void](Show-Message "Not yet: $($script:gate.Reason).$(if ($script:shown.NextAction -eq 'Verify') { "`r`nReboot first if you just ran Cleanup." })") }
+function Stop-Scan {
+    if (-not $script:run -or $script:run.Kind -ne 'Scan') { return }
+    $script:run.Cancelled = $true; $script:queue.Clear()
+    & "$env:SystemRoot\System32\taskkill.exe" /PID $script:run.Process.Id /T /F *> $null
+    Add-LogLine 'Scan cancelled.'
 }
-Set-Click $btnCopyInst {
-    $rows = if ($lvInst.SelectedItems.Count) { @($lvInst.SelectedItems) } else { @($lvInst.CheckedItems) }
-    if ($rows) { [System.Windows.Forms.Clipboard]::SetText((($rows | ForEach-Object { "Client ID $($_.Text)  host $($_.SubItems[1].Text):$($_.SubItems[2].Text)  type $($_.SubItems[3].Text)" }) -join "`r`n")) ; Write-Log 'Copied instance IOCs.' }
-}
-Set-Click $btnCopyFind {
-    $rows = @($lvFind.SelectedItems)
-    if ($rows) { [System.Windows.Forms.Clipboard]::SetText((($rows | ForEach-Object { "[$($_.Text)] $($_.SubItems[1].Text): $($_.SubItems[2].Text)" }) -join "`r`n")); Write-Log "Copied $($rows.Count) row(s)." }
-}
-Set-Click $btnSummary {
-    if ($script:shown -and $script:shown.SummaryPath -and (Test-Path -LiteralPath $script:shown.SummaryPath)) { Start-Process notepad.exe -ArgumentList "`"$($script:shown.SummaryPath)`"" }
-    else { [void](Show-Message 'No summary for this result.') }
-}
-Set-Click $btnFolder {
-    $dir = if ($script:shown -and $script:shown.SummaryPath) { Split-Path -Parent $script:shown.SummaryPath } else { $OutputRoot }
+
+$ui.BtnMain.Add_Click({ Invoke-Safely { if ($script:run) { Stop-Scan } else { Invoke-Step $script:guide.Action } } })
+$ui.BtnAlso.Add_Click({ Invoke-Safely { Invoke-Step $script:guide.Also } })
+$ui.BtnScan.Add_Click({ Invoke-Safely { Invoke-Step 'Scan' } })
+$ui.BtnVerify.Add_Click({ Invoke-Safely { Invoke-Step 'Verify' } })
+$ui.BtnReport.Add_Click({ Invoke-Safely { Open-ReportFile 'incident-summary.txt' } })
+$ui.BtnCustomer.Add_Click({ Invoke-Safely { Open-ReportFile 'customer-summary.txt' } })
+$ui.BtnFolder.Add_Click({ Invoke-Safely {
+    $dir = if ($script:shown -and $script:shown[0].SummaryPath) { Split-Path -Parent $script:shown[0].SummaryPath } else { $OutputRoot }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     Start-Process explorer.exe -ArgumentList "`"$dir`""
-}
-$chkOffline.Add_CheckedChanged({ Update-Gate })
-
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 1000
-$timer.Add_Tick({
-    try {
-        $script:tick++
-        if ($script:proc -and $script:proc.HasExited) {
-            $code = $script:proc.ExitCode
-            $script:proc = $null
-            $script:results = @(Get-Results)
-            $r = $script:results | Where-Object { $_.Tool -eq $script:runTool -and [datetime]$_.Time -ge $script:runStart.AddSeconds(-2) } |
-                Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-            if ($r) { Show-Result $r; Write-Log "$script:runTool finished: $($r.Verdict) (exit $code)" }
-            else { Write-Log "$script:runTool stopped without a result (exit $code$(if ($exitText.ContainsKey($code)) { ": $($exitText[$code])" })). See technician-log.txt in the output folder." }
-            Update-Gate
-        } elseif (-not $script:proc -and $script:tick % 5 -eq 0) { Update-Gate }   # re-check the network every 5 s
-    } catch { Write-Log "ERROR: $($_.Exception.Message)" }
+} })
+$ui.BtnCopy.Add_Click({ Invoke-Safely {
+    $lines = @($tblFind.DefaultView | ForEach-Object { "[$($_.Severity)] $($_.Category): $($_.Title)$(if ($_.Detail) { "`r`n    $($_.Detail)" })" })
+    if ($lines) { [Windows.Clipboard]::SetText($lines -join "`r`n"); $ui.TxtShown.Text = "Copied $($lines.Count) finding$(if ($lines.Count -ne 1) { 's' })" }
+} })
+foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo') { $ui[$s].Add_Click({ Invoke-Safely { Update-Filter } }) }
+$ui.TxtSearch.Add_TextChanged({ Invoke-Safely { Update-Filter } })
+$ui.LstTools.Add_PreviewKeyDown({ param($s, $e)     # space ticks the row, wherever the focus is in it
+    if ($e.Key -ne 'Space' -or $e.OriginalSource -is [Windows.Controls.CheckBox] -or -not $s.SelectedItem) { return }
+    $r = $s.SelectedItem.Row; if ($r.CanTick) { $r.On = -not $r.On }; $e.Handled = $true
 })
-$form.Add_FormClosing({
+$tblTools.Add_ColumnChanged({ param($s, $e) if (-not $script:loading -and $e.Column.ColumnName -eq 'On') { $script:retick = $true } })   # the row isn't committed yet; handled on the next tick
+$script:retick = $false; $script:offline = $false     # offline = the technician says so, because Windows couldn't tell
+
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(250)
+$timer.Add_Tick({ Invoke-Safely {
+    $script:tick++
+    $again = $script:retick; $script:retick = $false
+    if ($script:run) { if ($script:run.Process.HasExited) { Complete-Run } else { Read-Progress } }
+    if ($script:tick % 12 -eq 0) {      # every 3 s: did the cable come out?
+        $now = @(Get-OnlineAdapters)
+        if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $script:offline = $false; $again = $true }
+    }
+    if ($again) { foreach ($r in $tblTools.Rows) { $r.EndEdit() }; Update-Window }
+} })
+$win.Add_Closing({
     param($s, $e)
-    if ($script:proc -and -not $script:proc.HasExited -and (Show-Message 'A script is still running in its console. Close this window anyway?' 'YesNo') -ne 'Yes') { $e.Cancel = $true }
-})
-$form.Add_Shown({
-    $script:results = @(Get-Results)
-    $last = $script:results | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-    if ($last) { Show-Result $last; Write-Log "Loaded last result: $($last.Tool) at $($last.Time)" }
-    Update-Gate
-    if (-not (Test-IsAdmin)) { Write-Log 'Not elevated: Cleanup will refuse to run. Close and start Launch.bat.' }
-    $timer.Start()
+    if (-not $script:run) { return }
+    if ($script:run.Kind -in 'Scan', 'Preview') { if ((Show-Message 'Stop what is running and close?' 'OKCancel' 'Question') -ne 'OK') { $e.Cancel = $true } else { & "$env:SystemRoot\System32\taskkill.exe" /PID $script:run.Process.Id /T /F *> $null } }
+    else { [void](Show-Message 'Please wait until the removal or check is finished.'); $e.Cancel = $true }
 })
 
-[void]$form.ShowDialog()
+# ---------------------------------------------------------------------------
+# Start
+# ---------------------------------------------------------------------------
+$isAdmin = Test-IsAdmin
+$win.Title = "RMM Toolkit - $env:COMPUTERNAME"
+$ui.TxtPc.Text = "$env:COMPUTERNAME   $env:USERDOMAIN\$env:USERNAME"
+$ui.TxtAdmin.Text = if ($isAdmin) { 'Administrator' } else { 'Not administrator: start with Launch.bat' }
+if (-not $isAdmin) { $ui.PillAdmin.Background = & $brush '#C0262D' }
+$ui.TxtTools.Text = 'Nothing scanned yet.'; $ui.TxtWho.Text = 'Nothing scanned yet.'
+$script:online = @(Get-OnlineAdapters)
+Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors).Count) tools in depth$(if ($cfg.Catalog) { ", $(@($cfg.Catalog.Tools).Count) more by name" }). Results are kept in $OutputRoot"
+Update-All
+
+if ($SavePicture) {
+    $ui.Tabs.SelectedItem = $ui["Tab$PictureTab"]
+    if ($PictureTab -eq 'Tools') { $ui.LstTools.SelectedIndex = 0 }
+    $win.Show(); $win.UpdateLayout()
+    $win.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $scale = 2; $root = $ui.Root
+    $bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap(([int]($root.ActualWidth * $scale)), ([int]($root.ActualHeight * $scale)), (96 * $scale), (96 * $scale), [Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($root)
+    $png = New-Object Windows.Media.Imaging.PngBitmapEncoder; $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $fs = [IO.File]::Create($SavePicture); $png.Save($fs); $fs.Dispose()
+    $win.Close(); exit 0
+}
+$timer.Start()
+[void]$win.ShowDialog()
 $timer.Stop()

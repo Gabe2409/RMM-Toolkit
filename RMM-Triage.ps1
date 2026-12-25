@@ -1,23 +1,25 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    READ-ONLY triage for Windows machines suspected of a remote-access / RMM
-    phishing compromise (current focus: malicious ScreenConnect "Access" clients).
+    READ-ONLY scan of a Windows PC for remote-access software and the traces
+    of whoever used it (fake-invitation ScreenConnect, AnyDesk, Atera, ...).
 
 .DESCRIPTION
     This script never changes the machine. It does not stop, delete, disable,
-    or modify anything. It collects:
-      - ScreenConnect instances and their IOCs (client ID, h= host, p= port,
-        s= session ID, e= session type) from service command lines
-      - Other RMM / remote-access tools (signatures in config\rmm-signatures.json)
-      - Services, processes, network connections of RMM processes
-      - Installed programs (incl. entries hidden with SystemComponent=1)
-      - Recently installed software, MSI install events, new services (7045)
-      - Run keys, Startup folders, scheduled tasks, WMI event subscriptions
-      - Local Administrators, Defender state/exclusions/recent detections
-      - LSA authentication packages (ScreenConnect auth package check)
-      - HideUL / "Hide From Uninstall List" artifacts and odd drops in C:\Users
-      - Optional: browser downloads, extensions, notification permissions
+    or modify anything. It looks at:
+      - ScreenConnect clients (also rebranded ones and support sessions without
+        a service) and where they connect to
+      - Almost 70 other remote tools in depth and 175 less common ones by name;
+        renamed copies are recognised by the file's own signature
+      - Who connected: session history of ScreenConnect, AnyDesk, TeamViewer,
+        RustDesk, Splashtop and Remote Desktop
+      - Windows' built-in remote access and changes that open it up
+      - Everything that starts by itself, new services, new programs, downloads
+      - Accounts, Defender, LSA packages, hiding tools, copied browser passwords
+      - Optional: browser extensions and notification permissions
+
+    Anything that could not be read is listed as "Not checked", so a broken
+    PC never looks clean by accident.
 
     Output goes to C:\Users\Public\RMM-Triage\<COMPUTER>_triage_<timestamp>\
 
@@ -25,10 +27,10 @@
     Window for "recently installed / recently created" checks. Default 14.
 
 .PARAMETER IncludeBrowser
-    Also inspect Chrome/Edge/Brave profiles (downloads, extensions, notifications).
+    Also inspect Chrome/Edge/Brave profiles (extensions, notifications).
 
 .PARAMETER SkipFileSweep
-    Skip the bounded file-name search (HideUL, odd drops). Faster.
+    Skip the search through user folders. Faster, but misses downloads and hiding tools.
 
 .EXAMPLE
     powershell.exe -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser
@@ -41,527 +43,455 @@ param(
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [ValidateRange(1,365)][int]$RecentDays = 14,
     [switch]$IncludeBrowser,
-    [switch]$SkipFileSweep
+    [switch]$SkipFileSweep,
+    [string]$ProgressFile = ''
 )
 
 $ErrorActionPreference = 'Continue'
-Import-Module (Join-Path $PSScriptRoot 'lib\RMMToolkit.Common.psm1') -Force -DisableNameChecking
+$lib = Join-Path $PSScriptRoot 'lib'
+$modules = @('Common', 'Tools' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
-$ToolkitVersion = '1.2.0'
-$out    = Initialize-TriageOutput -Root $OutputRoot -Label 'triage'
+$ToolkitVersion = '2.0.0'
+$clock  = [Diagnostics.Stopwatch]::StartNew()
+$out    = Initialize-TriageOutput -Root $OutputRoot -Label 'triage' -ProgressFile $ProgressFile
 $rawDir = Join-Path $out 'raw'; New-Item -ItemType Directory -Path $rawDir -Force | Out-Null
 try { $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $PSScriptRoot 'config') }
 catch { Write-TriageLog "Config error: $($_.Exception.Message) Fix the config files. Nothing was scanned." -Level ERROR; exit 13 }
-$sig    = $cfg.Signatures
 $wl     = $cfg.Watchlist
+$trustedHosts = @($wl.trustedTenantHosts)
 $since  = (Get-Date).AddDays(-$RecentDays)
-$findings = New-Object System.Collections.Generic.List[object]
+$findings = [System.Collections.Generic.List[object]]::new()
 
-function Save-Raw([string]$Name, $Object) {
-    $Object | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $rawDir "$Name.json") -Encoding UTF8
+function Save-Raw([string]$Name, $Object) { ConvertTo-Json -InputObject $Object -Depth 6 | Set-Content -Path (Join-Path $rawDir "$Name.json") -Encoding UTF8 }
+function Save-Csv([string]$Name, $Rows) { @($Rows) | Where-Object { $_ } | Export-Csv -Path (Join-Path $out "$Name.csv") -NoTypeInformation -Encoding UTF8 }
+function Add-Finding {
+    param([string]$Severity, [string]$Category, [string]$Title, [string]$Detail = '', [string]$Vendor = '')
+    $findings.Add((New-Finding -Severity $Severity -Category $Category -Title $Title -Detail $Detail -Vendor $Vendor))
+    Write-TriageLog "[$Severity] ${Category}: $Title" -Level $(switch ($Severity) { 'High' { 'HIGH' } 'Medium' { 'WARN' } default { 'INFO' } })
 }
-function Add-Finding { param($f) $findings.Add($f); Write-TriageLog ("[{0}] {1}: {2}" -f $f.Severity, $f.Category, $f.Title) -Level $(switch ($f.Severity) { 'High' {'HIGH'} 'Medium' {'WARN'} default {'INFO'} }) }
 function Test-SuspiciousCommand([string]$cmd) { Test-PatternMatch -Text $cmd -Patterns @($wl.suspiciousCommandPatterns) }
 
 $isAdmin = Test-IsAdmin
 Write-TriageLog "RMM-Triage $ToolkitVersion | Host $env:COMPUTERNAME | User $env:USERDOMAIN\$env:USERNAME | Admin=$isAdmin | Window=$RecentDays days"
-if (-not $isAdmin) { Write-TriageLog 'Not elevated: services, Defender exclusions, other users and WMI may be incomplete. Re-run as Administrator.' -Level WARN }
 
 # ---------------------------------------------------------------------------
-# 1. ScreenConnect instances + IOCs
+# 1. Read everything, side by side
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- ScreenConnect ---'
-$services  = @(Get-ServiceInventory)
-$processes = @(Get-ProcessInventory)
-$scInstances = @(Get-ScreenConnectInstances -Services $services)
+$work = Get-ToolSnapshotWork
+$work['Computer']    = { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop | Select-Object UserName, PartOfDomain, Domain, Manufacturer, Model }
+$work['SafeMode']    = { Get-SafeModeServices }
+$work['NetServices'] = { Get-NetworkTriggeredServices }
+$work['Logon']       = { Get-LogonHijackEntries }
+$work['Wmi']         = { Get-WmiPersistence }
+$work['Accounts']    = { Get-LocalAdminInventory }
+$work['Defender']    = { Get-DefenderStatus }
+$work['Detections']  = { param($DetectDays) Get-RecentDefenderDetections -Days $DetectDays }
+$work['Sessions']    = { param($HistorySince) Get-RemoteSessions -Since $HistorySince }
+$work['Opened']      = { param($Since) Get-RecentOpenedItems -Since $Since }
+$work['BuiltIn']     = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
+$work['Events']      = {
+    param($Since)
+    $get = { param($f) try { Get-WinEvent -FilterHashtable $f -MaxEvents 2000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound') { throw } } }
+    & $get @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 11707, 1033; StartTime = $Since } | ForEach-Object {
+        [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Program installed'; Id = $_.Id; User = $(try { $_.UserId.Translate([Security.Principal.NTAccount]).Value } catch { [string]$_.UserId }); Message = ("$($_.Message)" -replace '\s+', ' '); Values = @() } }
+    & $get @{ LogName = 'System'; Id = 7045; StartTime = $Since } | ForEach-Object {
+        [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Service added'; Id = 7045; User = ''; Message = ("$($_.Properties[0].Value) -> $($_.Properties[1].Value)"); Values = @($_.Properties | ForEach-Object { [string]$_.Value }) } }
+    try { & $get @{ LogName = 'Security'; Id = 4720; StartTime = $Since } | ForEach-Object {
+        [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Account created'; Id = 4720; User = [string]$_.Properties[4].Value; Message = [string]$_.Properties[0].Value; Values = @($_.Properties | ForEach-Object { [string]$_.Value }) } } } catch { }   # needs administrator
+}
+if (-not $SkipFileSweep) {
+    $work['Files'] = {
+        param($Since, $Hiding, $Programs, $BrowserData, $Exclude)
+        $roots = @(Get-UserProfileFolders) + @('C:\Users\Public', "$env:ProgramData", "$env:SystemRoot\Temp")
+        Invoke-FileSweep -Roots $roots -HidingNames $Hiding -ProgramNames $Programs -BrowserDataNames $BrowserData -ExcludePattern $Exclude -Since $Since
+    }
+}
+$labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
+    Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders' }
+Write-ToolkitProgress 3 'Reading the PC'
+$hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
+$read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
+    Since = $since; DetectDays = [Math]::Max($RecentDays, 30); HistorySince = (Get-Date).AddDays(-[Math]::Max($RecentDays, 90))
+    Hiding = @($wl.hidingToolFiles); Programs = @($wl.recentProgramFileNames); BrowserData = @($wl.browserDataFileNames); Exclude = $wl.recentProgramExcludePattern
+} -OnProgress {
+    param($done, $total, $open)
+    Write-ToolkitProgress ([int](3 + 62 * $done / $total)) $(if ($open) { 'Reading ' + ((@($open | ForEach-Object { $labels[$_] }) | Select-Object -First 3) -join ', ') } else { 'Everything read' }) -NoLog
+}
+[void]$(if ($isAdmin) { Dismount-UserHives })
+$d = $read.Data
+Write-TriageLog ("Read in {0:n1} s. Slowest: {1}" -f $clock.Elapsed.TotalSeconds, ((($read.Seconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 4) | ForEach-Object { "$($labels[$_.Key]) $($_.Value) s" }) -join ', '))
 
-foreach ($i in $scInstances) {
-    $trusted = Test-HostListed $i.CallbackHost @($wl.trustedTenantHosts) -Trusted
-    $knownBad = Test-HostListed $i.CallbackHost @($wl.knownBadHosts)
-    $sev = if ($knownBad) { 'High' } elseif ($trusted) { 'Info' } elseif ($i.SessionType -eq 'Access') { 'High' } else { 'Medium' }
-    $why = if ($knownBad) { 'callback host is on the known-bad list' }
-           elseif ($trusted) { 'callback host is on the trusted-tenant list' }
-           elseif ($i.SessionType -eq 'Access') { 'unattended (e=Access) client calling an untrusted host' }
-           else { 'ScreenConnect client calling an untrusted host' }
-    Add-Finding (New-Finding -Category 'ScreenConnect' -Severity $sev -Vendor 'ScreenConnect' `
-        -Title ("Client {0} -> {1}:{2} (e={3})" -f $i.ClientId, $i.CallbackHost, $i.CallbackPort, $i.SessionType) `
-        -Detail ("Service '{0}' [{1}/{2}] - {3}" -f $i.ServiceName, $i.State, $i.StartMode, $why) -Data $i)
+# What could not be looked at. Without services, programs or running programs a "clean" result would mean nothing.
+foreach ($k in $read.Errors.Keys) { Add-Finding $(if ($k -in 'Services', 'Processes', 'Uninstall') { 'Medium' } else { 'Low' }) 'Not checked' "Could not read $($labels[$k])" "$($read.Errors[$k]) Scan again; if it keeps failing, reboot first." }
+if (-not $isAdmin) { Add-Finding 'Medium' 'Not checked' 'Not run as administrator: other users, some services and the security log are missing' 'Start with Launch.bat for a full scan.' }
+$files = @($d['Files'])[0]
+if ($SkipFileSweep) { Add-Finding 'Info' 'Not checked' 'User folders were skipped (fast scan): downloads and hiding tools are not in this result' }
+elseif ($files) {
+    Write-TriageLog "Looked through $($files.Files) files in $($files.Folders) folders."
+    if ($files.Truncated) { Add-Finding 'Low' 'Not checked' "User folders are very large: only the first $($files.Folders) folders were searched" }
+}
+$away = @(if ($hives) { $hives.Failed } else { try { Get-UnloadedProfiles } catch { } })
+if ($hives -and $hives.Loaded) { Write-TriageLog "Also read the registry of users who aren't signed in: $($hives.Loaded -join ', ')" }
+if ($away) { Add-Finding 'Low' 'Not checked' "Startup entries of users who aren't signed in: $($away -join ', ')" 'Their files and logs were checked. Sign in as that user and scan again if the incident happened on their account.' }
+
+$services = @($d['Services']); $processes = @($d['Processes']); $uninstall = @($d['Uninstall']); $tasks = @($d['Tasks'])
+$computer = @($d['Computer'])[0]
+
+foreach ($s in ($services | Where-Object { Get-Prop $_ 'Hidden' })) {
+    Add-Finding $(if ((Get-CommandTargetPath $s.PathName) -like "$env:SystemRoot\System32\*") { 'Medium' } else { 'High' }) 'Hiding' "Service hides from the Windows service list: $($s.Name)" "$($s.PathName). Its permissions were changed so that nobody sees it; normal software doesn't do that."
+}
+foreach ($t in ($tasks | Where-Object { Get-Prop $_ 'Hidden' })) {
+    Add-Finding 'High' 'Hiding' "Scheduled task hides from the Windows task list: $($t.TaskPath)$($t.TaskName)" "Runs: $(if ($t.Actions) { $t.Actions } else { 'could not be read' }). It still runs, but Task Scheduler doesn't show it; normal software doesn't do that."
 }
 
-# Files on disk, even with no service (half-removed / user-mode clients)
-$scFolders = @(Get-ScreenConnectFolders)
+# ---------------------------------------------------------------------------
+# 2. ScreenConnect
+# ---------------------------------------------------------------------------
+Write-ToolkitProgress 68 'Checking ScreenConnect'
+$scInstances = @(Get-ScreenConnectInstances -Services $services -Processes $processes)
+$scIds = @($scInstances | ForEach-Object { $_.ClientId } | Where-Object { $_ })
+$scServer = @(Get-ScreenConnectServerFolders $services | Select-Object -Unique)
+$scFolders = @(Get-ScreenConnectFolders -ClientIds $scIds | Where-Object { $scServer -notcontains $_ })
+if ($scServer) { Add-Finding 'Medium' 'ScreenConnect' "This PC runs its own ScreenConnect SERVER: $($scServer -join ', ')" 'Normal on a support company''s own server, wrong on a customer''s PC. The toolkit never removes it; if nobody here set it up, uninstall it from the installed-programs list.' 'ScreenConnect' }
+$scArrived = $null     # when the first client that isn't yours got here
+foreach ($i in $scInstances) {
+    $trusted = Test-HostListed $i.CallbackHost $trustedHosts -Trusted
+    $sev, $why = if (Test-HostListed $i.CallbackHost @($wl.knownBadHosts)) { 'High', 'connects to a known-bad address' }
+                 elseif ($trusted) { 'Info', 'connects to an address on your trusted list' }
+                 elseif ($i.Rebranded) { 'High', 'renamed so it does not say ScreenConnect' }
+                 elseif ($i.SessionType -eq 'Access') { 'High', 'unattended access to an address you have not marked as trusted' }
+                 elseif (-not $i.CallbackHost) { 'Medium', 'its settings could not be read' }
+                 else { 'Medium', 'support session with an address you have not marked as trusted' }
+    $arrived = if ($i.InstallFolder -and [IO.Directory]::Exists($i.InstallFolder)) { [IO.Directory]::GetCreationTime($i.InstallFolder) }
+    if ($arrived -and -not $trusted -and (-not $scArrived -or $arrived -lt $scArrived)) { $scArrived = $arrived }
+    Add-Finding $sev 'ScreenConnect' "ScreenConnect connects to $($i.CallbackHost):$($i.CallbackPort) ($why)" `
+        "Client $(Get-InstanceKey $i); $(if ($i.ServiceName) { "service '$($i.ServiceName)' [$($i.State)]" } else { "no service, $($i.State)" }); type $($i.SessionType)$(if ($arrived) { "; installed $($arrived.ToString('yyyy-MM-dd HH:mm'))" })" 'ScreenConnect'
+}
 foreach ($f in $scFolders) {
     # Match by client ID: one instance also keeps data folders outside its install folder
-    $hasService = $scInstances | Where-Object { ($_.ClientId -and (Test-InScope $f @($_.ClientId))) -or ($_.InstallFolder -and $f -ieq $_.InstallFolder) }
-    if (-not $hasService) {
-        Add-Finding (New-Finding -Category 'ScreenConnect' -Severity 'Medium' -Vendor 'ScreenConnect' `
-            -Title "ScreenConnect folder without a matching service: $f" -Data $f)
-    }
+    $owned = @($scInstances | Where-Object { ($_.ClientId -and (Test-InScope $f @($_.ClientId))) -or ($_.InstallFolder -and $f -ieq $_.InstallFolder) }).Count
+    if (-not $owned) { Add-Finding $(if ($scInstances) { 'Low' } else { 'Medium' }) 'ScreenConnect' "ScreenConnect folder without a client that uses it: $f" "Created $([IO.Directory]::GetCreationTime($f)). Left over, or from a support session that ended." 'ScreenConnect' }
 }
-
-# Auth package DLL + LSA registration
 $lsa = Get-LsaAuthenticationPackages
-$authDlls = New-Object System.Collections.Generic.List[object]
-foreach ($f in $scFolders) {
-    Get-ChildItem -LiteralPath $f -Filter 'ScreenConnect.WindowsAuthenticationPackage*.dll' -Recurse -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { $authDlls.Add([pscustomobject]@{ Path = $_.FullName; SHA256 = Get-FileHashSafe $_.FullName; Signature = Get-SignatureSummary $_.FullName }) }
-}
-foreach ($sysDir in "$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64") {
-    Get-ChildItem -LiteralPath $sysDir -Filter 'ScreenConnect*.dll' -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { $authDlls.Add([pscustomobject]@{ Path = $_.FullName; SHA256 = Get-FileHashSafe $_.FullName; Signature = Get-SignatureSummary $_.FullName }) }
-}
 $lsaSc = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ -match 'ScreenConnect' })
-foreach ($d in $authDlls) {
-    Add-Finding (New-Finding -Category 'LSA' -Severity 'Medium' -Vendor 'ScreenConnect' -Title "Auth package DLL present: $($d.Path)" -Detail "Signature: $($d.Signature.Status) / $($d.Signature.Signer)" -Data $d)
-}
-if ($lsaSc) {
-    Add-Finding (New-Finding -Category 'LSA' -Severity 'High' -Vendor 'ScreenConnect' -Title ("ScreenConnect registered in LSA packages: {0}" -f ($lsaSc -join ', ')) `
-        -Detail 'Do NOT edit by hand. Use the registered uninstaller; ScreenConnect-Cleanup.ps1 handles this with a backup.' -Data $lsa)
-}
-$unexpectedAuth = @($lsa.AuthenticationPackages | Where-Object { $_ -and ($wl.expectedLsaAuthenticationPackages -notcontains $_) -and $_ -notmatch 'ScreenConnect' })
-if ($unexpectedAuth) {
-    Add-Finding (New-Finding -Category 'LSA' -Severity 'Medium' -Title ("Non-default LSA authentication packages: {0}" -f ($unexpectedAuth -join ', ')) -Detail 'May be legitimate (smart card, vendor SSO). Verify before changing.' -Data $lsa)
-}
-Save-Raw 'screenconnect' ([pscustomobject]@{ Instances = $scInstances; Folders = $scFolders; AuthDlls = $authDlls; Lsa = $lsa })
+if ($lsaSc) { Add-Finding 'High' 'Sign-in' "ScreenConnect is registered as a Windows sign-in component: $($lsaSc -join ', ')" 'Do not edit by hand. The ScreenConnect removal handles this with a backup.' 'ScreenConnect' }
+$odd = @($lsa.AuthenticationPackages | Where-Object { $_ -and $wl.expectedLsaAuthenticationPackages -notcontains $_ -and $_ -notmatch 'ScreenConnect' })
+if ($odd) { Add-Finding 'Medium' 'Sign-in' "Extra Windows sign-in component: $($odd -join ', ')" 'Can be legitimate (smart card, company sign-in). Check before changing.' }
+Save-Raw 'screenconnect' ([pscustomobject]@{ Instances = $scInstances; Folders = $scFolders; Lsa = $lsa })
 
 # ---------------------------------------------------------------------------
-# 2. Other RMM tools - services, processes, installed apps
+# 3. All other remote tools
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- Remote-access tools ---'
-$rmmHits = New-Object System.Collections.Generic.List[object]
-foreach ($s in $services) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($s.Name, $s.DisplayName) -Field services
-    if (-not $v) { $v = Find-RmmVendor -Signatures $sig -Text @($s.PathName) -Field paths }
-    if ($v) { $rmmHits.Add([pscustomobject]@{ Vendor = $v.name; Key = $v.key; Kind = 'Service'; Name = $s.Name; State = $s.State; StartMode = $s.StartMode; Path = $s.PathName }) }
-}
-$rmmPids = New-Object System.Collections.Generic.List[int]
-foreach ($p in $processes) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($p.Name) -Field processes
-    if (-not $v) { $v = Find-RmmVendor -Signatures $sig -Text @($p.ExecutablePath) -Field paths }
-    if ($v) {
-        $rmmPids.Add([int]$p.ProcessId)
-        $rmmHits.Add([pscustomobject]@{ Vendor = $v.name; Key = $v.key; Kind = 'Process'; Name = $p.Name; State = "PID $($p.ProcessId)"; StartMode = ''; Path = $p.ExecutablePath })
-    }
-}
-$uninstall = @(Get-UninstallEntries)
-foreach ($u in $uninstall) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($u.DisplayName) -Field names
-    if (-not $v) { $v = Find-RmmVendor -Signatures $sig -Text @($u.Publisher) -Field publishers }
-    if ($v) {
-        $rmmHits.Add([pscustomobject]@{ Vendor = $v.name; Key = $v.key; Kind = 'Installed'; Name = $u.DisplayName; State = $(if ($u.SystemComponent) { 'HIDDEN (SystemComponent=1)' } else { 'Visible' }); StartMode = $u.InstallDateRaw; Path = $u.InstallLocation })
-        if ($u.SystemComponent) {
-            Add-Finding (New-Finding -Category 'Hiding' -Severity 'High' -Vendor $v.name -Title "$($u.DisplayName) is hidden from Programs and Features" -Detail "SystemComponent=1 on $($u.RegistryPath). Consistent with HideUL-style concealment." -Data $u)
-        }
-    }
-}
-# MSI product registrations that have no visible uninstall entry (deleted/moved by a hiding tool)
-$msi = @(Get-MsiProductRegistrations)
-foreach ($m in $msi) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($m.ProductName) -Field names
-    if (-not $v) { continue }
-    $visible = $uninstall | Where-Object { $_.KeyName -ieq $m.ProductCode -and -not $_.SystemComponent }
-    if (-not $visible) {
-        Add-Finding (New-Finding -Category 'Hiding' -Severity 'High' -Vendor $v.name -Title "MSI product '$($m.ProductName)' $($m.ProductCode) has no visible uninstall entry" -Detail 'Installer still registered but hidden from Programs list.' -Data $m)
-    }
-}
-$rmmConn = @(Get-ConnectionsForPids -ProcessIds $rmmPids.ToArray())
+Write-ToolkitProgress 74 'Identifying remote tools'
+$loose = @(if ($files) { $files.DropPrograms | Sort-Object CreationTime -Descending | Select-Object -First 300 })
+$snapshot = New-ToolSnapshot -Collected $read -Files @($loose | ForEach-Object { $_.FullName })
+$found = @(Resolve-RemoteTools -Snapshot $snapshot -Index $cfg.Index -Catalog $cfg.Catalog -Folders @(Find-ToolFolders -Index $cfg.Index) -TrustedTools $wl.trustedTools)
+$safe = @($d['SafeMode'])
+$scTool = $found | Where-Object { $_.Key -eq 'screenconnect' } | Select-Object -First 1
+$others = @($found | Where-Object { $_.Key -ne 'screenconnect' })
+foreach ($t in $others) { $key = $t.Key; $t.ViewerOnly = Test-ViewerOnly $t ($cfg.Index.Vendors | Where-Object { $_.key -eq $key } | Select-Object -First 1); $t.Controller = Get-ToolController $t; $t.SafeMode = @($t.Services | Where-Object { $safe -contains $_.Name }).Count -gt 0 }
+$newcomers = @($others | Where-Object { ($_.Running -or $_.Installed) -and -not $_.Trusted -and $_.InstalledOn -and $_.InstalledOn -ge $since.Date }).Count + $(if ($scArrived -and $scArrived -ge $since) { 1 } else { 0 })
 
-foreach ($grp in ($rmmHits | Group-Object Vendor)) {
-    if ($grp.Name -like 'ScreenConnect*') { continue }   # covered above with IOCs
-    $kinds = ($grp.Group | Select-Object -ExpandProperty Kind -Unique) -join ', '
-    $names = ($grp.Group | Select-Object -ExpandProperty Name -Unique) -join '; '
-    Add-Finding (New-Finding -Category 'RMM' -Severity 'Medium' -Vendor $grp.Name -Title "$($grp.Name) present ($kinds)" `
-        -Detail "$names. Confirm with the customer whether this is expected. Not removed automatically." -Data $grp.Group)
+$toolRows = [System.Collections.Generic.List[object]]::new()
+foreach ($t in $others) {
+    $r = Get-ToolRating -Tool $t -Since $since -KnownBadHosts @($wl.knownBadHosts) -Company ($newcomers -ge 2)
+    $items = @(Get-ToolRemains $t)
+    $more = @($(if ($t.Controller) { "reports to $($t.Controller)" }), $(if ($t.Signer) { "made by $($t.Signer)" }), $(if ($t.Note) { $t.Note }), ($items -join '; ')) | Where-Object { $_ }
+    Add-Finding $r.Severity 'Remote tool' "$($t.Name): $($r.Why)" ($more -join '. ') $t.Name
+    $toolRows.Add([pscustomobject][ordered]@{ Key = $t.Key; Name = $t.Name; Kind = $t.Kind; Severity = $r.Severity; Why = $r.Why; Removable = $t.Removable; Trusted = $t.Trusted; Running = $t.Running
+        Live = @($t.Connections | Where-Object { $_.State -eq 'Established' }).Count; InstalledOn = $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd') } else { '' }); Controller = $t.Controller; Signer = $t.Signer; Note = $t.Note; Items = $items })
 }
-Save-Raw 'rmm-hits' $rmmHits
-Save-Raw 'rmm-connections' $rmmConn
+# ScreenConnect with no client left: one line for whatever remains
+if (-not $scInstances -and ($scFolders -or $lsaSc -or ($scTool -and ($scTool.Uninstall.Count -or $scTool.Msi.Count -or $scTool.Services.Count) -and -not $scServer))) {
+    $toolRows.Add([pscustomobject][ordered]@{ Key = 'sc:*'; Name = 'ScreenConnect leftovers'; Kind = 'remote'; Severity = 'Medium'; Why = 'no client left, only remains'; Removable = $true; Trusted = $false; Running = $false; Live = 0; InstalledOn = ''; Controller = ''; Signer = ''; Note = ''
+        Items = @(@($scFolders | ForEach-Object { "Folder: $_" }) + @(if ($scTool) { Get-ToolRemains $scTool | Where-Object { $_ -notlike 'Program file:*' } }) | Select-Object -Unique) })
+}
+if ($scTool -and $scTool.Hidden -and $scInstances) { Add-Finding 'High' 'Hiding' 'ScreenConnect is hidden from the installed-programs list' 'Typical of attackers who use a hiding tool such as HideUL.' 'ScreenConnect' }
+$connections = @(foreach ($t in $found) { foreach ($c in $t.Connections) { [pscustomobject]@{ OwningProcess = $c.OwningProcess; Tool = $t.Name; State = $c.State; RemoteAddress = $c.RemoteAddress; RemotePort = $c.RemotePort } } })
+Save-Raw 'remote-tools' $found
+Save-Raw 'connections' $connections
+
+# Remote access that is part of Windows
+foreach ($b in $d['BuiltIn']) { Add-Finding $b.Severity 'Windows remote access' $b.Title $b.Detail }
+
+# Who connected
+$sessions = @($d['Sessions'] | Where-Object { $_ })
+Save-Csv 'sessions' $sessions
+foreach ($g in ($sessions | Where-Object { $_.Start -ge $since } | Group-Object Tool)) {
+    $who = @($g.Group | ForEach-Object { $_.Who } | Where-Object { $_ } | Select-Object -Unique | Select-Object -First 4) -join '; '
+    Add-Finding 'Info' 'Sessions' "$($g.Name): $($g.Count) remote session entries, last $($g.Group[0].Start.ToString('yyyy-MM-dd HH:mm'))" "Who: $who. Ask the customer whether they expected these (sessions.csv)." $g.Name
+}
 
 # ---------------------------------------------------------------------------
-# 3. Installed programs + recent installs
+# 4. Installed programs, new services
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- Installed programs ---'
-$uninstall | Where-Object DisplayName | Sort-Object DisplayName |
-    Select-Object DisplayName, DisplayVersion, Publisher, InstallDateRaw, InstallLocation, SystemComponent, Hive, UninstallString |
-    Export-Csv -Path (Join-Path $out 'installed-programs.csv') -NoTypeInformation -Encoding UTF8
-
-$recent = @($uninstall | Where-Object { $_.DisplayName -and $_.InstallDate -and $_.InstallDate -ge $since.Date } | Sort-Object InstallDate -Descending)
-foreach ($r in $recent) {
-    $unsigned = -not $r.Publisher
-    $lure = Test-PatternMatch -Text $r.DisplayName -Patterns @($wl.lureFileNames)
-    $sev = if ((Find-RmmVendor -Signatures $sig -Text @($r.DisplayName) -Field names)) { 'Medium' } elseif ($unsigned -or $lure) { 'Low' } else { 'Info' }
-    Add-Finding (New-Finding -Category 'RecentInstall' -Severity $sev -Title ("Installed {0:yyyy-MM-dd}: {1} {2}" -f $r.InstallDate, $r.DisplayName, $r.DisplayVersion) -Detail "Publisher: $($r.Publisher)" -Data $r)
+Write-ToolkitProgress 80 'Checking programs and services'
+Save-Csv 'installed-programs' ($uninstall | Where-Object { $_.DisplayName } | Sort-Object DisplayName | Select-Object DisplayName, DisplayVersion, Publisher, InstallDateRaw, InstallLocation, SystemComponent, Hive, UninstallString)
+foreach ($r in ($uninstall | Where-Object { $_.DisplayName -and $_.InstallDate -and $_.InstallDate -ge $since.Date -and -not $_.SystemComponent } | Sort-Object InstallDate -Descending)) {
+    $bait = -not $r.Publisher -and (Test-PatternMatch -Text $r.DisplayName -Patterns @($wl.lureFileNames))
+    Add-Finding $(if ($bait) { 'Medium' } elseif (-not $r.Publisher) { 'Low' } else { 'Info' }) 'New program' "Installed $($r.InstallDate.ToString('yyyy-MM-dd')): $($r.DisplayName) $($r.DisplayVersion)" "Publisher: $(if ($r.Publisher) { $r.Publisher } else { 'none given' })"
 }
-
-# Event-log timeline: MSI installs (11707) and new services (7045)
-$timeline = New-Object System.Collections.Generic.List[object]
-try {
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; Id = 11707,1033; StartTime = $since } -ErrorAction Stop |
-        ForEach-Object { $timeline.Add([pscustomobject]@{ Time = $_.TimeCreated; Source = 'MsiInstaller'; Id = $_.Id; User = $(try { $_.UserId.Translate([Security.Principal.NTAccount]).Value } catch { [string]$_.UserId }); Message = ($_.Message -replace '\s+',' ') }) }
-} catch { }
-try {
-    Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $since } -ErrorAction Stop |
-        ForEach-Object {
-            $msg = $_.Message -replace '\s+',' '
-            $timeline.Add([pscustomobject]@{ Time = $_.TimeCreated; Source = 'ServiceInstall'; Id = 7045; User = ''; Message = $msg })
-            # 7045 properties: service name, image path, type, start type, account
-            $svcName = [string]$_.Properties[0].Value; $image = [string]$_.Properties[1].Value
-            $facts = Get-FileFacts (Get-CommandTargetPath $image)
-            $rating = if ($facts) { Get-AutostartRating -Path (Get-CommandTargetPath $image) -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
-            $sev = if ((Find-RmmVendor -Signatures $sig -Text @($msg) -Field any) -or (Test-SuspiciousCommand $msg) -or ($rating -and $rating.Severity -eq 'Medium')) { 'Medium' } else { 'Info' }
-            Add-Finding (New-Finding -Category 'NewService' -Severity $sev -Title ("Service added {0:yyyy-MM-dd HH:mm}: {1} -> {2}" -f $_.TimeCreated, $svcName, $image) `
-                -Detail ("Start: {0}; account: {1}; signature: {2}{3}" -f $_.Properties[3].Value, $_.Properties[4].Value, $(if ($facts) { "$($facts.Status) $($facts.Signer)" } else { 'file not found' }), $(if ($rating -and $rating.Why) { "; $($rating.Why)" })))
-        }
-} catch { }
-$timeline | Sort-Object Time | Export-Csv -Path (Join-Path $out 'timeline.csv') -NoTypeInformation -Encoding UTF8
-
-# ScreenConnect client's own Application-log events (connections, sessions)
-try {
-    $scProviders = @(Get-WinEvent -ListProvider 'ScreenConnect*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
-    $scEvents = $null
-    if ($scProviders) {
-        $scEvents = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $scProviders; StartTime = (Get-Date).AddDays(-90) } -MaxEvents 2000 -ErrorAction Stop |
-            Select-Object TimeCreated, ProviderName, Id, @{n='Message';e={ $_.Message -replace '\s+',' ' }}
-    }
-    if ($scEvents) { $scEvents | Export-Csv -Path (Join-Path $out 'screenconnect-events.csv') -NoTypeInformation -Encoding UTF8 }
-} catch { }
+foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
+    $image = $e.Values[1]; $path = Get-CommandTargetPath $image
+    $facts = Get-FileFacts $path $since
+    $rating = if ($facts) { Get-AutostartRating -Path $path -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
+    $isSc = @($scInstances | Where-Object { $_.ServiceName -eq $e.Values[0] }).Count
+    $tool = if ($isSc) { [pscustomobject]@{ name = 'ScreenConnect' } } else { Find-RmmVendor -Signatures $cfg.Index -Text @($e.Values[0]) -Field services }
+    $sev, $why = if (Test-SuspiciousCommand $image) { 'High', 'runs a suspicious command' }
+                 elseif ($tool) { 'Low', "belongs to $($tool.name)" }
+                 elseif (-not $facts -and (Test-UserWritablePath $path)) { 'Medium', 'its program is gone and was in a folder anyone can write to' }
+                 elseif ($rating -and $rating.Severity -eq 'Medium') { 'Medium', $rating.Why } else { 'Info', '' }
+    Add-Finding $sev 'New service' "Service added $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Values[0])$(if ($why) { " ($why)" })" "$image; runs as $($e.Values[4]); signature: $(if ($facts) { "$($facts.Status) $(Get-CommonName $facts.Signer)" } else { 'file not found' })"
+}
 
 # ---------------------------------------------------------------------------
-# 4. Persistence
+# 5. Everything that starts by itself, one line each
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- Persistence ---'
-$runKeys = @(Get-RunKeyEntries)
-foreach ($r in $runKeys) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($r.Command, $r.Name) -Field any
-    if ($v) { Add-Finding (New-Finding -Category 'Persistence' -Severity 'Medium' -Vendor $v.name -Title "Run key: $($r.Name)" -Detail "$($r.Location) -> $($r.Command)" -Data $r) }
-    elseif (Test-SuspiciousCommand $r.Command) { Add-Finding (New-Finding -Category 'Persistence' -Severity 'High' -Title "Suspicious Run key: $($r.Name)" -Detail "$($r.Location) -> $($r.Command)" -Data $r) }
-}
-$startup = @(Get-StartupFolderEntries)
-foreach ($s in $startup) {
-    $txt = "$($s.Name) $($s.Target)"
-    $v = Find-RmmVendor -Signatures $sig -Text @($txt) -Field any
-    if ($v -or (Test-SuspiciousCommand $txt) -or $s.LastWrite -ge $since) {
-        Add-Finding (New-Finding -Category 'Persistence' -Severity $(if ($v -or (Test-SuspiciousCommand $txt)) { 'Medium' } else { 'Low' }) -Vendor $(if ($v) { $v.name } else { '' }) -Title "Startup item: $($s.Name)" -Detail "$($s.Location) -> $($s.Target)" -Data $s)
-    }
-}
-$tasks = @(Get-ScheduledTaskInventory)
-foreach ($t in $tasks) {
-    $v = Find-RmmVendor -Signatures $sig -Text @($t.TaskName, $t.Actions) -Field any
-    $susp = Test-SuspiciousCommand $t.Actions
-    $scriptHost = (-not $t.IsMicrosoft) -and (Test-PatternMatch -Text $t.Actions -Patterns @($wl.scriptHosts | ForEach-Object { [regex]::Escape($_) }))
-    $isNew = $t.Created -and $t.Created -ge $since -and -not $t.IsMicrosoft
-    if ($v -or $susp -or $scriptHost -or $isNew) {
-        $sev = if ($susp) { 'High' } elseif ($v -or $scriptHost) { 'Medium' } else { 'Low' }
-        Add-Finding (New-Finding -Category 'ScheduledTask' -Severity $sev -Vendor $(if ($v) { $v.name } else { '' }) -Title "$($t.TaskPath)$($t.TaskName)" -Detail "RunAs $($t.RunAs); $($t.Actions)" -Data $t)
-    }
-}
-$wmi = Get-WmiPersistence
-foreach ($c in @($wmi.Consumers)) {
-    if ($c.Name -in 'SCM Event Log Consumer') { continue }   # Windows default
-    Add-Finding (New-Finding -Category 'WMI' -Severity 'High' -Title "WMI event consumer: $($c.Name) ($($c.Class))" -Detail $c.Command -Data $c)
-}
-Save-Raw 'persistence' ([pscustomobject]@{ RunKeys = $runKeys; Startup = $startup; Tasks = ($tasks | Where-Object { -not $_.IsMicrosoft }); Wmi = $wmi })
-
-# Everything that starts by itself (logon, schedule, network connect), rated by age, signature and location
-Write-TriageLog '--- Startup and network-launched programs ---'
-$auto = New-Object System.Collections.Generic.List[object]
-foreach ($r in $runKeys) { $auto.Add([pscustomobject]@{ Kind = 'Run key'; Name = $r.Name; Command = $r.Command; Trigger = 'logon' }) }
-foreach ($s in $startup) { $auto.Add([pscustomobject]@{ Kind = 'Startup folder'; Name = $s.Name; Command = $(if ($s.Target) { $s.Target } else { "`"$(Join-Path $s.Location $s.Name)`"" }); Trigger = 'logon' }) }
+Write-ToolkitProgress 85 'Checking what starts by itself'
+$auto = [System.Collections.Generic.List[object]]::new()
+foreach ($r in $d['RunKeys']) { $auto.Add([pscustomobject]@{ Kind = 'Startup entry'; Name = $r.Name; Command = $r.Command; Trigger = 'sign-in'; Where = $r.Location; Added = $null }) }
+foreach ($s in $d['Startup']) { $auto.Add([pscustomobject]@{ Kind = 'Startup folder'; Name = $s.Name; Command = $(if ($s.Target) { $s.Target } else { "`"$($s.Location)\$($s.Name)`"" }); Trigger = 'sign-in'; Where = $s.Location; Added = $s.LastWrite }) }
 foreach ($t in ($tasks | Where-Object { -not $_.IsMicrosoft -or $_.NetworkTrigger -or $_.Actions -match '\\(Users|ProgramData|Temp)\\' })) {
-    $trig = if ($t.NetworkTrigger) { 'network connect' } elseif ($t.WaitsForNetwork) { 'waits for network' } else { 'schedule/logon' }
-    foreach ($a in ($t.Actions -split ' \|\| ')) { $auto.Add([pscustomobject]@{ Kind = 'Scheduled task'; Name = "$($t.TaskPath)$($t.TaskName)"; Command = $a; Trigger = $trig }) }
+    $trig = if ($t.NetworkTrigger) { 'network connect' } elseif ($t.WaitsForNetwork) { 'waits for network' } else { 'schedule or sign-in' }
+    foreach ($a in ($t.Actions -split ' \|\| ')) { $auto.Add([pscustomobject]@{ Kind = 'Scheduled task'; Name = "$($t.TaskPath)$($t.TaskName)"; Command = $a; Trigger = $trig; Where = "runs as $($t.RunAs)"; Added = $t.Created }) }
 }
-$netServices = @(Get-NetworkTriggeredServices)
-foreach ($s in ($services | Where-Object { $netServices -contains $_.Name })) { $auto.Add([pscustomobject]@{ Kind = 'Service'; Name = $s.Name; Command = $s.PathName; Trigger = 'network connect' }) }
+$netServices = @($d['NetServices'])
+foreach ($s in ($services | Where-Object { $netServices -contains $_.Name })) { $auto.Add([pscustomobject]@{ Kind = 'Service'; Name = $s.Name; Command = $s.PathName; Trigger = 'network connect'; Where = ''; Added = $null }) }
 
-$autoRows = New-Object System.Collections.Generic.List[object]
+$ownStartup = @{}   # already reported with its remote tool
+foreach ($t in $found) { foreach ($x in $t.RunKeys) { $ownStartup["Startup entry|$($x.Name)"] = $t.Name }; foreach ($x in $t.Startup) { $ownStartup["Startup folder|$($x.Name)"] = $t.Name }; foreach ($x in $t.Tasks) { $ownStartup["Scheduled task|$($x.TaskPath)$($x.TaskName)"] = $t.Name } }
+$autoRows = [System.Collections.Generic.List[object]]::new()
 foreach ($e in $auto) {
     $path = Get-CommandTargetPath $e.Command
-    $facts = Get-FileFacts $path
+    $facts = Get-FileFacts $path $since
     $rating = if ($facts) { Get-AutostartRating -Path $path -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
     $sev = if ($rating) { $rating.Severity } else { '' }; $why = if ($rating) { $rating.Why } else { '' }
-    if ($e.Trigger -eq 'network connect' -and -not $sev -and $e.Kind -ne 'Service' -and $e.Name -notlike '\Microsoft\*') {
-        $sev = if ($facts -and $rating.Standard -and $facts.Status -eq 'Valid') { 'Low' } else { 'Medium' }; $why = 'launches when the network connects'
-    } elseif ($e.Trigger -eq 'network connect' -and $why) { $why += '; launches when the network connects' }
-    if (Test-PatternMatch -Text $e.Command -Patterns @($wl.screenBlockerPatterns)) { $sev = 'High'; $why = 'starts a full-screen or browser-control command' }
-    $autoRows.Add([pscustomobject]@{ Kind = $e.Kind; Name = $e.Name; Trigger = $e.Trigger; Severity = $sev; Why = $why; Path = $path; Created = $(if ($facts) { $facts.Created }); Signature = $(if ($facts) { $facts.Status }); Signer = $(if ($facts) { $facts.Signer }); Command = $e.Command })
-    if ($sev) { Add-Finding (New-Finding -Category 'Autostart' -Severity $sev -Title "$($e.Kind): $($e.Name) ($why)" -Detail $e.Command) }
+    $program = if ($sev -eq 'Medium') { Get-OwningProgram -Path $path -Uninstall $uninstall }
+    if ($program) { $sev = 'Low'; $why += ", part of the installed program $program" }
+    $windowsTask = $e.Name -like '\Microsoft\*'
+    if ($e.Trigger -eq 'network connect' -and $e.Kind -ne 'Service' -and -not $windowsTask) {
+        if (-not $sev) { $sev = if ($facts -and $rating.Standard -and $facts.Status -in 'Valid', 'not checked') { 'Low' } else { 'Medium' } }
+        $why = (@($why, 'starts when the network connects') | Where-Object { $_ }) -join '; '
+    }
+    $scriptHost = Test-PatternMatch -Text (($path -split '\\')[-1]) -Patterns @($wl.scriptHosts | ForEach-Object { '^' + [regex]::Escape($_) })
+    if (-not $sev -and $e.Kind -eq 'Scheduled task' -and -not $windowsTask) {
+        if ($scriptHost) { $sev = 'Low'; $why = 'runs a command directly instead of a program file' } elseif ($e.Added -and $e.Added -ge $since) { $sev = 'Low'; $why = 'added recently' }
+    }
+    # Windows' own tasks are re-created by every update; "new" says nothing about them while Microsoft signed the program
+    if ($windowsTask -and $sev -eq 'Low' -and $facts -and "$($facts.Signer)" -match 'Microsoft') { $sev = '' }
+    $own = $ownStartup["$($e.Kind)|$($e.Name)"]
+    if ($own) { $sev = ''; $why = "belongs to $own" }
+    if (Test-SuspiciousCommand $e.Command) { $sev = 'High'; $why = 'runs a suspicious command' }
+    if (Test-PatternMatch -Text $e.Command -Patterns @($wl.screenBlockerPatterns)) { $sev = 'High'; $why = 'opens a full-screen or remote-controlled browser' }
+    $autoRows.Add([pscustomobject]@{ Kind = $e.Kind; Name = $e.Name; Trigger = $e.Trigger; Severity = $sev; Why = $why; Path = $path; Created = $(if ($facts) { $facts.Created }); Signature = $(if ($facts) { $facts.Status }); Signer = $(if ($facts) { $facts.Signer }); Command = $e.Command; Location = $e.Where })
+    if ($sev) { Add-Finding $sev 'Startup' "$($e.Kind) '$($e.Name)': $why" "$($e.Command)  ($($e.Where))" }
 }
-$autoRows | Export-Csv -Path (Join-Path $out 'autostart.csv') -NoTypeInformation -Encoding UTF8
+Save-Csv 'autostart' $autoRows.ToArray()
 
+$wmi = @($d['Wmi'])[0]
+foreach ($c in @(if ($wmi) { $wmi.Consumers })) {
+    if ($c.Name -eq 'SCM Event Log Consumer') { continue }   # Windows default
+    # Only these two classes can run something; the others just write to a log
+    Add-Finding $(if ($c.Class -match '^(CommandLine|ActiveScript)EventConsumer$') { 'High' } else { 'Low' }) 'Startup' "Hidden WMI startup: $($c.Name) ($($c.Class))" ([string]$c.Command)
+}
 foreach ($p in ($processes | Where-Object { $_.CommandLine -and (Test-PatternMatch -Text $_.CommandLine -Patterns @($wl.screenBlockerPatterns)) })) {
-    Add-Finding (New-Finding -Category 'ScreenBlocker' -Severity 'Medium' -Title "Running now: $($p.Name) PID $($p.ProcessId) with a full-screen or browser-control command" -Detail $p.CommandLine)
+    Add-Finding 'Medium' 'Screen blocker' "Running now: $($p.Name) (PID $($p.ProcessId)) as a full-screen or remote-controlled browser" $p.CommandLine
 }
-foreach ($h in @(Get-LogonHijackEntries)) {
+foreach ($h in $d['Logon']) {
     $access = $h.Kind -eq 'IFEO' -and $h.Name -match '^(sethc|utilman|osk|magnify|narrator|displayswitch)\.exe$'
-    Add-Finding (New-Finding -Category 'Autostart' -Severity $(if ($h.Kind -eq 'Winlogon' -or $access) { 'High' } else { 'Medium' }) -Title "$($h.Kind) $($h.Name) changed from the Windows default: $($h.Value)" -Detail $h.Location -Data $h)
+    Add-Finding $(if ($h.Kind -eq 'Winlogon' -or $access) { 'High' } else { 'Medium' }) 'Sign-in' $(if ($h.Kind -eq 'IFEO') { "Starting $($h.Name) runs something else: $($h.Value)" } else { "Windows sign-in setting $($h.Name) was changed: $($h.Value)" }) $h.Location
 }
+Save-Raw 'persistence' ([pscustomobject]@{ RunKeys = $d['RunKeys']; Startup = $d['Startup']; Tasks = @($tasks | Where-Object { -not $_.IsMicrosoft }); Wmi = $wmi })
 
 # ---------------------------------------------------------------------------
-# 5. Accounts + security posture
+# 6. Accounts and Defender
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- Accounts & security ---'
-$admins = Get-LocalAdminInventory
-foreach ($u in @($admins.LocalUsers)) {
-    $member = @($admins.Administrators) | Where-Object { $_.SID -eq $u.SID -or $_.Name -like "*\$($u.Name)" }
-    if ($member -and $u.Enabled -and $u.SID -notmatch '-500$') {
-        Add-Finding (New-Finding -Category 'Accounts' -Severity 'Info' -Title "Local admin: $($u.Name)" -Detail "Last logon $($u.LastLogon); password set $($u.PasswordLastSet)" -Data $u)
-    }
+Write-ToolkitProgress 90 'Checking accounts, Defender and files'
+$admins = @($d['Accounts'])[0]
+foreach ($u in @(if ($admins) { $admins.LocalUsers })) {
+    $member = @($admins.Administrators | Where-Object { $_.SID -eq $u.SID -or $_.Name -like "*\$($u.Name)" }).Count
+    if ($member -and $u.Enabled -and $u.SID -notmatch '-500$') { Add-Finding $(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { 'Low' } else { 'Info' }) 'Accounts' "Administrator account: $($u.Name)$(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { ' (password set recently)' })" "Last sign-in $($u.LastLogon); password set $($u.PasswordLastSet)" }
 }
-foreach ($m in @($admins.Administrators)) {
-    if (-not $m.SID -and $m.Name) { Add-Finding (New-Finding -Category 'Accounts' -Severity 'Low' -Title "Administrators member (unresolved): $($m.Name)") }
-}
-$def = Get-DefenderStatus
-if ($def.Available) {
+foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." }
+$def = @($d['Defender'])[0]
+if ($def -and $def.Available) {
     if (-not $def.RealTimeProtectionEnabled) {
-        if ($def.AMRunningMode -eq 'Normal') { Add-Finding (New-Finding -Category 'Defender' -Severity 'High' -Title 'Defender real-time protection is OFF' -Data $def) }
-        else { Add-Finding (New-Finding -Category 'Defender' -Severity 'Info' -Title "Defender not the active AV (mode: $($def.AMRunningMode))" -Detail 'Another antivirus is likely primary. Confirm it is installed and running.' -Data $def) }
+        if ($def.AMRunningMode -eq 'Normal') { Add-Finding 'High' 'Defender' 'Virus protection (Defender real-time) is OFF' 'Turn it back on in Windows Security after the cleanup.' }
+        else { Add-Finding 'Info' 'Defender' "Defender is not the active antivirus (mode: $($def.AMRunningMode))" 'Another antivirus is likely in charge. Check that it is installed and running.' }
     }
-    if ($def.IsTamperProtected -eq $false) { Add-Finding (New-Finding -Category 'Defender' -Severity 'Low' -Title 'Tamper Protection is off' -Data $def) }
-    foreach ($ex in @($def.ExclusionPath) + @($def.ExclusionProcess) + @($def.ExclusionExtension)) {
-        if ($ex -and $ex -notmatch '^N/A') { Add-Finding (New-Finding -Category 'Defender' -Severity 'Medium' -Title "Defender exclusion: $ex" -Detail 'Verify this was added deliberately.') }
-    }
-} else {
-    Add-Finding (New-Finding -Category 'Defender' -Severity 'Info' -Title 'Defender not queryable (third-party AV or not elevated)' -Data $def)
-}
-$detections = @(Get-RecentDefenderDetections -Days ([Math]::Max($RecentDays, 30)))
-foreach ($d in $detections) { Add-Finding (New-Finding -Category 'Defender' -Severity 'Medium' -Title ("Detection {0:yyyy-MM-dd HH:mm}: ThreatID {1}" -f $d.InitialDetectionTime, $d.ThreatID) -Detail $d.Resources -Data $d) }
-Save-Raw 'security' ([pscustomobject]@{ Admins = $admins; Defender = $def; Detections = $detections })
+    if ($def.IsTamperProtected -eq $false) { Add-Finding 'Low' 'Defender' 'Tamper Protection is off' }
+    foreach ($ex in @($def.ExclusionPath) + @($def.ExclusionProcess) + @($def.ExclusionExtension)) { if ($ex -and $ex -notmatch '^N/A') { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' } }
+} else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
+foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) }
+Save-Raw 'security' ([pscustomobject]@{ Admins = $admins; Defender = $def; Detections = $d['Detections'] })
 
 # ---------------------------------------------------------------------------
-# 6. Hiding tools (HideUL) and odd drops
+# 7. Files: hiding tools, downloads, new programs, copied browser data
 # ---------------------------------------------------------------------------
-$fileHits = @()
-if (-not $SkipFileSweep) {
-    Write-TriageLog '--- File sweep (bounded) ---'
-    # Deep where users and droppers write; C:\ itself only one level (a deep C:\ crawl walks Windows and repeats the others)
-    $hide = @(Find-FilesByPattern -Roots @('C:\Users', 'C:\ProgramData', "$env:SystemRoot\Temp") -NamePatterns @($wl.hidingToolFiles) -Depth 5) +
-            @(Find-FilesByPattern -Roots @('C:\') -NamePatterns @($wl.hidingToolFiles) -Depth 1 | Where-Object { $_.Path -notmatch '^C:\\(Users|ProgramData)\\' })
-    foreach ($h in $hide) {
-        $fileHits += $h
-        Add-Finding (New-Finding -Category 'Hiding' -Severity 'High' -Title "Uninstall-list hiding tool artifact: $($h.Path)" -Detail ("Created {0}; SHA256 {1}" -f $h.Created, $(if (-not $h.IsFolder) { Get-FileHashSafe $h.Path })) -Data $h)
-    }
-    # Executables/archives sitting directly in shared/odd locations (not recursive)
+if ($files) {
+    $hide = @($files.Hiding) + @(foreach ($r in 'C:\', 'C:\Users') { Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue | Where-Object { Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles) } })
+    foreach ($h in $hide) { Add-Finding 'High' 'Hiding' "Tool that hides programs from the uninstall list: $($h.FullName)" "Created $($h.CreationTime)$(if ($h -is [IO.FileInfo]) { "; SHA256 $(Get-FileHashSafe $h.FullName)" })" }
     foreach ($loc in @($wl.suspiciousDropLocations)) {
-        if (-not (Test-Path -LiteralPath $loc)) { continue }
-        Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) -and $_.LastWriteTime -ge $since } |
-            ForEach-Object {
-                $fileHits += $_.FullName
-                Add-Finding (New-Finding -Category 'Files' -Severity 'Medium' -Title "Recent executable/archive in $loc : $($_.Name)" -Detail ("Modified {0}; SHA256 {1}" -f $_.LastWriteTime, (Get-FileHashSafe $_.FullName)))
-            }
-        Get-ChildItem -LiteralPath $loc -Directory -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.CreationTime -ge $since -and $loc -eq 'C:\Users' -and $_.Name -notin 'Public','Default','All Users' } |
-            ForEach-Object { Add-Finding (New-Finding -Category 'Files' -Severity 'Low' -Title "New folder directly under C:\Users: $($_.Name)" -Detail "Created $($_.CreationTime). Could be a new profile or a dropped tool folder.") }
+        foreach ($x in (Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and -not (Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles)) -and (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) })) {
+            Add-Finding 'Medium' 'Files' "New program or archive directly in ${loc}: $($x.Name)" "Modified $($x.LastWriteTime); SHA256 $(Get-FileHashSafe $x.FullName)"
+        }
     }
-    Save-Raw 'file-sweep' $fileHits
-
-    # New programs/scripts in AppData-style folders; one row per folder so an installer doesn't flood the list
-    $newFiles = @(Get-RecentProgramFiles -Since $since -NamePatterns @($wl.recentProgramFileNames) -ExcludePattern $wl.recentProgramExcludePattern)
-    $newFiles | Export-Csv -Path (Join-Path $out 'recent-programs.csv') -NoTypeInformation -Encoding UTF8
-    foreach ($g in ($newFiles | Where-Object { $_.Signature -ne 'Valid' } | Group-Object Folder)) {
-        Add-Finding (New-Finding -Category 'NewFiles' -Severity 'Low' -Title "$($g.Count) new unsigned program(s) in $($g.Name)" -Detail (($g.Group | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Created))" }) -join '; '))
+    # Recent downloads, judged by what the file really is
+    $told = @{}; foreach ($h in $hide) { $told[$h.FullName] = $true }
+    foreach ($x in ($loose | Where-Object { $_.CreationTime -ge $since })) {
+        $id = Get-FileIdentity $x.FullName
+        $hit = Get-ProgramVendor -Path $x.FullName -Index $cfg.Index -Identity { param($p) Get-FileIdentity $p }
+        $rate = Get-DownloadRating -Name $x.Name -Signed ([bool]($id -and $id.Signer)) -ToolName $(if ($hit) { $hit.Vendor.name }) -Renamed ([bool]($hit -and $hit.Renamed)) -LureNames @($wl.lureFileNames)
+        if ($rate.Severity -notin 'High', 'Medium') { continue }
+        if ($hit -and $rate.Severity -eq 'Medium' -and $hit.Vendor.key -ne 'screenconnect') { continue }   # already listed under its tool
+        $told[$x.FullName] = $true
+        $from = Get-DownloadSource $x.FullName
+        Add-Finding $rate.Severity 'Download' "$($x.Name): $($rate.Why)" "$($x.FullName); saved $($x.CreationTime)$(if ($from) { "; from $from" })$(if ($id -and $id.Signer) { "; signed by $($id.Signer)" }); SHA256 $(Get-FileHashSafe $x.FullName)"
     }
-
-    # Browser password/cookie stores outside the browser's own folder = copied for theft
-    $userDirs = @(Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $stagingRoots = @($userDirs | ForEach-Object { "$_\AppData\Local\Temp"; "$_\Desktop"; "$_\Downloads"; "$_\Documents" }) + @('C:\Users\Public', "$env:ProgramData", "$env:SystemRoot\Temp")
-    foreach ($b in @(Find-FilesByPattern -Roots $stagingRoots -NamePatterns @($wl.browserDataFileNames) -Depth 3 | Where-Object { -not $_.IsFolder })) {
-        Add-Finding (New-Finding -Category 'Snooping' -Severity 'High' -Title "Browser password/cookie data outside the browser: $($b.Path)" -Detail "Created $($b.Created). Typical of a copy made to steal saved logins." -Data $b)
-    }
+    # New programs and scripts elsewhere: one line per folder so an installer doesn't flood the list
+    $newRows = @(foreach ($x in ($files.NewPrograms | Sort-Object CreationTime -Descending | Select-Object -First 500)) {
+        $id = if ($x.Extension -in '.exe', '.msi', '.scr') { Get-FileIdentity $x.FullName }
+        [pscustomobject]@{ Folder = $x.DirectoryName; Name = $x.Name; Created = $x.CreationTime; SizeKB = [Math]::Round($x.Length / 1KB); Signer = $(if ($id -and $id.Signer) { $id.Signer } else { '' }); Product = $(if ($id) { $id.Product }) }
+    })
+    Save-Csv 'recent-programs' $newRows
+    $groups = @($newRows | Where-Object { -not $_.Signer -and -not $told[(Join-Path $_.Folder $_.Name)] } | Group-Object Folder)
+    # Package managers create hundreds of these; past ten folders a list helps nobody
+    if ($groups.Count -gt 10) { Add-Finding 'Info' 'New files' "New programs or scripts in $($groups.Count - 10) more folders" 'Listed in recent-programs.csv.' }
+    foreach ($g in ($groups | Select-Object -First 10)) { Add-Finding 'Low' 'New files' "$($g.Count) new program$(if ($g.Count -ne 1) { 's' }) or script$(if ($g.Count -ne 1) { 's' }) without a signature in $($g.Name)" (($g.Group | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Created.ToString('yyyy-MM-dd HH:mm')))" }) -join '; ') }
+    foreach ($b in $files.BrowserData) { Add-Finding 'High' 'Snooping' "Browser password data outside the browser: $($b.FullName)" "Created $($b.CreationTime). Typical of a copy made to steal saved logins." }
 }
 
-# Files and folders opened recently. Windows doesn't record who opened them, so anything opened after the remote tool arrived is worth asking about.
-Write-TriageLog '--- Recently opened files and folders ---'
-$opened = @(Get-RecentOpenedItems -Since $since)
-$opened | Export-Csv -Path (Join-Path $out 'recent-opened.csv') -NoTypeInformation -Encoding UTF8
-$remoteSince = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost @($wl.trustedTenantHosts) -Trusted) -and $_.InstallFolder -and (Test-Path -LiteralPath $_.InstallFolder) } |
-    ForEach-Object { (Get-Item -LiteralPath $_.InstallFolder -Force).CreationTime } | Sort-Object | Select-Object -First 1)
-$sensitive = @($opened | Where-Object { Test-PatternMatch -Text "$($_.Item) $($_.Target)" -Patterns @($wl.sensitiveFileNames) })
-foreach ($o in ($sensitive | Select-Object -First 25)) {
-    $after = $remoteSince -and $o.Opened -ge $remoteSince[0]
-    Add-Finding (New-Finding -Category 'Snooping' -Severity $(if ($after) { 'Medium' } else { 'Low' }) -Title ("Sensitive-looking item opened {0:yyyy-MM-dd HH:mm} by {1}'s account: {2}" -f $o.Opened, $o.User, $o.Item) -Detail "$($o.Target)$(if ($after) { ' (after the remote tool was installed)' })")
+# Windows doesn't record who opened a file, so anything opened after the remote tool arrived is worth asking about
+$opened = @($d['Opened'] | Where-Object { $_ })
+Save-Csv 'recent-opened' $opened
+$firstIn = @(@($scArrived) + @($others | Where-Object { -not $_.Trusted -and ($_.Running -or $_.Installed) } | ForEach-Object { $_.InstalledOn }) | Where-Object { $_ -and $_ -ge $since } | Sort-Object | Select-Object -First 1)
+foreach ($o in ($opened | Where-Object { Test-PatternMatch -Text "$($_.Item) $($_.Target)" -Patterns @($wl.sensitiveFileNames) } | Select-Object -First 25)) {
+    $afterwards = $firstIn -and $o.Opened -ge $firstIn[0]
+    Add-Finding $(if ($afterwards) { 'Medium' } else { 'Low' }) 'Snooping' "Private-looking file opened $($o.Opened.ToString('yyyy-MM-dd HH:mm')) on $($o.User)'s account: $($o.Item)" "$($o.Target)$(if ($afterwards) { ' (after a remote tool arrived)' })"
 }
-if ($opened) { Add-Finding (New-Finding -Category 'Snooping' -Severity 'Info' -Title "$($opened.Count) files/folders opened in the last $RecentDays days; ask the customer about any they don't recognise (recent-opened.csv)") }
+if ($opened) { Add-Finding 'Info' 'Snooping' "$($opened.Count) files and folders opened in the last $RecentDays days" 'Ask the customer about any they do not recognise (recent-opened.csv).' }
 
 # ---------------------------------------------------------------------------
-# 7. Browser indicators (optional)
+# 8. Browser (optional)
 # ---------------------------------------------------------------------------
 if ($IncludeBrowser) {
-    Write-TriageLog '--- Browser indicators ---'
-    $browserData = New-Object System.Collections.Generic.List[object]
-    $profilesRoots = @{ 'Chrome' = 'AppData\Local\Google\Chrome\User Data'; 'Edge' = 'AppData\Local\Microsoft\Edge\User Data'; 'Brave' = 'AppData\Local\BraveSoftware\Brave-Browser\User Data' }
-    foreach ($userDir in (Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue)) {
-        # Recent downloads
-        $dl = Join-Path $userDir.FullName 'Downloads'
-        if (Test-Path -LiteralPath $dl) {
-            Get-ChildItem -LiteralPath $dl -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since } | ForEach-Object {
-                $exe  = Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)
-                $lure = Test-PatternMatch -Text $_.BaseName -Patterns @($wl.lureFileNames)
-                $rmm  = Find-RmmVendor -Signatures $sig -Text @($_.Name) -Field names
-                $browserData.Add([pscustomobject]@{ User = $userDir.Name; Kind = 'Download'; Name = $_.Name; Detail = $_.LastWriteTime })
-                if ($exe -and ($lure -or $rmm)) {
-                    Add-Finding (New-Finding -Category 'Browser' -Severity 'High' -Title "Likely lure download: $($_.FullName)" -Detail ("Modified {0}; SHA256 {1}" -f $_.LastWriteTime, (Get-FileHashSafe $_.FullName)))
-                } elseif ($exe) {
-                    Add-Finding (New-Finding -Category 'Browser' -Severity 'Low' -Title "Recent executable download: $($_.FullName)" -Detail "Modified $($_.LastWriteTime)")
-                }
-            }
-        }
-        foreach ($b in $profilesRoots.Keys) {
-            $ud = Join-Path $userDir.FullName $profilesRoots[$b]
-            if (-not (Test-Path -LiteralPath $ud)) { continue }
-            foreach ($prof in (Get-ChildItem -LiteralPath $ud -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
-                # Extensions
-                $extRoot = Join-Path $prof.FullName 'Extensions'
-                foreach ($ext in (Get-ChildItem -LiteralPath $extRoot -Directory -ErrorAction SilentlyContinue)) {
+    Write-ToolkitProgress 94 'Checking browsers'
+    $browser = [System.Collections.Generic.List[object]]::new()
+    foreach ($user in (Get-UserProfileFolders)) {
+        $u = ($user -split '\\')[-1]
+        foreach ($b in @(@('Chrome', 'Google\Chrome'), @('Edge', 'Microsoft\Edge'), @('Brave', 'BraveSoftware\Brave-Browser'))) {
+            $data = "$user\AppData\Local\$($b[1])\User Data"
+            foreach ($prof in (Get-ChildItem -LiteralPath $data -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
+                foreach ($ext in (Get-ChildItem -LiteralPath (Join-Path $prof.FullName 'Extensions') -Directory -ErrorAction SilentlyContinue)) {
                     $mf = Get-ChildItem -LiteralPath $ext.FullName -Filter manifest.json -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1
-                    $name = $null
-                    if ($mf) { try { $name = (Get-Content -Raw -LiteralPath $mf.FullName | ConvertFrom-Json).name } catch { } }
-                    $browserData.Add([pscustomobject]@{ User = $userDir.Name; Kind = "$b extension"; Name = $ext.Name; Detail = $name })
-                    if ($ext.CreationTime -ge $since) {
-                        Add-Finding (New-Finding -Category 'Browser' -Severity 'Low' -Title "$b extension added recently ($($userDir.Name)/$($prof.Name)): $name [$($ext.Name)]" -Detail "Created $($ext.CreationTime)")
+                    $name = if ($mf) { try { Get-Prop ([IO.File]::ReadAllText($mf.FullName) | ConvertFrom-Json) 'name' } catch { } }
+                    $browser.Add([pscustomobject]@{ User = $u; Kind = "$($b[0]) extension"; Name = $ext.Name; Detail = $name })
+                    if ($ext.CreationTime -ge $since) { Add-Finding 'Low' 'Browser' "$($b[0]) extension added recently for ${u}: $name" "$($ext.Name), added $($ext.CreationTime)" }
+                }
+                try {
+                    $o = [IO.File]::ReadAllText((Join-Path $prof.FullName 'Preferences')) | ConvertFrom-Json
+                    foreach ($p in 'profile', 'content_settings', 'exceptions', 'notifications') { $o = Get-Prop $o $p }
+                    foreach ($site in @(if ($o) { $o.PSObject.Properties | Where-Object { (Get-Prop $_.Value 'setting') -eq 1 } })) {
+                        $browser.Add([pscustomobject]@{ User = $u; Kind = "$($b[0]) notification allowed"; Name = $site.Name; Detail = $prof.Name })
+                        Add-Finding 'Low' 'Browser' "$($b[0]) lets this site send notifications: $(($site.Name -split ',')[0])" "User $u, $($prof.Name). Fake virus warnings often arrive this way; remove sites the customer does not know."
                     }
-                }
-                # Notification permissions
-                $prefs = Join-Path $prof.FullName 'Preferences'
-                if (Test-Path -LiteralPath $prefs) {
-                    try {
-                        $j = Get-Content -Raw -LiteralPath $prefs | ConvertFrom-Json
-                        $n = $j.profile.content_settings.exceptions.notifications
-                        if ($n) {
-                            foreach ($site in $n.PSObject.Properties) {
-                                if ($site.Value.setting -eq 1) {
-                                    $browserData.Add([pscustomobject]@{ User = $userDir.Name; Kind = "$b notification allowed"; Name = $site.Name; Detail = $prof.Name })
-                                    Add-Finding (New-Finding -Category 'Browser' -Severity 'Low' -Title "$b notifications allowed for $($site.Name)" -Detail "$($userDir.Name)/$($prof.Name) - review; push-notification spam is a common follow-on.")
-                                }
-                            }
-                        }
-                    } catch { }
-                }
+                } catch { }
             }
         }
     }
-    $browserData | Export-Csv -Path (Join-Path $out 'browser.csv') -NoTypeInformation -Encoding UTF8
+    Save-Csv 'browser' $browser.ToArray()
 }
 
 # ---------------------------------------------------------------------------
-# 8. Reports
+# 9. Reports
 # ---------------------------------------------------------------------------
-Write-TriageLog '--- Writing reports ---'
-$findings | Select-Object Severity, Category, Vendor, Title, Detail |
-    Export-Csv -Path (Join-Path $out 'findings.csv') -NoTypeInformation -Encoding UTF8
-Save-Raw 'findings' $findings
+Write-ToolkitProgress 97 'Writing the reports'
+$order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
+$first = @{ ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
+$toolRows = $toolRows.ToArray()
+$sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
+$sorted | Select-Object Severity, Category, Vendor, Title, Detail | Export-Csv -Path (Join-Path $out 'findings.csv') -NoTypeInformation -Encoding UTF8
+$timeline = @($d['Events'] | Where-Object { $_ } | Select-Object Time, Source, User, Message) +
+            @($sessions | ForEach-Object { [pscustomobject]@{ Time = $_.Start; Source = "$($_.Tool) session"; User = $_.Who; Message = $_.How } }) +
+            @($others | Where-Object { $_.InstalledOn } | ForEach-Object { [pscustomobject]@{ Time = $_.InstalledOn; Source = 'Remote tool arrived'; User = ''; Message = $_.Name } })
+Save-Csv 'timeline' ($timeline | Sort-Object Time)
 
-$high   = @($findings | Where-Object Severity -eq 'High')
-$medium = @($findings | Where-Object Severity -eq 'Medium')
-$persist = @($findings | Where-Object { $_.Category -in 'Persistence','ScheduledTask','WMI','Hiding','LSA' -and $_.Severity -in 'High','Medium' })
-$otherRmm = @($findings | Where-Object { $_.Category -eq 'RMM' } | ForEach-Object { $_.Title })
-# Only these mean "someone had remote access"; other Highs (WMI, Run keys) get the generic wording
-$remoteHigh = @($high | Where-Object { $_.Category -in 'ScreenConnect','RMM','Hiding','LSA' })
-$joinOrNone = { param($a) if (@($a).Count) { (@($a) -join "`r`n    ") } else { 'none' } }
+$high = @($sorted | Where-Object { $_.Severity -eq 'High' }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' })
+$badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) })
+$badTools = @($toolRows | Where-Object { $_.Severity -eq 'High' })
+$askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -ne 'sc:*' })
+# Only these mean "someone could get in"; other Highs get the general wording
+$someoneIn = [bool]($badSc -or $badTools -or @($high | Where-Object { $_.Category -in 'Hiding', 'Windows remote access' }))
+$code = if ($high) { 2 } elseif ($medium) { 1 } else { 0 }
 
-$sb = New-Object System.Text.StringBuilder
-[void]$sb.AppendLine('RMM INCIDENT TRIAGE - SUMMARY')
-[void]$sb.AppendLine('=============================')
-[void]$sb.AppendLine("Computer name   : $env:COMPUTERNAME")
-[void]$sb.AppendLine("Run by          : $env:USERDOMAIN\$env:USERNAME (admin: $isAdmin)")
-[void]$sb.AppendLine("Logged-on users : " + ((@(Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName | Where-Object { $_ }) -join ', '))
-[void]$sb.AppendLine("Date/time       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
-[void]$sb.AppendLine("Toolkit version : $ToolkitVersion (signatures $($sig.version))")
-[void]$sb.AppendLine("Verdict         : $(if ($high) { 'COMPROMISE INDICATORS FOUND' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'No significant indicators' })  [High=$($high.Count) Medium=$($medium.Count)]")
-[void]$sb.AppendLine('')
-if ($scInstances.Count -eq 0) {
-    [void]$sb.AppendLine('ScreenConnect   : no client service found')
-} else {
-    $n = 0
-    foreach ($i in $scInstances) {
-        $n++
-        [void]$sb.AppendLine("ScreenConnect instance #$n")
-        [void]$sb.AppendLine("  Client ID         : $($i.ClientId)")
-        [void]$sb.AppendLine("  Callback hostname : $($i.CallbackHost)")
-        [void]$sb.AppendLine("  Callback port     : $($i.CallbackPort)")
-        [void]$sb.AppendLine("  Instance/session  : $($i.SessionId)")
-        [void]$sb.AppendLine("  Session type (e=) : $($i.SessionType)")
-        [void]$sb.AppendLine("  Install location  : $($i.InstallFolder)")
-        [void]$sb.AppendLine("  Service           : $($i.ServiceName) [$($i.State)/$($i.StartMode)]")
-        if ($i.CustomProps) { [void]$sb.AppendLine("  Custom props (c=) : $(@($i.CustomProps) -join ' | ')") }
+$next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($badSc | ForEach-Object { 'ScreenConnect' }) + @($badTools | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '). Check the ticked items, then preview the removal.", 'DryRun' }
+        elseif ($askTools) { "Ask the customer about $(($askTools | ForEach-Object { $_.Name }) -join ', '). Tick what they do not know, then preview the removal.", '' }
+        elseif (@($toolRows | Where-Object { $_.Key -eq 'sc:*' })) { 'ScreenConnect is gone but left things behind. Preview the removal.', 'DryRun' }
+        elseif ($high) { 'No remote tool to remove, but review the High findings; they need fixing by hand.', '' }
+        elseif ($medium) { 'Go through the findings with the customer.', '' }
+        else { 'Nothing to do. Keep the report on file.', '' }
+
+$s = [System.Collections.Generic.List[string]]::new()
+$block = { param($title, $lines) $s.Add(''); $s.Add($title); if (@($lines).Count) { foreach ($l in $lines) { $s.Add("  $l") } } else { $s.Add('  none') } }
+$s.Add('REMOTE ACCESS SCAN - SUMMARY'); $s.Add('============================')
+$s.Add("Computer name   : $env:COMPUTERNAME$(if ($computer) { " ($($computer.Manufacturer) $($computer.Model))" })")
+$s.Add("Run by          : $env:USERDOMAIN\$env:USERNAME (admin: $isAdmin)")
+$s.Add("Signed-in user  : $(if ($computer) { $computer.UserName })")
+$s.Add("Date/time       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), took $([int]$clock.Elapsed.TotalSeconds) s")
+$s.Add("Toolkit version : $ToolkitVersion (signatures $($cfg.Signatures.version))")
+$s.Add("Verdict         : $(if ($someoneIn) { 'REMOTE ACCESS FOUND' } elseif ($high) { 'SERIOUS FINDINGS' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'No significant signs' })  [High=$($high.Count) Medium=$($medium.Count)]")
+$s.Add("Next step       : $($next[0])")
+& $block 'SCREENCONNECT CLIENTS' @(foreach ($i in $scInstances) {
+    "Client ID $(Get-InstanceKey $i)$(if (Test-HostListed $i.CallbackHost $trustedHosts -Trusted) { ' (trusted)' })"
+    "  Callback host : $($i.CallbackHost):$($i.CallbackPort)"; "  Session       : $($i.SessionId), type $($i.SessionType)"; "  Folder        : $($i.InstallFolder)"; "  Service       : $(if ($i.ServiceName) { "$($i.ServiceName) [$($i.State)/$($i.StartMode)]" } else { "none, $($i.State)" })"
+    if ($i.CustomProps) { "  Labels        : $(@($i.CustomProps) -join ' | ')" } })
+& $block 'OTHER REMOTE TOOLS' @(foreach ($t in $toolRows) { "[$($t.Severity)] $($t.Name): $($t.Why)$(if ($t.Controller) { "; reports to $($t.Controller)" })"; foreach ($x in $t.Items) { "    $x" } })
+& $block 'LIVE CONNECTIONS OF REMOTE TOOLS' @($connections | ForEach-Object { "$($_.Tool), PID $($_.OwningProcess) -> $($_.RemoteAddress):$($_.RemotePort) [$($_.State)]" })
+& $block 'WHO CONNECTED (newest 25, all in sessions.csv)' @($sessions | Select-Object -First 25 | ForEach-Object { "$($_.Start.ToString('yyyy-MM-dd HH:mm'))  $($_.Tool): $($_.Who) $($_.How)" })
+& $block 'HIGH AND MEDIUM FINDINGS' @(foreach ($f in ($high + $medium)) { "[$($f.Severity)] $($f.Category): $($f.Title)"; if ($f.Detail) { "         $($f.Detail)" } })
+& $block "SERVICES ADDED IN THE LAST $RecentDays DAYS" @($sorted | Where-Object { $_.Category -eq 'New service' } | ForEach-Object { "[$($_.Severity)] $($_.Title)"; "         $($_.Detail)" })
+& $block 'NOT CHECKED' @($sorted | Where-Object { $_.Category -eq 'Not checked' } | ForEach-Object { "$($_.Title). $($_.Detail)" })
+& $block 'RECOMMENDED FOLLOW-UP' @(
+    if ($badSc -or $badTools) { '- Preview the removal, disconnect the network (cable out, Wi-Fi off), then remove.'; '- Reboot while still offline, verify, then scan once more before going back online.' }
+    if ($askTools) { '- Ask the customer about each remaining remote tool and remove only what they did not install.' }
+    if ($someoneIn) {
+        '- From a CLEAN device: change the email password first (the phishing came from a compromised contact), then banking, then everything else. Turn on MFA.'
+        '- Check email forwarding rules, recovery phone/email and signed-in sessions.'
+        '- Treat anything typed or shown during the remote sessions as seen. Call the bank if financial sites were open.'
+        if ($scInstances) { '- Report the callback host to ConnectWise abuse; cloud relays can be taken down.' }
     }
-}
-if ($scFolders) { [void]$sb.AppendLine("ScreenConnect folders:`r`n    " + (& $joinOrNone $scFolders)) }
-$conns = @($rmmConn | ForEach-Object { "PID $($_.OwningProcess) -> $($_.RemoteAddress):$($_.RemotePort) [$($_.State)]" })
-[void]$sb.AppendLine("RMM network connections:`r`n    " + (& $joinOrNone $conns))
-[void]$sb.AppendLine('')
-[void]$sb.AppendLine("Services found:`r`n    " + (& $joinOrNone ($rmmHits | Where-Object Kind -eq 'Service' | ForEach-Object { "$($_.Name) [$($_.State)/$($_.StartMode)]" })))
-[void]$sb.AppendLine("Other RMM tools found:`r`n    " + (& $joinOrNone $otherRmm))
-[void]$sb.AppendLine("Persistence / hiding found:`r`n    " + (& $joinOrNone ($persist | ForEach-Object { "[$($_.Severity)] $($_.Title)" })))
-[void]$sb.AppendLine("Removal actions taken : none (triage is read-only)")
-[void]$sb.AppendLine("Verification results  : n/a - run ScreenConnect-Cleanup.ps1 -VerifyOnly after remediation")
-[void]$sb.AppendLine('')
-[void]$sb.AppendLine('ALL HIGH / MEDIUM FINDINGS')
-foreach ($f in ($high + $medium)) { [void]$sb.AppendLine("  [$($f.Severity)] $($f.Category): $($f.Title)"); if ($f.Detail) { [void]$sb.AppendLine("           $($f.Detail)") } }
-[void]$sb.AppendLine('')
-[void]$sb.AppendLine("SERVICES ADDED IN THE LAST $RecentDays DAYS")
-$newSvc = @($findings | Where-Object Category -eq 'NewService')
-if ($newSvc) { foreach ($f in $newSvc) { [void]$sb.AppendLine("  [$($f.Severity)] $($f.Title)"); [void]$sb.AppendLine("           $($f.Detail)") } } else { [void]$sb.AppendLine('  none') }
-[void]$sb.AppendLine('')
-[void]$sb.AppendLine('RECOMMENDED FOLLOW-UP')
-$rec = New-Object System.Collections.Generic.List[string]
-if ($scInstances | Where-Object { $_.SessionType -eq 'Access' }) {
-    $rec.Add('Disconnect the machine from the network before remediation (unplug / disable Wi-Fi).')
-    $rec.Add('Run ScreenConnect-Cleanup.ps1 as Administrator, then reboot OFFLINE and run it again with -VerifyOnly.')
-}
-if ($otherRmm) { $rec.Add('Ask the customer about each other remote-access tool. Remove only those they did not install (RMM-Cleanup is technician-driven).') }
-if ($findings | Where-Object Category -eq 'Hiding') { $rec.Add('Hiding tool / hidden uninstall entries present: treat as deliberate attacker activity; remove the HideUL files after evidence is preserved.') }
-if ($remoteHigh) {
-    $rec.Add('From a CLEAN device: change the email password first (the phishing came from a compromised contact), then banking, then everything else. Enable MFA.')
-    $rec.Add('Review email forwarding rules, recovery phone/email and signed-in sessions on the email account.')
-    $rec.Add('Assume anything typed or viewed during the remote session was exposed. Contact the bank if financial sites were opened; watch for fraudulent transfers.')
-    $rec.Add('Check for new local accounts, changed passwords, and browser-saved passwords; consider clearing saved passwords after rotating them.')
-    if ($scInstances) { $rec.Add('Report the callback hostname to ConnectWise abuse (ScreenConnect cloud relays can be taken down).') }
-}
-if ($findings | Where-Object { $_.Category -eq 'Snooping' -and $_.Severity -eq 'High' }) { $rec.Add('Browser password data was copied: treat every password saved in the browser as stolen and change them from a clean device.') }
-if ($findings | Where-Object { $_.Category -in 'Autostart','ScreenBlocker' -and $_.Severity -eq 'High' }) { $rec.Add('Something is set to take over the screen or the logon: identify it in autostart.csv and remove it by hand; the cleanup script only removes ScreenConnect.') }
-if ($high) { $rec.Add('Run a full Defender (or equivalent) scan and an offline scan after cleanup.') }
-if (-not $rec.Count) { $rec.Add('No action required based on this scan. Keep this report on file.') }
-foreach ($r in $rec) { [void]$sb.AppendLine("  - $r") }
-[void]$sb.AppendLine('')
-[void]$sb.AppendLine("Files: findings.csv, autostart.csv, recent-programs.csv, recent-opened.csv, installed-programs.csv, timeline.csv, technician-log.txt, raw\*.json")
-$sb.ToString() | Set-Content -Path (Join-Path $out 'incident-summary.txt') -Encoding UTF8
+    if (@($high | Where-Object { $_.Category -eq 'Snooping' })) { '- Browser password data was copied: treat every saved password as stolen and change it from a clean device.' }
+    if (@($high | Where-Object { $_.Category -in 'Startup', 'Screen blocker', 'Sign-in' })) { '- Something is set to take over the screen or the sign-in: find it in autostart.csv and remove it by hand; the cleanup scripts only remove remote tools.' }
+    if ($high) { '- Run a full Defender (or equivalent) scan and an offline scan after the cleanup.' }
+    if ($code -eq 0) { '- No action required based on this scan. Keep this report on file.' })
+$s.Add(''); $s.Add('Files: findings.csv, sessions.csv, timeline.csv, autostart.csv, recent-programs.csv, recent-opened.csv, installed-programs.csv, technician-log.txt, raw\*.json')
+$s | Set-Content -Path (Join-Path $out 'incident-summary.txt') -Encoding UTF8
 
 # Customer-facing plain-language report
-$cust = New-Object System.Text.StringBuilder
-[void]$cust.AppendLine("Computer check - $env:COMPUTERNAME - $(Get-Date -Format 'MMMM d, yyyy')")
-[void]$cust.AppendLine('')
-if ($remoteHigh) {
-    [void]$cust.AppendLine('What we found')
-    [void]$cust.AppendLine('Your computer had remote-access software installed that lets someone else connect to it and control it without asking you first. This usually happens after clicking a link in an email that looked like it came from someone you know (for example an invitation), then following instructions to "verify" or "download" something.')
-    if ($scInstances) { [void]$cust.AppendLine('The software found was a remote-support program called ScreenConnect, set up to connect to a server that does not belong to you or to us.') }
-    if ($otherRmm)    { [void]$cust.AppendLine("We also found other remote-access programs: $((@($findings | Where-Object Category -eq 'RMM' | ForEach-Object Vendor) | Select-Object -Unique) -join ', '). We will confirm with you whether you use these before removing anything.") }
-    [void]$cust.AppendLine('')
-    [void]$cust.AppendLine('What you should do')
-    [void]$cust.AppendLine('  1. Change your email password from a different, safe device, and turn on two-step verification.')
-    [void]$cust.AppendLine('  2. Change passwords for banking and any site you used on this computer recently.')
-    [void]$cust.AppendLine('  3. Call your bank if you were logged in to online banking while the computer could have been accessed.')
-    [void]$cust.AppendLine('  4. Let your contacts know your email may have sent them a fake invitation, so they do not click it.')
-    [void]$cust.AppendLine('  5. Never install software or paste commands because a web page or "CAPTCHA" tells you to.')
+$c = @("Computer check - $env:COMPUTERNAME - $(Get-Date -Format 'MMMM d, yyyy')", '')
+if ($someoneIn) {
+    $c += @('What we found', 'Your computer had remote-access software or settings that let someone else connect to it and control it without asking you first. This usually happens after clicking a link in an email that looked like it came from someone you know (for example an invitation), then following instructions to "verify" or "download" something.')
+    if ($badSc) { $c += 'One of the programs is called ScreenConnect. It was set up to connect to a server that does not belong to you or to us.' }
+    if ($badTools) { $c += "We also found: $(($badTools | ForEach-Object { $_.Name }) -join ', ')." }
+    if ($askTools) { $c += "We will check with you whether you use these programs yourself before removing anything: $(($askTools | ForEach-Object { $_.Name }) -join ', ')." }
+    $c += @('', 'What you should do',
+        '  1. Change your email password from a different, safe device, and turn on two-step verification.',
+        '  2. Change passwords for banking and any site you used on this computer recently.',
+        '  3. Call your bank if you were logged in to online banking while the computer could have been accessed.',
+        '  4. Let your contacts know your email may have sent them a fake invitation, so they do not click it.',
+        '  5. Never install software or paste commands because a web page or "CAPTCHA" tells you to.')
 } elseif ($high -or $medium) {
-    [void]$cust.AppendLine('We found a few items to review with you, such as remote-access programs or settings that may or may not be expected. Nothing has been changed yet.')
-} else {
-    [void]$cust.AppendLine('We did not find signs of unwanted remote-access software on this computer.')
-}
-$cust.ToString() | Set-Content -Path (Join-Path $out 'customer-summary.txt') -Encoding UTF8
+    $c += @('What we found', 'We did not find remote-access software that we know to be unwanted, but we did find some things worth going over with you.')
+    if ($askTools) { $c += "Do you use these programs? $(($askTools | ForEach-Object { $_.Name }) -join ', '). If not, tell us and we will remove them." }
+} else { $c += 'We did not find signs of unwanted remote-access software on this computer.' }
+$c | Set-Content -Path (Join-Path $out 'customer-summary.txt') -Encoding UTF8
 
-Write-TriageLog "Done. High=$($high.Count) Medium=$($medium.Count). Summary: $(Join-Path $out 'incident-summary.txt')" -Level OK
+Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Count) Medium=$($medium.Count). Summary: $(Join-Path $out 'incident-summary.txt')" -Level OK
 Write-Host ''
-Write-Host (Get-Content -Raw (Join-Path $out 'incident-summary.txt'))
-
-$code = if ($high) { 2 } elseif ($medium) { 1 } else { 0 }
-$untrusted = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost @($wl.trustedTenantHosts) -Trusted) })
-$next = if ($untrusted) { 'Disconnect the network, then run Cleanup dry run.', 'DryRun' }
-        elseif ($high)  { 'Review the High findings below; they need manual removal.', '' }
-        elseif ($medium) { 'Review the findings with the customer.', '' }
-        else { 'Nothing to do. Keep the report on file.', '' }
-Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] `
-    -Instances $scInstances -TrustedHosts @($wl.trustedTenantHosts) -Connections $rmmConn `
-    -Findings ($high + $medium + @($findings | Where-Object { $_.Severity -in 'Low','Info' -and $_.Category -in 'NewService','Autostart','Snooping','NewFiles' })) `
-    -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
+$s | ForEach-Object { Write-Host $_ }
+Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
+Write-ToolkitProgress 100 'Finished'
 exit $code

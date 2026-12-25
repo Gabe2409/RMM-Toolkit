@@ -1,0 +1,94 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    The toolkit on a PC that doesn't cooperate: files in use, very long and odd
+    paths, a removal that is killed halfway, no administrator rights, broken WMI.
+    For THROW-AWAY Windows machines only.
+#>
+. (Join-Path $PSScriptRoot 'PcState.ps1')
+$dir = "$env:ProgramFiles\TightVNC"; $exe = "$dir\tvnserver.exe"; $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver'
+function New-Fake {
+    # A copy of ping.exe under a remote tool's name, installed as a service and running
+    New-Item -ItemType Directory $dir -Force | Out-Null; Copy-Item "$env:SystemRoot\System32\PING.EXE" $exe
+    New-Service -Name tvnserver -BinaryPathName "`"$exe`" -service" | Out-Null
+    Start-Process $exe -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
+}
+function Show-Steps($Run) { $Run.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not|Read in|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
+function Get-OurHives { @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk*' }) }
+
+# A second user, neither administrator nor signed in
+$cred = New-Object Management.Automation.PSCredential('rmmtk-other', (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword)
+New-LocalUser $cred.UserName -Password $cred.Password | Out-Null
+Start-Process cmd.exe -ArgumentList '/c exit' -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -WindowStyle Hidden
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### Long and odd paths"
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0      # Windows' default
+$p = New-Fake
+$long = $dir + ('\' + 'x' * 60) * 5; & cmd.exe /c "mkdir `"\\?\$long`"" ; & cmd.exe /c "echo a> `"\\?\$long\deep.txt`""
+foreach ($n in 'a [1].txt', "caf$([char]0xe9) $([char]0x65e5).txt", 'x & y ''z''.txt', '.hidden', '%TEMP%.txt') { [IO.File]::WriteAllText("$dir\$n", 'x') }
+& cmd.exe /c "echo a> `"\\?\$dir\ends with dot.`""; & attrib.exe +r +h +s "$dir\.hidden"
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
+Check ($r.Exit -eq 0 -and -not (Test-Path $dir)) "odd paths: folder gone (exit $($r.Exit))"
+Check ($r.Errors -eq 0) 'odd paths: no PowerShell errors'
+& cmd.exe /c "rd /s /q `"\\?\$dir`" 2>nul"
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### A file that stays in use"
+if (-not (Test-Path $svcKey)) { $p = New-Fake }; 'x' | Set-Content "$dir\held.dat"
+$held = [IO.File]::Open("$dir\held.dat", 'Open', 'Read', 'None')
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
+$queue = @((Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').GetValue('PendingFileRenameOperations')) -join "`n"
+Check ($r.Exit -eq 0 -and $r.Result.Verdict -eq 'Amber' -and $r.Result.NextStep -match 'while Windows restarts') "file in use: says that the restart finishes it (exit $($r.Exit), $($r.Result.Verdict))"
+Check ($queue -match 'TightVNC\\held\.dat' -and $queue -match '(?m)TightVNC\r?$') 'file in use: Windows was told to delete file and folder'
+$held.Dispose()
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
+Check ($r.Exit -eq 0 -and -not (Test-Path $dir)) 'file in use: gone once nothing holds it'
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### No administrator rights"
+$p = New-Fake
+$copy = 'C:\Users\Public\rmmtk-copy'; $lim = 'C:\Users\Public\rmmtk-lim'; New-Item -ItemType Directory $copy, $lim -Force | Out-Null
+foreach ($x in 'lib', 'config', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'ScreenConnect-Cleanup.ps1') { Copy-Item (Join-Path $root $x) $copy -Recurse -Force }
+& icacls.exe $lim /grant '*S-1-5-32-545:(OI)(CI)M' /q | Out-Null
+$codes = @{}
+foreach ($x in 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'ScreenConnect-Cleanup.ps1') {
+    $a = switch ($x) { 'RMM-Cleanup.ps1' { '-Tool tightvnc -Force' } 'ScreenConnect-Cleanup.ps1' { '-AllInstances -Force' } default { '' } }
+    $j = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $copy\$x -OutputRoot $lim $a" -Credential $cred -WorkingDirectory $copy -PassThru -WindowStyle Hidden -RedirectStandardError "$env:TEMP\$x.err" -RedirectStandardOutput "$env:TEMP\$x.out"
+    [void]$j.Handle; if (-not $j.WaitForExit(120000)) { $j.Kill() }; $codes[$x] = $j.ExitCode
+    Get-Content "$env:TEMP\$x.err" -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { Write-Host "  !! $_" }
+    Write-Host "  $x -> exit $($j.ExitCode)"; Get-Content "$env:TEMP\$x.out" -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Not checked|Remote tool|hides|Administrator' } | ForEach-Object { Write-Host "  $_" }
+}
+$scan = Get-ChildItem $lim -Recurse -Filter result.json -ErrorAction SilentlyContinue | ForEach-Object { [IO.File]::ReadAllText($_.FullName) | ConvertFrom-Json } | Where-Object { $_.Tool -eq 'Triage' } | Select-Object -First 1
+Check ([bool]($scan -and @($scan.Tools | Where-Object { $_.Key -eq 'tightvnc' -and $_.Running }).Count)) 'without rights: the scan still finds the tool'
+Check ([bool]($scan -and @($scan.Findings | Where-Object { $_.Title -match 'Not run as administrator' }).Count)) 'without rights: the scan says what is missing'
+Check ([bool]($scan -and @($scan.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0)) 'without rights: nothing is wrongly called hidden'
+Check ($codes['RMM-Cleanup.ps1'] -eq 10 -and $codes['ScreenConnect-Cleanup.ps1'] -eq 10 -and (Test-Path $exe)) 'without rights: a removal refuses and changes nothing'
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### A removal that is killed halfway"
+$log = "$env:TEMP\rmmtk-killed.txt"
+$j = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\RMM-Cleanup.ps1`" -OutputRoot `"$outRoot`" -Tool tightvnc -Force" -PassThru -WindowStyle Hidden -RedirectStandardOutput $log
+for ($i = 0; $i -lt 300 -and -not $j.HasExited; $i++) { Start-Sleep -Milliseconds 100; if ((Get-Service tvnserver -ErrorAction SilentlyContinue).StartType -eq 'Disabled') { break } }
+& taskkill.exe /PID $j.Id /T /F *> $null; Start-Sleep 1
+Write-Host "  killed; service: $((Get-Service tvnserver -ErrorAction SilentlyContinue).StartType), folder there: $(Test-Path $dir), left open: $((Get-OurHives) -join ', ')"
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
+Check ($r.Exit -eq 0 -and -not (Test-Path $dir) -and -not (Test-Path $svcKey)) "killed: the next run finishes the job (exit $($r.Exit))"
+Check (@(Get-OurHives).Count -eq 0) 'killed: the registry of the other user is closed again'
+$signIn = Start-Process cmd.exe -ArgumentList '/c exit 7' -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -WindowStyle Hidden -PassThru
+Check ($signIn.ExitCode -eq 7) 'killed: that user can still sign in'
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### Windows Management Instrumentation broken"
+$p = New-Fake
+& sc.exe config winmgmt start= disabled | Out-Null; Stop-Service winmgmt -Force -ErrorAction SilentlyContinue; Get-Process WmiPrvSE -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "WMI is $((Get-Service winmgmt).Status)"
+$r = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
+$r.Text | Where-Object { $_ -match 'Not checked|Remote tool|hides|Read in' } | ForEach-Object { Write-Host "  $_" }
+$t = $r.Result.Tools | Where-Object { $_.Key -eq 'tightvnc' }
+Check ([bool]$t -and $t.Running -and ($t.Items -join ' ') -match 'Service: tvnserver') 'without WMI: the tool, its service and its program are found'
+Check (@($r.Result.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0) 'without WMI: nothing is wrongly called hidden'
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
+Check (-not (Test-Path $dir) -and -not (Test-Path $svcKey) -and $p.HasExited) 'without WMI: removal works'
+& sc.exe config winmgmt start= auto | Out-Null; Start-Service winmgmt -ErrorAction SilentlyContinue
+Complete-Test

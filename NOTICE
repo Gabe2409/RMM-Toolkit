@@ -1,0 +1,21 @@
+RMM Incident Toolkit
+
+config/lolrmm-catalog.json and parts of config/rmm-signatures.json (service names, program names,
+install folders and signing companies) are derived from:
+
+    LOLRMM  -  https://lolrmm.io  -  https://github.com/magicsword-io/LOLRMM
+    Licensed under the Apache License, Version 2.0
+    Full text: licenses/LOLRMM-Apache-2.0.txt
+    Changes: reduced to names, filtered for false positives, converted to this toolkit's format.
+
+Log and configuration formats used to read remote sessions and controller addresses follow the
+published research in:
+
+    RogueRMM  -  https://github.com/aakashraman/roguermm  -  MIT License, Copyright (c) 2026 Aakash Raman
+
+The checks for Windows' own remote-access features and the PRXY campaign names follow:
+
+    Scam and Remote-Access Toolkit  -  https://github.com/Felzy613/scam-remote-access-toolkit
+    MIT License, Copyright (c) 2026 Dave Felzy
+
+No code from these projects is included; names, paths and file formats are.

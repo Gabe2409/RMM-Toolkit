@@ -1,0 +1,85 @@
+name: real tools
+
+# Installs one real remote tool per throw-away runner, removes it with the toolkit and compares the PC
+# with how it was before. Only when something that matters for it changes: these jobs download a lot.
+on:
+  push:
+    paths: ['lib/**', 'config/rmm-signatures.json', 'RMM-Cleanup.ps1', 'ScreenConnect-Cleanup.ps1', 'tests/RealTool.ps1', 'tests/PcState.ps1', 'tests/FalseAlarms.ps1', 'RMM-Triage.ps1', '.github/workflows/real-tools.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tool:
+    name: ${{ matrix.key }}${{ matrix.how }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: anydesk,       source: 'choco:anydesk.install|winget:AnyDesk.AnyDesk' }
+          - { key: rustdesk,      source: 'choco:rustdesk|winget:RustDesk.RustDesk' }
+          - { key: teamviewer,    source: 'choco:teamviewer|winget:TeamViewer.TeamViewer' }
+          - { key: splashtop,     source: 'winget:Splashtop.SplashtopStreamer|choco:splashtop-streamer' }
+          - { key: tightvnc,      source: 'choco:tightvnc|winget:GlavSoft.TightVNC' }
+          - { key: ultravnc,      source: 'choco:ultravnc|winget:uvncbvba.UltraVnc' }
+          - { key: realvnc,       source: 'winget:RealVNC.VNCServer|choco:vnc-connect' }
+          - { key: tigervnc,      source: 'winget:TigerVNC.TigerVNC|choco:tigervnc' }
+          - { key: chromeremote,  source: 'winget:Google.ChromeRemoteDesktopHost|choco:chrome-remote-desktop-host' }
+          - { key: nomachine,     source: 'choco:nomachine|winget:NoMachine.NoMachine' }
+          - { key: parsec,        source: 'choco:parsec|winget:Parsec.Parsec' }
+          - { key: ultraviewer,   source: 'winget:DucFabulous.UltraViewer|choco:ultraviewer' }
+          - { key: hoptodesk,     source: 'winget:HopToDesk.HopToDesk|choco:hoptodesk' }
+          - { key: radmin,        source: 'winget:Famatech.Radmin.Server|choco:radmin-server' }
+          - { key: tailscale,     source: 'choco:tailscale|winget:Tailscale.Tailscale' }
+          - { key: zerotier,      source: 'choco:zerotier-one|winget:ZeroTier.ZeroTierOne' }
+          - { key: pulseway,      source: 'winget:MMSOFTDesign.PCMonitorManager|choco:pulseway' }
+          - { key: supremo,       source: 'winget:Nanosystems.Supremo|choco:supremo' }
+          - { key: tightvnc,      source: 'choco:tightvnc|winget:GlavSoft.TightVNC', how: ', uninstall broken', args: '-BreakInstaller' }
+          - { key: tightvnc,      source: 'file:C:\own.msi', how: ', own installer', get: GlavSoft.TightVNC }
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }     # the tool under test must not find a token
+      - name: Fetch an installer, to test installing from a file
+        if: matrix.get
+        shell: powershell
+        run: |
+          winget download --id ${{ matrix.get }} --exact --source winget --download-directory C:\own --accept-source-agreements --accept-package-agreements
+          Get-ChildItem C:\own -Recurse -Filter *.msi | Select-Object -First 1 | Copy-Item -Destination C:\own.msi
+      - name: Install, find, remove, compare
+        shell: powershell
+        run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}
+
+  # A PC full of ordinary software: nothing may be called a remote tool, nothing may be removed
+  false-alarms:
+    name: false-alarms-${{ matrix.set }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { set: browsers, packages: 'googlechrome,firefox,brave,zoom,slack,discord,webex' }
+          - { set: files, packages: 'dropbox,googledrive,7zip,winrar,notepadplusplus,everything,teracopy,syncthing' }
+          - { set: office, packages: 'adobereader,libreoffice-fresh,thunderbird,microsoft-teams-new-bootstrapper,sumatrapdf.install' }
+          - { set: media, packages: 'vlc,spotify,itunes,obs-studio,audacity,gimp,handbrake,k-litecodecpackfull' }
+          - { set: admin, packages: 'putty,winscp,filezilla,mremoteng,rdcman,rdm,mobaxterm,wireshark,sysinternals,advanced-ip-scanner' }
+          - { set: vpn, packages: 'openvpn,wireguard,nordvpn,protonvpn,warp,citrix-workspace,vnc-viewer' }
+          - { set: home, packages: 'steam,epicgameslauncher,malwarebytes,ccleaner,bitwarden,keepassxc,revo-uninstaller' }
+          - { set: desk, packages: 'powertoys,autohotkey,virtualbox,nircmd,greenshot,sharex,logioptionsplus,nssm,displaylink' }
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Install everyday software, scan, preview
+        shell: powershell
+        run: ./tests/FalseAlarms.ps1 -Packages '${{ matrix.packages }}'

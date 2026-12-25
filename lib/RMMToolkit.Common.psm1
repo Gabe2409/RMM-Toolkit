@@ -2,31 +2,45 @@
 <#
     RMMToolkit.Common.psm1
     ----------------------
-    Shared, READ-ONLY helpers for the RMM incident toolkit.
+    Shared, READ-ONLY helpers for the RMM incident toolkit: logging, config,
+    signature matching, and everything that reads the system.
 
     Nothing in this module changes system state. Every function here only
     reads (registry, CIM/WMI, files, event logs) and returns objects.
-    Destructive actions live exclusively in the dedicated cleanup scripts.
+    What counts as a remote tool lives in RMMToolkit.Tools.psm1; state changes
+    live exclusively in RMMToolkit.Removal.psm1 and the cleanup scripts.
 #>
 
 Set-StrictMode -Version 2.0
 
 # ---------------------------------------------------------------------------
-# Logging / output folder
+# Logging / output folder / live progress
 # ---------------------------------------------------------------------------
 
-$script:LogFile = $null
+$script:LogWriter = $null
+$script:ProgressWriter = $null
+
+function Open-SharedWriter {
+    # Append writer that lets the window (or Notepad) read the file while a script is still writing it
+    param([Parameter(Mandatory)][string]$Path)
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    $w = New-Object IO.StreamWriter($fs, (New-Object Text.UTF8Encoding($true)))
+    $w.AutoFlush = $true
+    return $w
+}
 
 function Initialize-TriageOutput {
     [CmdletBinding()]
     param(
         [string]$Root = 'C:\Users\Public\RMM-Triage',
-        [string]$Label = 'triage'
+        [string]$Label = 'triage',
+        [string]$ProgressFile = ''      # the window passes a file here and shows what is written to it
     )
     $stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
     $folder = Join-Path $Root ('{0}_{1}_{2}' -f $env:COMPUTERNAME, $Label, $stamp)
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
-    $script:LogFile = Join-Path $folder 'technician-log.txt'
+    $script:LogWriter = Open-SharedWriter (Join-Path $folder 'technician-log.txt')
+    if ($ProgressFile) { try { $script:ProgressWriter = Open-SharedWriter $ProgressFile } catch { $script:ProgressWriter = $null } }
     Write-TriageLog "Output folder: $folder"
     return $folder
 }
@@ -34,7 +48,7 @@ function Initialize-TriageOutput {
 function Write-TriageLog {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$Message,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Message,
         [ValidateSet('INFO','WARN','HIGH','ACTION','OK','ERROR')][string]$Level = 'INFO'
     )
     $line = '{0} [{1,-6}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
@@ -47,7 +61,15 @@ function Write-TriageLog {
         default  { 'Gray' }
     }
     Write-Host $line -ForegroundColor $color
-    if ($script:LogFile) { Add-Content -Path $script:LogFile -Value $line -Encoding UTF8 }
+    if ($script:LogWriter) { $script:LogWriter.WriteLine($line) }
+    if ($script:ProgressWriter) { $script:ProgressWriter.WriteLine("L|$Level|$($Message -replace '\s*[\r\n]+\s*', ' ')") }
+}
+
+function Write-ToolkitProgress {
+    # One step of the run: a heading in the log, and percent + text for the window
+    param([Parameter(Mandatory)][ValidateRange(0,100)][int]$Percent, [Parameter(Mandatory)][string]$Text, [switch]$NoLog)
+    if ($script:ProgressWriter) { $script:ProgressWriter.WriteLine("P|$Percent|$Text") }
+    if (-not $NoLog) { Write-TriageLog "--- $Text ---" }
 }
 
 function New-Finding {
@@ -76,23 +98,127 @@ function Test-IsAdmin {
     } catch { return $false }
 }
 
+function Get-Prop {
+    # Property value or $null. Strict mode throws on a missing property, and JSON objects often lack optional ones.
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    if ($null -eq $Object) { return $null }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($p) { return $p.Value }
+    return $null
+}
+
 # ---------------------------------------------------------------------------
-# Config / matching
+# Config
 # ---------------------------------------------------------------------------
+
+$script:RequiredLists = 'hidingToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
+    'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages'
+$script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
 function Import-ToolkitConfig {
     [CmdletBinding()]
     param([string]$ConfigDir = (Join-Path $PSScriptRoot '..\config'))
     # A missing or broken config must stop the run: empty lists silently disable detections
     $ErrorActionPreference = 'Stop'
-    $sig = Get-Content -Raw -Path (Join-Path $ConfigDir 'rmm-signatures.json') | ConvertFrom-Json
-    $ioc = Get-Content -Raw -Path (Join-Path $ConfigDir 'ioc-watchlist.json')  | ConvertFrom-Json
+    $sig = Get-Content -Raw -Encoding UTF8 -Path (Join-Path $ConfigDir 'rmm-signatures.json') | ConvertFrom-Json
+    $ioc = Get-Content -Raw -Encoding UTF8 -Path (Join-Path $ConfigDir 'ioc-watchlist.json')  | ConvertFrom-Json
+    if (-not @(Get-Prop $sig 'vendors')) { throw 'rmm-signatures.json: the vendors list is missing.' }
+    foreach ($p in $script:RequiredLists) { if (-not @(Get-Prop $ioc $p | Where-Object { $_ })) { throw "ioc-watchlist.json: the list '$p' is missing or empty." } }
     # Strip "_comment" placeholder strings from lists
-    foreach ($p in 'knownBadHosts','trustedTenantHosts') {
-        $ioc.$p = @($ioc.$p | Where-Object { $_ -and $_ -notlike '_comment*' })
+    foreach ($p in 'knownBadHosts','trustedTenantHosts','trustedTools') {
+        $list = @(Get-Prop $ioc $p | Where-Object { $_ -and $_ -notlike '_comment*' })
+        $ioc | Add-Member -NotePropertyName $p -NotePropertyValue $list -Force
     }
-    [pscustomobject]@{ Signatures = $sig; Watchlist = $ioc }
+    foreach ($p in $ioc.PSObject.Properties) {
+        if ($p.Name -notmatch 'Pattern|FileNames|ToolFiles|knownBadHosts') { continue }
+        foreach ($rx in @($p.Value)) { Assert-Pattern $rx "ioc-watchlist.json, $($p.Name)" }
+    }
+    $known = @($sig.vendors | ForEach-Object { $_.key })
+    foreach ($t in $ioc.trustedTools) {
+        if ($known -notcontains $t) { throw "ioc-watchlist.json, trustedTools: '$t' is not a tool key from rmm-signatures.json." }
+    }
+    $catalogFile = Join-Path $ConfigDir 'lolrmm-catalog.json'
+    $catalog = if (Test-Path -LiteralPath $catalogFile) { New-CatalogIndex (Get-Content -Raw -Encoding UTF8 -Path $catalogFile | ConvertFrom-Json) } else { $null }
+    [pscustomobject]@{ Signatures = $sig; Index = (New-SignatureIndex $sig); Watchlist = $ioc; Catalog = $catalog }
 }
+
+function Assert-Pattern {
+    param([string]$Pattern, [string]$Where)
+    try { [void](New-Object regex $Pattern) } catch { throw "${Where}: '$Pattern' is not a valid pattern." }
+}
+
+function Test-CleanupFolderRule {
+    # A folder rule names what cleanup may delete, so it must be specific: no wildcard-only names, no way out of the parent
+    param([string]$Rule)
+    $leaf = ($Rule -split '\\')[-1]
+    return ($Rule -match '^(%(WINDIR|LOCALAPPDATA)%\\)?[^\\/:%*?"<>|]+(\\[^\\/:%*?"<>|]+)*(-?\*)?$') -and
+           ($Rule -notmatch '(^|\\)\.{1,2}(\\|$)') -and ($leaf.TrimEnd('*').Length -ge 4) -and
+           ($Rule -notmatch '^(%(WINDIR|LOCALAPPDATA)%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$')
+}
+
+function Test-CleanupRegistryRule {
+    # A settings rule names a key that cleanup may delete below SOFTWARE, so it must be the vendor's own
+    param([string]$Rule)
+    return ($Rule -match '^[^\\*?/]{3,}(\\[^\\*?/]{2,})*$') -and
+           ($Rule -notmatch '^(Microsoft.*|Windows.*|Classes|Policies|WOW6432Node|RegisteredApplications|Clients|Google|Citrix|Intel|ODBC|OpenSSH|Oracle|JavaSoft|Mozilla|Adobe|Apple.*|Open Source|VB and VBA Program Settings|Wow.*)$') -and
+           ($Rule -notmatch '^(Microsoft|Classes|Policies|WOW6432Node|Clients)\\')
+}
+
+function New-SignatureIndex {
+    <#
+        Turns the vendor list into one regex per field, with a named group per
+        vendor. One match then answers "which of the 70 tools is this?" instead
+        of trying every pattern of every vendor in turn.
+    #>
+    param([Parameter(Mandatory)]$Signatures)
+    $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+    $vendors = @($Signatures.vendors)
+    $byField = @{}
+    foreach ($f in $script:SignatureFields) {
+        $alts = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt $vendors.Count; $i++) {
+            $pats = @(Get-Prop $vendors[$i] $f | Where-Object { $_ })
+            foreach ($p in $pats) { Assert-Pattern $p "rmm-signatures.json, $($vendors[$i].name), $f" }
+            if ($pats) { $alts.Add("(?<v$i>" + (($pats | ForEach-Object { "(?:$_)" }) -join '|') + ')') }
+        }
+        $byField[$f] = if ($alts.Count) { New-Object regex(($alts -join '|'), $opt) } else { $null }
+    }
+    foreach ($v in $vendors) {
+        foreach ($rule in @(Get-Prop $v 'folders' | Where-Object { $_ })) {
+            if (-not (Test-CleanupFolderRule $rule)) { throw "rmm-signatures.json, $($v.name), folders: '$rule' is too broad or not allowed." }
+        }
+        foreach ($rule in @(Get-Prop $v 'regKeys' | Where-Object { $_ })) {
+            if (-not (Test-CleanupRegistryRule $rule)) { throw "rmm-signatures.json, $($v.name), regKeys: '$rule' is too broad or not allowed." }
+        }
+        foreach ($n in @(Get-Prop $v 'systemFiles' | Where-Object { $_ })) {
+            if ($n -notmatch '^[\w\-. ]*\.(dll|exe|sys|del)$') { throw "rmm-signatures.json, $($v.name), systemFiles: '$n' must be a plain file name." }
+        }
+    }
+    [pscustomobject]@{ PSTypeName = 'RmmToolkit.Index'; Vendors = $vendors; Fields = $byField }
+}
+
+function New-CatalogIndex {
+    # LOLRMM long tail: exact names in a hashtable, the few wildcard names and the display names in one regex each
+    param([Parameter(Mandatory)]$Catalog)
+    $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+    $programs = @{}; $services = @{}
+    $wild = [System.Collections.Generic.List[string]]::new(); $names = [System.Collections.Generic.List[string]]::new()
+    $tools = @($Catalog.tools)
+    for ($i = 0; $i -lt $tools.Count; $i++) {
+        foreach ($p in @(Get-Prop $tools[$i] 'programs')) {
+            if (-not $p) { continue }
+            if ($p.Contains('*')) { $wild.Add("(?<v$i>^" + ([regex]::Escape($p) -replace '\\\*', '.*') + '$)') } else { $programs[$p] = $i }
+        }
+        foreach ($s in @(Get-Prop $tools[$i] 'services')) { if ($s) { $services[$s] = $i } }
+        foreach ($s in @(Get-Prop $tools[$i] 'names'))    { if ($s) { $names.Add("(?<v$i>^" + [regex]::Escape($s) + '(?=[\s(]|$))') } }
+    }
+    $make = { param($l) if ($l.Count) { New-Object regex(($l -join '|'), $opt) } else { $null } }
+    [pscustomobject]@{ Tools = $tools; Programs = $programs; Services = $services; Wildcards = (& $make $wild); Names = (& $make $names) }
+}
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
 
 function Test-PatternMatch {
     param([string]$Text, [string[]]$Patterns)
@@ -127,28 +253,48 @@ function Test-InScope {
     return $false
 }
 
+function Get-MatchedIndex {
+    # Which named group (v0, v1, ...) of a combined regex matched, or -1
+    param([regex]$Regex, [string]$Text)
+    if (-not $Regex -or -not $Text) { return -1 }
+    $m = $Regex.Match($Text)
+    if (-not $m.Success) { return -1 }
+    foreach ($n in $Regex.GetGroupNames()) {
+        if ($n[0] -eq 'v' -and $m.Groups[$n].Success) { return [int]$n.Substring(1) }
+    }
+    return -1
+}
+
 function Find-RmmVendor {
     <#
-        Returns the first vendor whose signatures match any of the supplied
-        strings for the given field type, or $null.
-        Field: names | services | processes | paths | publishers | any
+        Returns the vendor whose signature matches one of the supplied strings
+        for the given field, or $null. Signatures: a parsed rmm-signatures.json
+        or (faster) the Index from Import-ToolkitConfig.
     #>
     param(
         [Parameter(Mandatory)]$Signatures,
-        [string[]]$Text,
-        [ValidateSet('names','services','processes','paths','publishers','any')][string]$Field = 'any'
+        [AllowNull()][AllowEmptyString()][string[]]$Text,
+        [ValidateSet('names','services','processes','paths','signers','products','any')][string]$Field = 'any'
     )
-    $Text = @($Text | Where-Object { $_ })
-    if (-not $Text) { return $null }
-    foreach ($v in $Signatures.vendors) {
-        $fields = if ($Field -eq 'any') { 'names','services','processes','paths','publishers' } else { @($Field) }
-        foreach ($f in $fields) {
-            $pats = @($v.$f)
-            foreach ($t in $Text) {
-                if (Test-PatternMatch -Text $t -Patterns $pats) { return $v }
-            }
+    $index = if ($Signatures.PSObject.Properties['Fields']) { $Signatures } else { New-SignatureIndex $Signatures }
+    $fields = if ($Field -eq 'any') { $script:SignatureFields } else { @($Field) }
+    foreach ($f in $fields) {
+        foreach ($t in $Text) {
+            $i = Get-MatchedIndex $index.Fields[$f] $t
+            if ($i -ge 0) { return $index.Vendors[$i] }
         }
     }
+    return $null
+}
+
+function Find-CatalogTool {
+    param($Catalog, [string]$Program, [string]$Service, [string]$DisplayName)
+    if (-not $Catalog) { return $null }
+    if ($Service -and $Catalog.Services.ContainsKey($Service)) { return $Catalog.Tools[$Catalog.Services[$Service]] }
+    if ($Program -and $Catalog.Programs.ContainsKey($Program)) { return $Catalog.Tools[$Catalog.Programs[$Program]] }
+    $i = if ($Program) { Get-MatchedIndex $Catalog.Wildcards $Program } else { -1 }
+    if ($i -lt 0 -and $DisplayName) { $i = Get-MatchedIndex $Catalog.Names $DisplayName }
+    if ($i -ge 0) { return $Catalog.Tools[$i] }
     return $null
 }
 
@@ -184,7 +330,7 @@ function ConvertFrom-ScreenConnectCommandLine {
     }
     if ([string]::IsNullOrWhiteSpace($CommandLine)) { return [pscustomobject]$result }
 
-    if ($CommandLine -match 'ScreenConnect Client \(([0-9a-fA-F]+)\)') { $result.ClientId = $Matches[1].ToLower() }
+    if ($CommandLine -match 'ScreenConnect Client \(([0-9a-fA-F]+)\)' -or $CommandLine -match '\(([0-9a-fA-F]{16})\)\\') { $result.ClientId = $Matches[1].ToLower() }
 
     if ($CommandLine -match '^\s*"?([^"]+?\.exe)"?') {
         $result.Executable = $Matches[1]
@@ -196,7 +342,7 @@ function ConvertFrom-ScreenConnectCommandLine {
     if ($CommandLine -match '\?([^"\s]*=[^"\s]*)') { $q = $Matches[1] }
     if ($q) {
         $result.RawQuery = $q
-        $custom = New-Object System.Collections.Generic.List[string]
+        $custom = [System.Collections.Generic.List[string]]::new()
         foreach ($pair in ($q -split '&')) {
             if (-not $pair) { continue }
             $kv  = $pair -split '=', 2
@@ -242,51 +388,214 @@ function ConvertFrom-InstallDate {
 }
 
 # ---------------------------------------------------------------------------
+# Reading things side by side
+# ---------------------------------------------------------------------------
+
+function Invoke-ParallelCollect {
+    <#
+        Runs independent read-only collectors at the same time. A collector that
+        fails or hangs is reported in Errors and never blocks the others, so a
+        broken WMI or Defender service shows up as "could not be checked"
+        instead of silently looking clean.
+        Returns Data (name -> array), Errors (name -> message), Seconds.
+    #>
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Work,   # name -> scriptblock
+        [string[]]$Modules = @(),
+        [hashtable]$Arguments = @{},                                   # passed to every collector that declares them
+        [int]$Threads = [Math]::Max(2, [Math]::Min(6, [Environment]::ProcessorCount)),
+        [int]$TimeoutSeconds = 120,
+        [scriptblock]$OnProgress = $null                               # called with (finished, total, names still running)
+    )
+    $iss = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    if ($Modules) { [void]$iss.ImportPSModule($Modules) }
+    $pool = [runspacefactory]::CreateRunspacePool(1, $Threads, $iss, $Host)
+    $pool.Open()
+    $data = @{}; $errors = @{}; $seconds = @{}; $hung = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $jobs = foreach ($name in $Work.Keys) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        # Each collector times itself, so a slow one can be spotted in the log
+        [void]$ps.AddScript("param(`$__a) `$__t = [Diagnostics.Stopwatch]::StartNew(); & {`n$($Work[$name])`n} @__a; `$global:LASTEXITCODE = 0; [pscustomobject]@{ __seconds = `$__t.Elapsed.TotalSeconds }").AddArgument($Arguments)
+        [pscustomobject]@{ Name = $name; Shell = $ps; Handle = $ps.BeginInvoke() }
+    }
+    $jobs = @($jobs); $told = -1
+    while ($true) {
+        $open = @($jobs | Where-Object { -not $_.Handle.IsCompleted })
+        if ($OnProgress -and $told -ne $open.Count) { $told = $open.Count; & $OnProgress ($jobs.Count - $open.Count) $jobs.Count @($open | ForEach-Object { $_.Name }) }
+        if (-not $open -or $clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { break }
+        [void]$open[0].Handle.AsyncWaitHandle.WaitOne(150)
+    }
+    foreach ($j in $jobs) {
+        $data[$j.Name] = @()
+        if (-not $j.Handle.IsCompleted) {
+            $errors[$j.Name] = "no answer after $TimeoutSeconds seconds"; $hung = $true
+            [void]$j.Shell.BeginStop($null, $null); continue
+        }
+        try {
+            $all = @($j.Shell.EndInvoke($j.Handle))
+            if ($all.Count) { $seconds[$j.Name] = [Math]::Round($all[-1].__seconds, 1); $data[$j.Name] = @($all | Select-Object -SkipLast 1) }
+        } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $errors[$j.Name] = $e.Message }
+        $j.Shell.Dispose()
+    }
+    if (-not $hung) { $pool.Dispose() }   # disposing a pool with a hung pipeline would wait for it
+    [pscustomobject]@{ Data = $data; Errors = $errors; Seconds = $seconds }
+}
+
+# ---------------------------------------------------------------------------
+# Registry (direct .NET access: 10-50x faster than Get-ItemProperty per key)
+# ---------------------------------------------------------------------------
+
+$script:Hives = @{}
+
+function Get-RegistryHive {
+    param([ValidateSet('HKLM','HKU')][string]$Hive)
+    if (-not $script:Hives.ContainsKey($Hive)) {
+        $h = if ($Hive -eq 'HKLM') { [Microsoft.Win32.RegistryHive]::LocalMachine } else { [Microsoft.Win32.RegistryHive]::Users }
+        $script:Hives[$Hive] = [Microsoft.Win32.RegistryKey]::OpenBaseKey($h, [Microsoft.Win32.RegistryView]::Registry64)
+    }
+    return $script:Hives[$Hive]
+}
+
+function Get-RegSubKeyNames {
+    param([string]$Hive, [string]$Path)
+    try { $k = (Get-RegistryHive $Hive).OpenSubKey($Path) } catch { return }
+    if ($k) { try { $k.GetSubKeyNames() } finally { $k.Dispose() } }
+}
+
+function Get-RegValues {
+    # All values of one key as a case-insensitive hashtable, or $null when the key isn't there / isn't readable
+    param([string]$Hive, [string]$Path)
+    try { $k = (Get-RegistryHive $Hive).OpenSubKey($Path) } catch { return $null }
+    if (-not $k) { return $null }
+    try { $h = @{}; foreach ($n in $k.GetValueNames()) { $h[$n] = $k.GetValue($n) }; return $h } finally { $k.Dispose() }
+}
+
+function Get-UserHiveSids {
+    # Signed-in users: local/domain accounts (S-1-5-21) and Microsoft Entra ID accounts (S-1-12-1)
+    (Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+(\.rmmtk)?$' }
+}
+
+function Mount-UserHives {
+    <#
+        Loads the registry of users who aren't signed in as HKEY_USERS\<SID>.rmmtk,
+        so everything that reads all users sees them too. A look-only run loads a
+        copy; -Original (removal) loads the real file. Always pair with
+        Dismount-UserHives: Windows can't sign a user in while their file is open.
+        Returns Loaded and Failed (user folder names).
+    #>
+    param([switch]$Original)
+    Dismount-UserHives
+    $ok = @(); $bad = @(); $reg = "$env:SystemRoot\System32\reg.exe"; $n = 0
+    foreach ($u in (Get-UnloadedProfiles -Detailed)) {
+        $main = Join-Path $u.Folder 'NTUSER.DAT'
+        if (-not [IO.File]::Exists($main)) { continue }      # a leftover entry without a profile
+        $done = $false
+        foreach ($h in @($main, "$($u.Sid).rmmtk"), @((Join-Path $u.Folder 'AppData\Local\Microsoft\Windows\UsrClass.dat'), "$($u.Sid).rmmtk_Classes")) {
+            $file = $h[0]
+            if (-not [IO.File]::Exists($file)) { continue }
+            if (-not $Original) {
+                try {
+                    if (-not $script:HiveCopies) { $script:HiveCopies = "$env:SystemRoot\Temp\rmmtk-users-$PID"; New-Item -ItemType Directory -Path $script:HiveCopies -Force | Out-Null; & "$env:SystemRoot\System32\icacls.exe" $script:HiveCopies /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /q *> $null }
+                    $copy = Join-Path $script:HiveCopies "$((++$n)).dat"
+                    foreach ($x in '', '.LOG1', '.LOG2') { if ([IO.File]::Exists("$file$x")) { [IO.File]::Copy("$file$x", "$copy$x", $true); [IO.File]::SetAttributes("$copy$x", 'Normal') } }
+                    $file = $copy
+                } catch { continue }
+            }
+            & $reg load "HKU\$($h[1])" "$file" *> $null
+            if ($LASTEXITCODE -eq 0 -and $h[1] -notlike '*_Classes') { $done = $true }
+        }
+        if ($done) { $ok += $u.Name } else { $bad += $u.Name }
+    }
+    [pscustomobject]@{ Loaded = $ok; Failed = $bad }
+}
+
+function Dismount-UserHives {
+    # Also takes away what an interrupted run left loaded. True when nothing of ours is loaded any more.
+    $ours = { @((Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk' -or $_ -like '*.rmmtk_Classes' }) }
+    for ($try = 1; $try -le 5 -and (& $ours); $try++) {
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()      # an open key would keep the file busy
+        foreach ($k in (& $ours)) { & "$env:SystemRoot\System32\reg.exe" unload "HKU\$k" *> $null }
+        if (& $ours) { Start-Sleep -Milliseconds (300 * $try) }
+    }
+    if ($script:HiveCopies) { Remove-Item -LiteralPath $script:HiveCopies -Recurse -Force -ErrorAction SilentlyContinue; $script:HiveCopies = '' }
+    foreach ($d in [IO.Directory]::GetDirectories("$env:SystemRoot\Temp", 'rmmtk-users-*')) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+    return -not (& $ours)
+}
+$script:HiveCopies = ''
+
+$script:ProfileFolders = $null
+
+function Get-UserProfileFolders {
+    # Every user profile folder, wherever it lives (not only C:\Users)
+    if ($null -ne $script:ProfileFolders) { return $script:ProfileFolders }
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    $list = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    foreach ($sid in (Get-RegSubKeyNames HKLM $list)) {
+        if ($sid -notmatch '^S-1-(5-21|12-1)-') { continue }
+        $v = Get-RegValues HKLM "$list\$sid"
+        if ($v -and $v['ProfileImagePath']) { $dirs.Add([Environment]::ExpandEnvironmentVariables([string]$v['ProfileImagePath'])) }
+    }
+    foreach ($d in (Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($d.Name -notin 'All Users', 'Default User', 'Default', 'Public') { $dirs.Add($d.FullName) }
+    }
+    $script:ProfileFolders = @($dirs | Sort-Object -Unique | Where-Object { [IO.Directory]::Exists($_) })
+    return $script:ProfileFolders
+}
+
+function Get-UnloadedProfiles {
+    # Users who aren't signed in: their Run keys and per-user installs live in a registry file Windows hasn't loaded
+    param([switch]$Detailed)
+    $loaded = @(Get-UserHiveSids)
+    $list = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    foreach ($sid in (Get-RegSubKeyNames HKLM $list)) {
+        if ($sid -notmatch '^S-1-(5-21|12-1)-[\d-]+$' -or $loaded -contains $sid) { continue }
+        $v = Get-RegValues HKLM "$list\$sid"
+        if (-not $v -or -not $v['ProfileImagePath']) { continue }
+        $dir = [Environment]::ExpandEnvironmentVariables([string]$v['ProfileImagePath'])
+        if ($Detailed) { [pscustomobject]@{ Sid = $sid; Folder = $dir; Name = ($dir -split '\\')[-1] } } else { ($dir -split '\\')[-1] }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Installed programs
 # ---------------------------------------------------------------------------
 
 function Get-UninstallEntries {
     <#
-        Reads uninstall entries from HKLM (64/32-bit), HKCU and every loaded
-        user hive under HKU. Includes entries hidden with SystemComponent=1
-        (a common trick, and what hiding tools like HideUL abuse) and flags them.
+        Reads uninstall entries from HKLM (64/32-bit) and every loaded user hive
+        under HKU. Includes entries hidden with SystemComponent=1 (a common
+        trick, and what hiding tools like HideUL abuse) and flags them.
     #>
     [CmdletBinding()]
     param()
-
-    $roots = New-Object System.Collections.Generic.List[string]
-    $roots.Add('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
-    $roots.Add('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+    $sub = 'Microsoft\Windows\CurrentVersion\Uninstall'
+    $roots = [System.Collections.Generic.List[object]]::new()
+    $roots.Add(@('HKLM', "SOFTWARE\$sub"))
+    $roots.Add(@('HKLM', "SOFTWARE\WOW6432Node\$sub"))
     # No HKCU root: the current user's hive is already loaded under HKU, reading both listed it twice
-    try {
-        Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction Stop |
-            Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } |
-            ForEach-Object { $roots.Add("Registry::HKEY_USERS\$($_.PSChildName)\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall") }
-    } catch { }
-
-    foreach ($root in $roots) {
-        if (-not (Test-Path $root)) { continue }
-        foreach ($key in (Get-ChildItem $root -ErrorAction SilentlyContinue)) {
-            $p = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
-            if (-not $p) { continue }
-            $name = $p.PSObject.Properties['DisplayName']
-            $name = if ($name) { $name.Value } else { $null }
-
-            $get = { param($n) $x = $p.PSObject.Properties[$n]; if ($x) { $x.Value } else { $null } }
-            $installDateRaw = & $get 'InstallDate'
+    foreach ($sid in (Get-UserHiveSids)) {
+        $roots.Add(@('HKU', "$sid\SOFTWARE\$sub"))
+        $roots.Add(@('HKU', "$sid\SOFTWARE\WOW6432Node\$sub"))
+    }
+    $full = @{ HKLM = 'HKEY_LOCAL_MACHINE'; HKU = 'HKEY_USERS' }
+    foreach ($r in $roots) {
+        foreach ($name in (Get-RegSubKeyNames $r[0] $r[1])) {
+            $v = Get-RegValues $r[0] "$($r[1])\$name"
+            if ($null -eq $v) { continue }
             [pscustomobject][ordered]@{
-                DisplayName      = $name
-                DisplayVersion   = & $get 'DisplayVersion'
-                Publisher        = & $get 'Publisher'
-                InstallDate      = ConvertFrom-InstallDate $installDateRaw
-                InstallDateRaw   = $installDateRaw
-                InstallLocation  = & $get 'InstallLocation'
-                UninstallString  = & $get 'UninstallString'
-                QuietUninstall   = & $get 'QuietUninstallString'
-                SystemComponent  = [bool](& $get 'SystemComponent')
-                KeyName          = $key.PSChildName
-                RegistryPath     = $key.Name
-                Hive             = ($root -split '\\')[0]
+                DisplayName      = $v['DisplayName']
+                DisplayVersion   = $v['DisplayVersion']
+                Publisher        = $v['Publisher']
+                InstallDate      = ConvertFrom-InstallDate ([string]$v['InstallDate'])
+                InstallDateRaw   = $v['InstallDate']
+                InstallLocation  = $v['InstallLocation']
+                UninstallString  = $v['UninstallString']
+                QuietUninstall   = $v['QuietUninstallString']
+                SystemComponent  = [bool]$v['SystemComponent']
+                KeyName          = $name
+                RegistryPath     = "$($full[$r[0]])\$($r[1])\$name"
+                Hive             = $r[0]
             }
         }
     }
@@ -297,17 +606,11 @@ function Get-MsiProductRegistrations {
         Windows Installer's own product registry (independent of the
         Uninstall key). Useful when the Uninstall entry was hidden/removed.
     #>
-    $root = 'HKLM:\SOFTWARE\Classes\Installer\Products'
-    if (-not (Test-Path $root)) { return }
-    foreach ($k in (Get-ChildItem $root -ErrorAction SilentlyContinue)) {
-        $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
-        $pn = if ($p -and $p.PSObject.Properties['ProductName']) { $p.ProductName } else { $null }
-        if (-not $pn) { continue }
-        [pscustomobject]@{
-            ProductName = $pn
-            PackedGuid  = $k.PSChildName
-            ProductCode = ConvertFrom-PackedGuid $k.PSChildName
-        }
+    $root = 'SOFTWARE\Classes\Installer\Products'
+    foreach ($k in (Get-RegSubKeyNames HKLM $root)) {
+        $v = Get-RegValues HKLM "$root\$k"
+        if (-not $v -or -not $v['ProductName']) { continue }
+        [pscustomobject]@{ ProductName = $v['ProductName']; PackedGuid = $k; ProductCode = ConvertFrom-PackedGuid $k }
     }
 }
 
@@ -316,56 +619,116 @@ function Get-MsiProductRegistrations {
 # ---------------------------------------------------------------------------
 
 function Get-ServiceInventory {
-    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue |
-        Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId, Description
+    <#
+        Every service, including those that hide. A service's own permissions
+        can hide it from everyone who asks Windows for the list (sc sdset, used
+        by malware), but its registry key stays. So the list is compared with
+        the registry; Hidden = $true for what Windows kept to itself.
+        Without a working WMI the list comes from the registry alone.
+    #>
+    $root = 'SYSTEM\CurrentControlSet\Services'
+    $seen = @{}; $admin = Test-IsAdmin
+    $list = try { @(Get-CimInstance Win32_Service -ErrorAction Stop) } catch { @() }
+    foreach ($s in $list) {
+        $seen[$s.Name] = $true
+        [pscustomobject]@{ Name = $s.Name; DisplayName = $s.DisplayName; State = $s.State; StartMode = $s.StartMode; StartName = $s.StartName; PathName = $s.PathName; ProcessId = $s.ProcessId; Description = $s.Description; Hidden = $false }
+    }
+    $known = @{}
+    if (-not $list) { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop; foreach ($s in [ServiceProcess.ServiceController]::GetServices()) { $known[$s.ServiceName] = $s } }
+    if (-not $list -and -not $known.Count) { throw 'Windows does not list its services' }
+    foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
+        if ($seen.ContainsKey($n)) { continue }
+        $v = Get-RegValues HKLM "$root\$n"
+        if (-not $v -or -not $v['ImagePath'] -or ([int]$v['Type'] -band 0x30) -eq 0 -or ([int]$v['Type'] -band 0x40)) { continue }      # drivers, templates of per-user services
+        $state = if ($known.ContainsKey($n)) { [string]$known[$n].Status } else {
+            # Not on the list: refused (hidden) or simply unknown to Windows until the next restart?
+            & "$env:SystemRoot\System32\sc.exe" query $n *> $null
+            if ($LASTEXITCODE -ne 5) { 'Not loaded' } elseif ($admin) { 'Hidden' } else { 'Unknown' }       # a normal user is refused by some of Windows' own
+        }
+        $label = [string]$v['DisplayName']
+        [pscustomobject]@{ Name = $n; DisplayName = $(if ($label) { $label } else { $n }); State = $state; StartMode = $(switch ([int]$v['Start']) { 2 { 'Auto' } 3 { 'Manual' } 4 { 'Disabled' } default { "$_" } })
+            StartName = [string]$v['ObjectName']; PathName = [string]$v['ImagePath']; ProcessId = 0; Description = [string]$v['Description']; Hidden = $state -eq 'Hidden' }
+    }
 }
 
 function Get-ProcessInventory {
-    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate
+    # Without WMI only names and paths, no command lines: still enough to recognise a tool
+    try {
+        Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate
+    } catch {
+        foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+            $path = try { $p.MainModule.FileName } catch { '' }
+            $time = try { $p.StartTime } catch { $null }
+            [pscustomobject]@{ ProcessId = $p.Id; ParentProcessId = 0; Name = $(if ($path) { ($path -split '\\')[-1] } else { "$($p.ProcessName).exe" }); ExecutablePath = $path; CommandLine = ''; CreationDate = $time }
+        }
+    }
 }
 
-function Get-ConnectionsForPids {
-    param([int[]]$ProcessIds)
-    if (-not $ProcessIds) { return }
+function Get-ConnectionInventory {
+    # TCP connections to other machines (loopback and unconnected sockets left out)
     if (-not (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) { return }
     Get-NetTCPConnection -ErrorAction SilentlyContinue |
-        Where-Object { $ProcessIds -contains $_.OwningProcess -and $_.RemoteAddress -notin '0.0.0.0','::','127.0.0.1','::1' } |
+        Where-Object { $_.RemoteAddress -notin '0.0.0.0','::','127.0.0.1','::1' } |
         Select-Object OwningProcess, State, LocalAddress, LocalPort, RemoteAddress, RemotePort
 }
 
 function Get-ScreenConnectInstances {
     <#
-        Every ScreenConnect client instance discoverable from services,
-        with parsed IOC data. Multiple instances on one machine are common
-        (attacker + legitimate MSP), so this returns a list.
+        Every ScreenConnect client instance, with parsed IOC data. Multiple
+        instances on one machine are common (attacker + legitimate MSP).
+        Found by what the client is, not only by its name:
+          - services named ScreenConnect
+          - rebranded clients: "<any name> (<16 hex>)\<any name>.ClientService.exe"
+          - support sessions running from a temp/ClickOnce folder with no service (needs -Processes)
     #>
     [CmdletBinding()]
-    param($Services = (Get-ServiceInventory))
-    foreach ($svc in $Services) {
-        if (($svc.Name -match 'ScreenConnect') -or ($svc.PathName -match 'ScreenConnect\.ClientService\.exe')) {
-            $ioc = ConvertFrom-ScreenConnectCommandLine -CommandLine ([string]$svc.PathName)
-            if (-not $ioc.ClientId -and $svc.Name -match '\(([0-9a-fA-F]+)\)') { $ioc.ClientId = $Matches[1].ToLower() }
-            [pscustomobject][ordered]@{
-                ServiceName   = $svc.Name
-                DisplayName   = $svc.DisplayName
-                State         = $svc.State
-                StartMode     = $svc.StartMode
-                RunAs         = $svc.StartName
-                ProcessId     = $svc.ProcessId
-                ImagePath     = $svc.PathName
-                ClientId      = $ioc.ClientId
-                SessionType   = $ioc.SessionType
-                ClientType    = $ioc.ClientType
-                CallbackHost  = $ioc.CallbackHost
-                CallbackPort  = $ioc.CallbackPort
-                SessionId     = $ioc.SessionId
-                InstallFolder = $ioc.InstallFolder
-                Executable    = $ioc.Executable
-                CustomProps   = $ioc.CustomProperties
-                PublicKeyHead = $ioc.PublicKeyPrefix
-            }
+    param($Services = (Get-ServiceInventory), $Processes = @())
+    $rebranded = '\([0-9a-f]{16}\)\\[^\\"]*\.ClientService\.exe'
+    $query     = '\?(?=[^"\s]*\be=(Access|Support|Meeting)\b)(?=[^"\s]*\bh=)(?![^"\s]*\by=Host\b)'   # y=Host is the technician's own viewer
+    $make = {
+        param($src, $name, $display, $state, $mode, $runAs, $procId, $cmd)
+        $ioc = ConvertFrom-ScreenConnectCommandLine -CommandLine ([string]$cmd)
+        if (-not $ioc.ClientId -and "$name" -match '\(([0-9a-fA-F]+)\)') { $ioc.ClientId = $Matches[1].ToLower() }
+        [pscustomobject][ordered]@{
+            Source        = $src            # Service | Process (no service: a one-off or hidden support session)
+            Rebranded     = "$name $cmd" -notmatch 'ScreenConnect'
+            ServiceName   = $name
+            DisplayName   = $display
+            State         = $state
+            StartMode     = $mode
+            RunAs         = $runAs
+            ProcessId     = $procId
+            ImagePath     = $cmd
+            ClientId      = $ioc.ClientId
+            SessionType   = $ioc.SessionType
+            ClientType    = $ioc.ClientType
+            CallbackHost  = $ioc.CallbackHost
+            CallbackPort  = $ioc.CallbackPort
+            SessionId     = $ioc.SessionId
+            InstallFolder = $ioc.InstallFolder
+            Executable    = $ioc.Executable
+            CustomProps   = $ioc.CustomProperties
+            PublicKeyHead = $ioc.PublicKeyPrefix
         }
+    }
+    $seen = @{}
+    foreach ($svc in $Services) {
+        $cmd = [string]$svc.PathName
+        if ($svc.Name -match 'ScreenConnect' -or $cmd -match 'ScreenConnect\.ClientService\.exe' -or $cmd -match $rebranded -or ($cmd -match '\.ClientService\.exe' -and $cmd -match $query)) {
+            $i = & $make 'Service' $svc.Name $svc.DisplayName $svc.State $svc.StartMode $svc.StartName $svc.ProcessId $cmd
+            $seen["$($i.CallbackHost)|$($i.SessionId)"] = $true
+            if ($i.InstallFolder) { $seen[$i.InstallFolder] = $true }
+            $i
+        }
+    }
+    foreach ($p in $Processes) {
+        $cmd = [string]$p.CommandLine
+        if ($cmd -notmatch $query -or $cmd -notmatch '(ClientService|WindowsClient|ScreenConnect[^\\"]*)\.exe') { continue }
+        $i = & $make 'Process' $null $p.Name "Running (PID $($p.ProcessId))" 'none' $null $p.ProcessId $cmd
+        $k = "$($i.CallbackHost)|$($i.SessionId)"
+        if ($seen.ContainsKey($k) -or ($i.InstallFolder -and $seen.ContainsKey($i.InstallFolder))) { continue }   # part of a service we already have
+        $seen[$k] = $true
+        $i
     }
 }
 
@@ -374,55 +737,92 @@ function Get-ScreenConnectInstances {
 # ---------------------------------------------------------------------------
 
 function Get-RunKeyEntries {
-    $keys = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce',
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run'
-    )
-    try {
-        Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction Stop |
-            Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } |
-            ForEach-Object {
-                $keys += "Registry::HKEY_USERS\$($_.PSChildName)\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-                $keys += "Registry::HKEY_USERS\$($_.PSChildName)\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"
-            }
-    } catch { }
+    $sub = 'Microsoft\Windows\CurrentVersion'
+    $keys = [System.Collections.Generic.List[object]]::new()
+    foreach ($p in "SOFTWARE\$sub\Run", "SOFTWARE\$sub\RunOnce", "SOFTWARE\WOW6432Node\$sub\Run", "SOFTWARE\WOW6432Node\$sub\RunOnce", "SOFTWARE\$sub\Policies\Explorer\Run") {
+        $keys.Add(@('HKLM', $p, "HKLM:\$p"))
+    }
+    foreach ($sid in (Get-UserHiveSids)) {
+        foreach ($p in "$sub\Run", "$sub\RunOnce", "$sub\Policies\Explorer\Run") { $keys.Add(@('HKU', "$sid\SOFTWARE\$p", "Registry::HKEY_USERS\$sid\SOFTWARE\$p")) }
+    }
     foreach ($k in $keys) {
-        if (-not (Test-Path $k)) { continue }
-        $props = Get-ItemProperty $k -ErrorAction SilentlyContinue
-        if (-not $props) { continue }
-        foreach ($pr in $props.PSObject.Properties) {
-            if ($pr.Name -like 'PS*') { continue }
-            [pscustomobject]@{ Location = $k; Name = $pr.Name; Command = [string]$pr.Value }
-        }
+        $v = Get-RegValues $k[0] $k[1]
+        if (-not $v) { continue }
+        foreach ($n in $v.Keys) { [pscustomobject]@{ Location = $k[2]; Name = $n; Command = [string]$v[$n] } }
     }
 }
 
 function Get-StartupFolderEntries {
     $folders = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup")
-    Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-        $folders += Join-Path $_.FullName 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
-    }
+    foreach ($u in (Get-UserProfileFolders)) { $folders += Join-Path $u 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' }
     $shell = $null
     try { $shell = New-Object -ComObject WScript.Shell } catch { }
     foreach ($f in $folders) {
-        if (-not (Test-Path $f)) { continue }
-        foreach ($item in (Get-ChildItem $f -File -Force -ErrorAction SilentlyContinue)) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        foreach ($item in (Get-ChildItem -LiteralPath $f -File -Force -ErrorAction SilentlyContinue)) {
             if ($item.Name -eq 'desktop.ini') { continue }
             $target = $null
             if ($shell -and $item.Extension -eq '.lnk') {
-                try { $l = $shell.CreateShortcut($item.FullName); $target = ('{0} {1}' -f $l.TargetPath, $l.Arguments).Trim() } catch { }
+                try { $l = $shell.CreateShortcut($item.FullName); $target = ('"{0}" {1}' -f $l.TargetPath, $l.Arguments).Trim() } catch { }
             }
             [pscustomobject]@{ Location = $f; Name = $item.Name; Target = $target; LastWrite = $item.LastWriteTime }
         }
     }
 }
 
+function ConvertFrom-TaskActions {
+    # The command lines in a task's "Actions" registry value. This, not the XML file, is what Windows runs.
+    param([byte[]]$Bytes)
+    if (-not $Bytes -or $Bytes.Length -lt 8) { return }
+    $r = [IO.BinaryReader]::new([IO.MemoryStream]::new($Bytes))
+    $text = { [Text.Encoding]::Unicode.GetString($r.ReadBytes($r.ReadInt32())) }
+    try {
+        $version = $r.ReadUInt16()
+        [void](& $text)                                 # whose rights it runs with
+        while ($r.BaseStream.Position -lt $Bytes.Length -and $r.ReadUInt16() -eq 0x6666) {      # 0x6666 = starts a program; nothing else matters here
+            [void](& $text); $exe = & $text; $arguments = & $text; [void](& $text)
+            if ($version -ge 3) { [void]$r.ReadUInt16() }
+            "$exe $arguments".Trim()
+        }
+    } catch { Write-Verbose "Task actions not readable: $($_.Exception.Message)" } finally { $r.Dispose() }
+}
+
+function Get-CachedTasks {
+    <#
+        Tasks from the registry, where Windows keeps its own list. A task without
+        its "SD" value still runs, but Task Scheduler and schtasks no longer show
+        it (used by the Tarrask malware). Known = what Windows does list.
+    #>
+    param([hashtable]$Known = @{}, [bool]$ListWorks)
+    $cache = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache'
+    $todo = [System.Collections.Generic.Stack[string]]::new(); $todo.Push('')
+    while ($todo.Count) {
+        $folder = $todo.Pop()
+        foreach ($n in (Get-RegSubKeyNames HKLM "$cache\Tree$folder")) {
+            $full = "$folder\$n"; $todo.Push($full)
+            if ($Known.ContainsKey($full)) { continue }
+            $v = Get-RegValues HKLM "$cache\Tree$full"
+            if (-not $v -or -not $v['Id']) { continue }                      # a folder
+            $hidden = -not $v['SD']
+            if ($ListWorks -and -not $hidden) { continue }                  # belongs to someone else or needs more rights: normal
+            $x = Get-RegValues HKLM "$cache\Tasks\$($v['Id'])"
+            $actions = @(if ($x) { ConvertFrom-TaskActions $x['Actions'] })
+            $created = $null; if ($x -and $x['Date']) { try { $created = [datetime]$x['Date'] } catch { } }
+            [pscustomobject][ordered]@{
+                TaskPath = "$folder\"; TaskName = $n; State = $(if ($hidden) { 'Hidden' } else { 'Unknown' }); Author = $(if ($x) { [string]$x['Author'] })
+                RunAs = ''; Created = $created; Actions = $actions -join ' || '; IsMicrosoft = ($full -like '\Microsoft\*' -and -not $hidden)
+                NetworkTrigger = $false; WaitsForNetwork = $false; Hidden = $hidden
+            }
+        }
+    }
+}
+
 function Get-ScheduledTaskInventory {
-    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
-    foreach ($t in (Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+    $list = @(if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { Get-ScheduledTask -ErrorAction SilentlyContinue })
+    $known = @{}
+    foreach ($t in $list) { $known["$($t.TaskPath)$($t.TaskName)"] = $true }
+    Get-CachedTasks -Known $known -ListWorks ([bool]$list.Count)
+    foreach ($t in $list) {
         $actions = @($t.Actions | ForEach-Object {
             $exe = $_.PSObject.Properties['Execute']; $arg = $_.PSObject.Properties['Arguments']
             (('{0} {1}' -f ($(if ($exe) { $exe.Value }), $(if ($arg) { $arg.Value }))).Trim())
@@ -440,6 +840,7 @@ function Get-ScheduledTaskInventory {
             IsMicrosoft = ($t.TaskPath -like '\Microsoft\*')
             NetworkTrigger = @($t.Triggers | Where-Object { $_ -and $_.CimClass.CimClassName -eq 'MSFT_TaskEventTrigger' -and (Test-NetworkEventTrigger $_.Subscription) }).Count -gt 0
             WaitsForNetwork = [bool]$t.Settings.RunOnlyIfNetworkAvailable
+            Hidden = $false
         }
     }
 }
@@ -452,11 +853,12 @@ function Test-NetworkEventTrigger {
 
 function Get-NetworkTriggeredServices {
     # Services Windows starts when the PC gets an IP address (SERVICE_TRIGGER_TYPE_IP_ADDRESS_AVAILABILITY = 2)
-    foreach ($key in (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue)) {
-        $info = Join-Path $key.PSPath 'TriggerInfo'
-        if (-not (Test-Path -LiteralPath $info)) { continue }
-        $types = @(Get-ChildItem -LiteralPath $info -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).Type })
-        if ($types -contains 2) { $key.PSChildName }
+    $root = 'SYSTEM\CurrentControlSet\Services'
+    foreach ($name in (Get-RegSubKeyNames HKLM $root)) {
+        foreach ($t in (Get-RegSubKeyNames HKLM "$root\$name\TriggerInfo")) {
+            $v = Get-RegValues HKLM "$root\$name\TriggerInfo\$t"
+            if ($v -and $v['Type'] -eq 2) { $name; break }
+        }
     }
 }
 
@@ -470,39 +872,79 @@ function Test-WinlogonValue {
 
 function Get-LogonHijackEntries {
     # Winlogon Shell/Userinit that aren't the Windows defaults, and any IFEO "Debugger" redirect
-    $keys = @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon')
-    Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } |
-        ForEach-Object { $keys += "Registry::HKEY_USERS\$($_.PSChildName)\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" }
+    $sub = 'Microsoft\Windows NT\CurrentVersion'
+    $keys = [System.Collections.Generic.List[object]]::new()
+    $keys.Add(@('HKLM', "SOFTWARE\$sub\Winlogon"))
+    foreach ($sid in (Get-UserHiveSids)) { $keys.Add(@('HKU', "$sid\SOFTWARE\$sub\Winlogon")) }
     foreach ($k in $keys) {
-        $p = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
-        if (-not $p) { continue }
+        $v = Get-RegValues $k[0] $k[1]
+        if (-not $v) { continue }
         foreach ($n in 'Shell', 'Userinit') {
-            $prop = $p.PSObject.Properties[$n]
-            if ($prop -and $prop.Value -and -not (Test-WinlogonValue $n ([string]$prop.Value))) {
-                [pscustomobject]@{ Kind = 'Winlogon'; Name = $n; Value = [string]$prop.Value; Location = $k }
+            if ($v[$n] -and -not (Test-WinlogonValue $n ([string]$v[$n]))) {
+                [pscustomobject]@{ Kind = 'Winlogon'; Name = $n; Value = [string]$v[$n]; Location = "$($k[0])\$($k[1])" }
             }
         }
     }
-    $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
-    foreach ($s in (Get-ChildItem -Path $ifeo -ErrorAction SilentlyContinue)) {
-        $d = (Get-ItemProperty -LiteralPath $s.PSPath -ErrorAction SilentlyContinue).PSObject.Properties['Debugger']
-        if ($d -and $d.Value) { [pscustomobject]@{ Kind = 'IFEO'; Name = $s.PSChildName; Value = [string]$d.Value; Location = $s.Name } }
+    $ifeo = "SOFTWARE\$sub\Image File Execution Options"
+    foreach ($s in (Get-RegSubKeyNames HKLM $ifeo)) {
+        $v = Get-RegValues HKLM "$ifeo\$s"
+        if ($v -and $v['Debugger']) { [pscustomobject]@{ Kind = 'IFEO'; Name = $s; Value = [string]$v['Debugger']; Location = "HKLM\$ifeo\$s" } }
     }
 }
 
+$script:ShortcutCache = @{}
+function Get-ShortcutCommand([string]$Path) {
+    # What a .lnk file starts, as a command line; '' when it can't be read
+    if ($script:ShortcutCache.ContainsKey($Path)) { return $script:ShortcutCache[$Path] }
+    $r = ''
+    if ([IO.File]::Exists($Path)) {
+        try { $l = (New-Object -ComObject WScript.Shell).CreateShortcut($Path); if ($l.TargetPath) { $r = ('"{0}" {1}' -f $l.TargetPath, $l.Arguments).Trim() } } catch { $r = '' }
+    }
+    $script:ShortcutCache[$Path] = $r
+    return $r
+}
+
 function Get-CommandTargetPath {
-    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed.
+    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed, for a shortcut the program behind it.
     param([string]$Command)
     if (-not $Command) { return '' }
     $c = [Environment]::ExpandEnvironmentVariables($Command.Trim()) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
     $p = if ($c -match '^"([^"]+)"') { $Matches[1] }
-         elseif ($c -match '^(.+?\.(exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|msi|dll|sys))(?=[\s,]|$)') { $Matches[1] }
-         else { ($c -split '\s')[0] }
+         elseif ($c -match '^(.+?\.(exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|msi|dll|sys|lnk))(?=[\s,]|$)') { $Matches[1] }
+         else {
+             # No quotes and no .exe: "C:\Program Files\Tool\Tool "%1"". Windows tries the short reading first, then longer ones.
+             $short = ($c -split '\s')[0]
+             if ($short -match '^[A-Za-z]:\\' -and -not [IO.File]::Exists($short) -and -not [IO.File]::Exists("$short.exe") -and $c -match '^([A-Za-z]:\\.+?)(?=\s+["%/-]|\s*$)') { $Matches[1] } else { $short }
+         }
+    if ($p -like '*.lnk') { $real = Get-ShortcutCommand $p; if ($real -and $real -notmatch '^"[^"]+\.lnk"') { return Get-CommandTargetPath $real } }
     if (($p -replace '.*\\', '') -match '^(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32)(\.exe)?$') {
         $rest = $c.Substring($c.IndexOf($p) + $p.Length)
-        if ($rest -match '([A-Za-z]:\\[^"|<>*?]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|dll|exe))(?=["\s,]|$)') { return $Matches[1] }
+        if ($rest -match '([A-Za-z]:\\[^"|<>*?]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|dll|exe|lnk))(?=["\s,]|$)') {
+            if ($Matches[1] -like '*.lnk') { return Get-CommandTargetPath ('"' + $Matches[1] + '"') }
+            return $Matches[1]
+        }
     }
     return $p
+}
+
+function Test-EmbeddedBrowserProfile([string]$Folder) {
+    # Spotify, Discord, Teams and many others contain a browser with its own (empty) password file. Such a folder also
+    # holds the browser's working data and lies in AppData, but not in Temp; a stolen copy is a loose file.
+    if ($Folder -notmatch '\\AppData\\(Local|LocalLow|Roaming)\\(?!Temp(\\|$))[^\\]+') { return $false }
+    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage') { if ([IO.Directory]::Exists((Join-Path $Folder $n))) { return $true } }
+    return $false
+}
+
+function Get-OwningProgram {
+    # The visible installed program whose folder a file is in, for files in Program Files (only administrators write there)
+    param([string]$Path, $Uninstall)
+    if ($Path -notmatch '^[A-Za-z]:\\Program Files( \(x86\))?\\') { return '' }
+    foreach ($u in $Uninstall) {
+        if (-not $u.DisplayName -or $u.SystemComponent) { continue }
+        $dir = ([string]$u.InstallLocation).Trim('" \')
+        if ($dir -match '^[A-Za-z]:\\Program Files( \(x86\))?\\[^\\]' -and $Path.StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)) { return [string]$u.DisplayName }
+    }
+    return ''
 }
 
 function Get-AutostartRating {
@@ -517,34 +959,6 @@ function Get-AutostartRating {
         elseif (-not $inWindows) { $sev = 'Low'; $why = 'added recently' }
     } elseif ($unsigned -and -not $standard) { $sev = 'Medium'; $why = 'not signed, in a user-writable folder' }
     [pscustomobject]@{ Severity = $sev; Why = $why; Standard = $standard }
-}
-
-function Get-FileFacts {
-    param([string]$Path)
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
-    $i = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if (-not $i) { return $null }
-    $s = Get-SignatureSummary $Path
-    [pscustomobject]@{ Created = $i.CreationTime; Status = $s.Status; Signer = $s.Signer }
-}
-
-function Get-RecentProgramFiles {
-    # Programs and scripts created since -Since in the places malware drops them (bounded depth, known-noisy trees skipped)
-    param([datetime]$Since, [string[]]$NamePatterns, [string]$ExcludePattern, [int]$Depth = 3, [int]$MaxResults = 300)
-    $roots = @("$env:ProgramData", 'C:\Users\Public', "$env:SystemRoot\Temp")
-    foreach ($u in (Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue)) {
-        foreach ($sub in 'Roaming', 'Local', 'LocalLow') { $roots += Join-Path $u.FullName "AppData\$sub" }
-    }
-    $n = 0
-    foreach ($r in $roots) {
-        if (-not (Test-Path -LiteralPath $r -ErrorAction SilentlyContinue)) { continue }
-        foreach ($f in (Get-ChildItem -LiteralPath $r -Recurse -Depth $Depth -File -Force -ErrorAction SilentlyContinue)) {
-            if ($f.CreationTime -lt $Since -or $f.FullName -match $ExcludePattern -or -not (Test-PatternMatch -Text $f.Name -Patterns $NamePatterns)) { continue }
-            $s = Get-SignatureSummary $f.FullName
-            [pscustomobject]@{ Path = $f.FullName; Folder = $f.DirectoryName; Name = $f.Name; Created = $f.CreationTime; Signature = $s.Status; Signer = $s.Signer }
-            if (++$n -ge $MaxResults) { return }
-        }
-    }
 }
 
 function Get-RecentOpenedItems {
@@ -649,68 +1063,23 @@ function Get-RecentDefenderDetections {
 }
 
 function Get-LsaAuthenticationPackages {
-    $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-    $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-    $get = { param($n) if ($p -and $p.PSObject.Properties[$n]) { @($p.$n) } else { @() } }
+    $v = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Control\Lsa'
+    $get = { param($n) if ($v -and $v.ContainsKey($n)) { @($v[$n]) } else { @() } }
     [pscustomobject][ordered]@{
-        AuthenticationPackages = & $get 'Authentication Packages'
-        SecurityPackages       = & $get 'Security Packages'
-        NotificationPackages   = & $get 'Notification Packages'
-        RunAsPPL               = if ($p -and $p.PSObject.Properties['RunAsPPL']) { $p.RunAsPPL } else { $null }
+        AuthenticationPackages = @(& $get 'Authentication Packages')
+        SecurityPackages       = @(& $get 'Security Packages')
+        NotificationPackages   = @(& $get 'Notification Packages')
+        RunAsPPL               = if ($v) { $v['RunAsPPL'] } else { $null }
     }
 }
 
 # ---------------------------------------------------------------------------
-# Files
+# Files. Answers are remembered per path: the same program is often a service,
+# a running process, a startup item and an event-log entry at once.
 # ---------------------------------------------------------------------------
 
-function Find-FilesByPattern {
-    <#
-        Bounded, read-only file name search. Depth and count are capped so the
-        triage stays fast and doesn't look like a mass file crawl.
-    #>
-    param(
-        [Parameter(Mandatory)][string[]]$Roots,
-        [Parameter(Mandatory)][string[]]$NamePatterns,
-        [int]$Depth = 4,
-        [int]$MaxResults = 500
-    )
-    $found = New-Object System.Collections.Generic.List[object]
-    foreach ($r in $Roots) {
-        if (-not (Test-Path -LiteralPath $r -ErrorAction SilentlyContinue)) { continue }
-        $items = Get-ChildItem -LiteralPath $r -Recurse -Depth $Depth -Force -ErrorAction SilentlyContinue
-        foreach ($i in $items) {
-            if (Test-PatternMatch -Text $i.Name -Patterns $NamePatterns) {
-                $found.Add([pscustomobject]@{
-                    Path = $i.FullName; IsFolder = $i.PSIsContainer
-                    Size = if ($i.PSIsContainer) { $null } else { $i.Length }
-                    Created = $i.CreationTime; Modified = $i.LastWriteTime
-                })
-                if ($found.Count -ge $MaxResults) { return $found }
-            }
-        }
-    }
-    return $found
-}
-
-function Get-ScreenConnectFolders {
-    $roots = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}, $env:ProgramData, "$env:SystemRoot\Temp") | Where-Object { $_ }
-    # The 32-bit client service runs as SYSTEM, so its profile data lands under SysWOW64\config\systemprofile
-    $profiles = @("$env:SystemRoot\System32\config\systemprofile", "$env:SystemRoot\SysWOW64\config\systemprofile") +
-                @(Get-ChildItem 'C:\Users' -Directory -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
-    foreach ($p in $profiles) {
-        $roots += Join-Path $p 'AppData\Local'
-        $roots += Join-Path $p 'AppData\Roaming'
-        $roots += Join-Path $p 'AppData\Local\Temp'      # extracted client copies (Temp\ScreenConnect\<version>)
-        $roots += Join-Path $p 'AppData\Local\Apps\2.0'  # ClickOnce-deployed clients
-    }
-    foreach ($r in ($roots | Select-Object -Unique)) {
-        if (-not (Test-Path -LiteralPath $r -ErrorAction SilentlyContinue)) { continue }
-        Get-ChildItem -LiteralPath $r -Directory -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^ScreenConnect' } |
-            Select-Object -ExpandProperty FullName
-    }
-}
+$script:SignatureCache = @{}
+$script:IdentityCache  = @{}
 
 function Get-FileHashSafe {
     param([string]$Path)
@@ -718,11 +1087,196 @@ function Get-FileHashSafe {
 }
 
 function Get-SignatureSummary {
+    # Full signature check (slow: reads the whole file). Use Get-FileIdentity when only the company name matters.
     param([string]$Path)
+    if (-not $Path) { return [pscustomobject]@{ Status = 'Error'; Signer = $null } }
+    if (-not $script:SignatureCache.ContainsKey($Path)) {
+        $script:SignatureCache[$Path] = try {
+            $s = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+            [pscustomobject]@{ Status = [string]$s.Status; Signer = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { $null } }
+        } catch { [pscustomobject]@{ Status = 'Error'; Signer = $null } }
+    }
+    return $script:SignatureCache[$Path]
+}
+
+function Get-CommonName {
+    # "CN="Example, Inc.", O=..." -> Example, Inc.
+    param([string]$Subject)
+    if ($Subject -match 'CN="((?:[^"]|"")+)"') { return $Matches[1] -replace '""', '"' }
+    if ($Subject -match 'CN=([^,]+)') { return $Matches[1].Trim() }
+    return $Subject
+}
+
+function Get-FileIdentity {
+    <#
+        Who made this file, from the file itself: version info and the company
+        in its embedded signature. Quick (header only, nothing online) and
+        independent of the file's name, so it recognises renamed copies.
+        The signature is read, not validated; that is enough to say what a file is.
+    #>
+    param([string]$Path)
+    if (-not $Path) { return $null }
+    if ($script:IdentityCache.ContainsKey($Path)) { return $script:IdentityCache[$Path] }
+    $r = $null
     try {
-        $s = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
-        [pscustomobject]@{ Status = [string]$s.Status; Signer = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { $null } }
-    } catch { [pscustomobject]@{ Status = 'Error'; Signer = $null } }
+        $f = New-Object IO.FileInfo($Path)
+        if ($f.Exists) {
+            $r = [pscustomobject][ordered]@{ Path = $f.FullName; Created = $f.CreationTime; Size = $f.Length; Product = ''; Description = ''; OriginalName = ''; Company = ''; Signer = '' }
+            try {
+                $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($f.FullName)
+                $r.Product = "$($v.ProductName)".Trim(); $r.Description = "$($v.FileDescription)".Trim(); $r.OriginalName = "$($v.OriginalFilename)".Trim(); $r.Company = "$($v.CompanyName)".Trim()
+            } catch { }
+            try { $r.Signer = Get-CommonName ([Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($f.FullName).Subject) } catch { }   # throws when unsigned
+        }
+    } catch { }
+    $script:IdentityCache[$Path] = $r
+    return $r
+}
+
+function Test-StandardPath {
+    # Needs administrator rights to write to: Windows (except its Temp) and Program Files
+    param([string]$Path)
+    return ($Path -match '^[A-Za-z]:\\Windows\\' -and $Path -notmatch '^[A-Za-z]:\\Windows\\(System)?Temp\\') -or $Path -match '^[A-Za-z]:\\Program Files( \(x86\))?\\'
+}
+
+function Get-FileFacts {
+    # Age and signature of a program. An old file in a protected folder isn't signature-checked: it is never reported anyway.
+    param([string]$Path, [datetime]$Since = [datetime]::MinValue)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
+    $i = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $i) { return $null }
+    if ($i.CreationTime -lt $Since -and (Test-StandardPath $i.FullName)) {
+        return [pscustomobject]@{ Created = $i.CreationTime; Status = 'not checked'; Signer = $null }
+    }
+    $s = Get-SignatureSummary $i.FullName
+    [pscustomobject]@{ Created = $i.CreationTime; Status = $s.Status; Signer = $s.Signer }
+}
+
+function Invoke-FileSweep {
+    <#
+        One bounded, read-only walk over the places users and droppers write to,
+        sorting files into what the triage needs. Reads names and dates only.
+        Replaces three separate crawls of the same folders.
+    #>
+    param(
+        [Parameter(Mandatory)][string[]]$Roots,
+        [string[]]$HidingNames = @(),        # hiding tools: files and folders, any age
+        [string[]]$ProgramNames = @(),       # programs and scripts created since -Since
+        [string[]]$BrowserDataNames = @(),   # password/cookie stores
+        [string]$ExcludePattern = '(?!)',    # full path; applies to new programs only
+        [Parameter(Mandatory)][datetime]$Since,
+        [int]$Depth = 6, [int]$MaxFolders = 40000, [int]$MaxSeconds = 90
+    )
+    $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+    $join = { param($l) if ($l) { New-Object regex((($l | ForEach-Object { "(?:$_)" }) -join '|'), $opt) } else { New-Object regex '(?!)' } }
+    $rxHide = & $join $HidingNames; $rxProg = & $join $ProgramNames; $rxBrowser = & $join $BrowserDataNames
+    $rxExclude = New-Object regex($ExcludePattern, $opt)
+    $rxPrune   = New-Object regex('^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$', $opt)
+    $rxDrop    = New-Object regex('\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)', $opt)
+    $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
+    $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
+    $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $queue = New-Object System.Collections.Queue
+    $visited = @{}
+    foreach ($r in $Roots) { if ($r -and [IO.Directory]::Exists($r)) { $queue.Enqueue(@((New-Object IO.DirectoryInfo $r), 0)) } }
+    $folders = 0; $files = 0
+    while ($queue.Count) {
+        $item = $queue.Dequeue(); $dir = $item[0]; $level = $item[1]
+        if ($visited.ContainsKey($dir.FullName)) { continue }   # overlapping roots
+        $visited[$dir.FullName] = $true
+        if (++$folders -gt $MaxFolders -or $clock.Elapsed.TotalSeconds -gt $MaxSeconds) { $out.Truncated = $true; break }
+        $full = $dir.FullName
+        $drop = $rxDrop.IsMatch($full); $excluded = $rxExclude.IsMatch("$full\"); $ownBrowser = $rxOwnBrowser.IsMatch($full)
+        try {
+            foreach ($e in $dir.EnumerateFileSystemInfos()) {
+                $name = $e.Name
+                if ($e -is [IO.DirectoryInfo]) {
+                    if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
+                    if ($level -lt $Depth -and -not $rxPrune.IsMatch($name) -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $queue.Enqueue(@($e, ($level + 1))) }
+                    continue
+                }
+                $files++
+                if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
+                if ($rxProg.IsMatch($name)) {
+                    if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
+                    if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
+                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name) -and -not (Test-EmbeddedBrowserProfile $full)) { $out.BrowserData.Add($e) }
+            }
+        } catch { }   # folder not readable or gone meanwhile
+    }
+    $out.Folders = $folders; $out.Files = $files
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData') { $out.$p = $out.$p.ToArray() }
+    return $out
+}
+
+function Get-InstanceKey {
+    # What names one ScreenConnect client: its client ID, or the session ID for a support session without one
+    param([Parameter(Mandatory)]$Instance)
+    if ($Instance.ClientId) { return [string]$Instance.ClientId }
+    if (Get-Prop $Instance 'SessionId') { return [string]$Instance.SessionId }
+    return [string](Get-Prop $Instance 'ServiceName')
+}
+
+function Get-ScreenConnectFolders {
+    param([string[]]$ClientIds = @())   # also finds rebranded folders "<any name> (<client id>)"
+    $roots = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}, $env:ProgramData, "$env:SystemRoot\Temp", "$env:SystemRoot\SystemTemp") | Where-Object { $_ }
+    # The 32-bit client service runs as SYSTEM, so its profile data lands under SysWOW64\config\systemprofile
+    $profiles = @("$env:SystemRoot\System32\config\systemprofile", "$env:SystemRoot\SysWOW64\config\systemprofile") + @(Get-UserProfileFolders)
+    foreach ($p in $profiles) {
+        $roots += Join-Path $p 'AppData\Local'
+        $roots += Join-Path $p 'AppData\Roaming'
+        $roots += Join-Path $p 'AppData\Local\Temp'      # extracted client copies (Temp\ScreenConnect\<version>)
+    }
+    $ids = @($ClientIds | Where-Object { $_ } | ForEach-Object { [regex]::Escape("($_)") })
+    $name = '^ScreenConnect' + $(if ($ids) { '|' + ($ids -join '|') } else { '' })
+    foreach ($r in ($roots | Select-Object -Unique)) {
+        if (-not [IO.Directory]::Exists($r)) { continue }
+        try { foreach ($d in [IO.Directory]::GetDirectories($r)) { if (($d -split '\\')[-1] -match $name) { $d } } } catch { }
+    }
+    # ClickOnce copies sit two levels down with shortened names: Apps\2.0\<random>\<random>\scre..tion_25b0fbb6ef7eb094_...
+    foreach ($p in $profiles) {
+        $apps = Join-Path $p 'AppData\Local\Apps\2.0'
+        if (-not [IO.Directory]::Exists($apps)) { continue }
+        foreach ($a in (Get-ChildItem -LiteralPath $apps -Directory -Force -ErrorAction SilentlyContinue)) {
+            foreach ($b in (Get-ChildItem -LiteralPath $a.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                Get-ChildItem -LiteralPath $b.FullName -Directory -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match '^(scre\.\.[a-z]+_[0-9a-f]{16}_|ScreenConnect)' } | Select-Object -ExpandProperty FullName
+            }
+        }
+    }
+}
+
+function Test-ScreenConnectServerService {
+    # The services of a self-hosted ScreenConnect SERVER (the support company's side), which must never be cleaned up as a leftover client
+    param([string]$Name)
+    return $Name -match '^ScreenConnect (Web Server|Relay|Session Manager|Security Manager)$'
+}
+
+function Get-ScreenConnectServerFolders {
+    # Where a self-hosted server lives, from its services (their programs sit in <server folder>\Bin)
+    param($Services)
+    foreach ($s in @($Services | Where-Object { $_ -and (Test-ScreenConnectServerService $_.Name) })) {
+        $p = Get-CommandTargetPath $s.PathName
+        if ($p -match '^(.+?)(\\Bin)?\\[^\\]+$') { $Matches[1] }
+    }
+}
+
+function Test-ScreenConnectFolderName {
+    # Is the folder itself named like a ScreenConnect client? (its parent doesn't count: a client can run from the Desktop)
+    param([string]$Path, [string[]]$ClientIds = @())
+    $leaf = ($Path.TrimEnd('\') -split '\\')[-1]
+    return $leaf -match '^ScreenConnect' -or ($leaf -match '^scre\.\.[a-z]+_[0-9a-f]{16}_' -and $Path -match '\\Apps\\2\.0\\') -or
+           ($leaf -match '\(([0-9a-fA-F]{16})\)$' -and $ClientIds -contains $Matches[1])
+}
+
+function Test-ScreenConnectFolderRemovable {
+    # Pure safety rule for cleanup: only a ScreenConnect folder, and only inside a known parent
+    param([string]$Path, [string[]]$AllowedRoots, [string[]]$ClientIds = @())
+    if ($Path -match '(^|\\)\.\.(\\|$)') { return $false }
+    $rooted = @($AllowedRoots | Where-Object { $_ -and $Path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    return $rooted -and (Test-ScreenConnectFolderName $Path $ClientIds)
 }
 
 # ---------------------------------------------------------------------------
@@ -733,11 +1287,12 @@ function Write-VerificationReport {
     param($state, [string]$heading, $survivors = @())
     # Items owned by intentionally-kept instances ($survivors) are logged as KEPT and don't fail the check.
     # Shared items (ProgramData\ScreenConnect, System32 DLLs, LSA token) are kept whenever any survivor exists.
+    $survivors = @($survivors | Where-Object { $_ })
     $ids  = @($survivors | ForEach-Object { $_.ClientId } | Where-Object { $_ })
     $dirs = @($survivors | ForEach-Object { $_.InstallFolder } | Where-Object { $_ })
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
     $add = { param($label, $text, $shared) $items.Add([pscustomobject]@{ Label = $label; Text = [string]$text; Shared = [bool]$shared }) }
-    foreach ($x in $state.Instances)     { & $add "Service: $($x.ServiceName)" "$($x.ServiceName) ($($x.ClientId))" $false }
+    foreach ($x in $state.Instances)     { & $add $(if ($x.ServiceName) { "Service: $($x.ServiceName)" } else { "Running support session: $($x.ClientId)$(Get-Prop $x 'SessionId')" }) "$($x.ServiceName) ($($x.ClientId)) $(Get-Prop $x 'InstallFolder')" $false }
     foreach ($x in $state.OtherServices) { & $add "Service: $($x.Name)" $x.Name $false }
     foreach ($x in $state.Processes)     { & $add "Process: $($x.Name) PID $($x.ProcessId)" $x.ExecutablePath $false }
     foreach ($x in $state.Uninstall)     { & $add "Installed entry: $($x.DisplayName)$(if ($x.SystemComponent) { ' (hidden)' })" $x.DisplayName $false }
@@ -745,11 +1300,11 @@ function Write-VerificationReport {
     foreach ($x in $state.Tasks)         { & $add "Scheduled task: $($x.TaskPath)$($x.TaskName)" "$($x.TaskName) $($x.Actions)" $false }
     foreach ($x in $state.RunKeys)       { & $add "Run key: $($x.Location)\$($x.Name)" "$($x.Name) $($x.Command)" $false }
     foreach ($x in $state.Startup)       { & $add "Startup item: $($x.Location)\$($x.Name)" "$($x.Name) $($x.Target)" $false }
-    foreach ($x in $state.Folders)       { & $add "Folder: $x" $x ($x -notmatch 'ScreenConnect Client \(') }
+    foreach ($x in $state.Folders)       { & $add "Folder: $x" $x ($x -notmatch '\([0-9a-fA-F]{8,}\)$') }
     foreach ($x in $state.SystemDlls)    { & $add "System DLL: $x" $x $true }
     foreach ($x in $state.LsaScreenConnect) { & $add "LSA package entry: $x" $x $true }
 
-    $remaining = New-Object System.Collections.Generic.List[string]
+    $remaining = [System.Collections.Generic.List[string]]::new()
     Write-TriageLog "--- $heading ---"
     foreach ($i in $items) {
         $kept = $survivors -and ($i.Shared -or ($ids -and (Test-InScope $i.Text $ids)) -or @($dirs | Where-Object { $i.Text -like "$_*" }).Count)
@@ -757,7 +1312,7 @@ function Write-VerificationReport {
     }
     if ($remaining.Count -eq 0) { Write-TriageLog 'PASS: no targeted ScreenConnect services, processes, install entries, tasks, startup items, folders or LSA entries remain.' -Level OK }
     else { foreach ($r in $remaining) { Write-TriageLog "REMAINING: $r" -Level WARN } }
-    return ,$remaining
+    return $remaining.ToArray()
 }
 
 # ---------------------------------------------------------------------------
@@ -771,8 +1326,11 @@ function Write-ToolkitResult {
         [int]$ExitCode,
         [Parameter(Mandatory)][ValidateSet('Red','Amber','Green')][string]$Verdict,
         [bool]$DryRun = $false,
+        [string[]]$Targets = @(),      # what this cleanup covers: 'sc:<client id>', 'sc:*' or a tool key
         $Instances = @(),
         [string[]]$TrustedHosts = @(),
+        $Tools = @(),
+        $Sessions = @(),
         $Connections = @(),
         $Findings = @(),
         [string]$NextStep = '',
@@ -786,35 +1344,109 @@ function Write-ToolkitResult {
         ExitCode    = $ExitCode
         Verdict     = $Verdict
         DryRun      = $DryRun
-        Instances   = @($Instances | ForEach-Object { [pscustomobject][ordered]@{
-                          ClientId = $_.ClientId; CallbackHost = $_.CallbackHost; CallbackPort = $_.CallbackPort
-                          SessionType = $_.SessionType; Trusted = [bool](Test-HostListed $_.CallbackHost $TrustedHosts -Trusted) } })
-        Connections = @($Connections | ForEach-Object { [pscustomobject][ordered]@{
-                          ProcessId = $_.OwningProcess; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
-        Findings    = @($Findings | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title } })
+        Targets     = @($Targets | Where-Object { $_ })
+        Instances   = @($Instances | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
+                          Id = (Get-InstanceKey $_); ClientId = $_.ClientId; CallbackHost = $_.CallbackHost; CallbackPort = $_.CallbackPort
+                          SessionType = $_.SessionType; State = [string](Get-Prop $_ 'State'); Trusted = [bool](Test-HostListed $_.CallbackHost $TrustedHosts -Trusted) } })
+        Tools       = @($Tools | Where-Object { $_ })
+        Sessions    = @($Sessions | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Tool = $_.Tool; Start = $(if ($_.Start) { $_.Start.ToString('yyyy-MM-dd HH:mm') } else { '' }); Who = $_.Who; How = $_.How } })
+        Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
+                          ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
+        Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail') } })
         NextStep    = $NextStep
         NextAction  = $NextAction
         SummaryPath = $SummaryPath
     }
-    $r | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $Folder 'result.json') -Encoding UTF8
+    # Written under another name first, so the window never reads half a file
+    $final = Join-Path $Folder 'result.json'
+    $r | ConvertTo-Json -Depth 5 | Set-Content -Path "$final.tmp" -Encoding UTF8
+    Move-Item -LiteralPath "$final.tmp" -Destination $final -Force
+}
+
+function Get-ToolkitResults {
+    # All earlier results for this PC, from the output folder
+    param([Parameter(Mandatory)][string]$OutputRoot)
+    foreach ($d in (Get-ChildItem -LiteralPath $OutputRoot -Directory -ErrorAction SilentlyContinue)) {
+        $f = Join-Path $d.FullName 'result.json'
+        if (-not [IO.File]::Exists($f)) { continue }
+        try { $r = [IO.File]::ReadAllText($f) | ConvertFrom-Json } catch { continue }
+        if ((Get-Prop $r 'Computer') -eq $env:COMPUTERNAME) { $r }
+    }
 }
 
 function Get-ToolkitGate {
-    # Guided order: triage -> dry run -> (offline) cleanup. Results = parsed result.json objects for this PC.
-    param($Results = @(), [string[]]$OnlineAdapters = @(), [bool]$Disconnected)
+    <#
+        Guided order: triage -> dry run -> (offline) cleanup.
+        Results = parsed result.json objects for this PC. Selected = what is ticked
+        for removal ('sc:<client id>', 'sc:*' or a tool key): each item must have
+        been through a dry run since the last triage.
+    #>
+    param($Results = @(), [string[]]$OnlineAdapters = @(), [bool]$Disconnected, [string[]]$Selected = @())
     $triage = $Results | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-    $dry = if ($triage) { $Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt [datetime]$triage.Time } | Select-Object -First 1 }
-    $why = New-Object System.Collections.Generic.List[string]
-    if (-not $triage) { $why.Add('run Triage first') }
-    elseif (-not $dry) { $why.Add('run Cleanup dry run first') }
-    if (-not $Disconnected) { $why.Add("tick 'I have disconnected the network'") }
+    $dry = @(if ($triage) { $Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt [datetime]$triage.Time } })
+    $covered = @($dry | ForEach-Object { Get-Prop $_ 'Targets' })
+    $missing = @($Selected | Where-Object { $covered -notcontains $_ })
+    $why = [System.Collections.Generic.List[string]]::new()
+    if (-not $triage) { $why.Add('run a scan first') }
+    elseif (-not $dry -or $missing) { $why.Add($(if ($dry) { 'preview again: the selection changed' } else { 'preview the removal first' })) }
+    if (-not $Disconnected) { $why.Add('confirm the network is disconnected') }
     if ($OnlineAdapters) { $why.Add("still online via: $($OnlineAdapters -join ', ')") }
     [pscustomobject]@{
         Triage      = $triage
+        Previewed   = [bool]($dry -and -not $missing)
         DryRunOpen  = [bool]$triage
         CleanupOpen = $why.Count -eq 0
         Reason      = $why -join '; '
     }
+}
+
+function Get-ToolkitGuide {
+    <#
+        Where are we, and what is the one sensible next click? Pure, so every
+        situation the window can be in is unit tested.
+        Selected = ticked rows ('sc:<id>', 'sc:*', tool key). Online = adapters still connected.
+        Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
+        Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
+    #>
+    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
+    $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
+        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned) } }
+    $cleaned = @()
+    $latest = { param($list) @($list | Sort-Object { [datetime]$_.Time } -Descending)[0] }
+    $scan = & $latest @($Results | Where-Object { $_.Tool -eq 'Triage' })
+    if (-not $scan) { return & $say 1 'Neutral' 'Scan this PC' 'Looks for remote-access software and who used it. Changes nothing on this PC.' 'Scan' 'Start scan' }
+    $since = [datetime]$scan.Time
+    $removals = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and [datetime]$_.Time -gt $since })
+    $cleaned = @($removals | ForEach-Object { Get-Prop $_ 'Targets' } | Select-Object -Unique)
+    $gate = Get-ToolkitGate -Results $Results -OnlineAdapters $Online -Disconnected (-not $Online) -Selected $Selected
+    $pending = @($Selected | Where-Object { $_ -and $cleaned -notcontains $_ })
+    $count = "$($pending.Count) item$(if ($pending.Count -ne 1) { 's' })"
+
+    if ($pending) {
+        $tone = $scan.Verdict
+        if (-not $gate.Previewed) { return & $say 2 $tone $(if ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "Preview removal ($count)" }
+        if ($Online) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' }) }
+        return & $say 4 'Red' "Ready to remove $count" 'The PC is offline and the preview is done (see Findings for the steps). Evidence is saved first.' 'Cleanup' "Remove $count"
+    }
+    if ($removals) {
+        $state = foreach ($group in 'sc', 'tools') {
+            $mine = { param($r) $isSc = @(Get-Prop $r 'Targets' | Where-Object { $_ -like 'sc:*' }).Count -gt 0; $isSc -eq ($group -eq 'sc') }
+            $removed = & $latest @($removals | Where-Object { & $mine $_ })
+            if (-not $removed) { continue }
+            $check = & $latest @($Results | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt [datetime]$removed.Time -and (& $mine $_) })
+            if (-not $check) { 'open' } else { $check.Verdict }
+        }
+        if ($state -contains 'open') {
+            $last = & $latest $removals
+            if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' 'The PC was restarted. Verify now, while still offline.' 'Verify' 'Verify' }
+            $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
+            return & $say 5 'Amber' 'Restart while still offline' "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })Keep the network off, restart, open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
+        }
+        if ($state -contains 'Red') { return & $say 4 'Red' 'Something is still there' 'The check found items that came back or could not be removed (see Findings). Remove them again while offline, then restart.' $(if ($Online) { 'Network' } else { 'Cleanup' }) $(if ($Online) { 'Open network settings' } else { 'Remove again' }) }
+        return & $say 5 'Green' 'Everything you picked is gone' 'Scan once more. If that is clean, the PC can go back online.' 'Scan' 'Scan again'
+    }
+    $title = switch ($scan.Verdict) { 'Red' { 'Action needed' } 'Amber' { 'Check with the customer' } default { 'No unwanted remote access found' } }
+    & $say 2 $scan.Verdict $title "$($scan.NextStep)" 'Summary' 'Open the report'
 }
 
 Export-ModuleMember -Function *
