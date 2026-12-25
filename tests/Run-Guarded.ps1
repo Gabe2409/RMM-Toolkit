@@ -3,7 +3,7 @@
 # PowerShell only mentions before it goes on with the next line.
 # Usage: .\tests\Run-Guarded.ps1 Fixes.ps1 [the test's own arguments]
 $test = $args[0]; $rest = @($args | Select-Object -Skip 1)       # @(): a single text would be passed on letter by letter
-$last = ''; $errors = 0
+$last = ''; $errors = 0; $ErrorActionPreference = 'Continue'      # GitHub's 'Stop' would end this at the first line of an error
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $test) @rest 2>&1 | ForEach-Object { "$_"; if ("$_".Trim() -and $_ -isnot [Management.Automation.ErrorRecord]) { $last = "$_" }; if ("$_" -match '^\s*\+ FullyQualifiedErrorId') { $errors++ } }
 $code = $LASTEXITCODE
 if ($errors) { Write-Host "FAIL  $test met $errors error(s) it did not expect, see above" }

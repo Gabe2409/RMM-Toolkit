@@ -19,7 +19,7 @@ namespace Rmmtk {
 }
 "@
     [Rmmtk.Tlb]::Make("$env:SystemRoot\System32\UIAutomationCore.dll", $uiaLib)
-    $uiaHow = New-Object CodeDom.Compiler.CompilerParameters; $uiaHow.GenerateInMemory = $true; $uiaHow.CompilerOptions = "/link:`"$uiaLib`""; [void]$uiaHow.ReferencedAssemblies.Add('System.dll')
+    $uiaHow = New-Object CodeDom.Compiler.CompilerParameters; $uiaHow.GenerateInMemory = $true; $uiaHow.CompilerOptions = "/link:`"$uiaLib`""; $uiaHow.ReferencedAssemblies.AddRange(@('System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll'))
     Add-Type -CompilerParameters $uiaHow -TypeDefinition @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using UIAutomationClientLib;
 namespace Rmmtk {
