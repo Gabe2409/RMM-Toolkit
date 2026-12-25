@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Starts Windows in a virtual machine, lets it run the tests with real restarts, and prints what they say.
+# Usage: run.sh <windows disk (vhd)> <work folder>. Needs qemu, genisoimage and /dev/kvm.
+set -euo pipefail
+vhd=$(realpath "$1"); mkdir -p "$2"; work=$(realpath "$2"); here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
+mkdir -p "$work/cd" "$work/out" "$work/shots"
+password="Aa1-$(openssl rand -hex 12)"
+sed "s/@PASSWORD@/$password/g" "$here/Unattend.xml" > "$work/cd/Unattend.xml"
+cp "$here/Guest.ps1" "$work/cd/"
+git -C "$root" archive --prefix=kit/ HEAD | tar -x -C "$work/cd"
+genisoimage -quiet -allow-limited-size -J -joliet-long -r -V RMMTK -o "$work/cd.iso" "$work/cd"
+qemu-img create -q -f qcow2 -b "$vhd" -F vpc "$work/disk.qcow2"
+
+python3 "$here/server.py" "$work/out" & server=$!
+qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 8G -machine pc -rtc base=localtime \
+  -drive file="$work/disk.qcow2",if=ide,cache=unsafe -drive file="$work/cd.iso",media=cdrom,if=ide \
+  -nic user,model=e1000 -vga std -display none -monitor unix:"$work/monitor",server,nowait & vm=$!
+trap 'kill $vm $server 2>/dev/null || true' EXIT
+
+for ((i = 0; i < 240; i++)); do                       # 60 minutes at most
+  sleep 15
+  [ -f "$work/out/done" ] && break
+  kill -0 $vm 2>/dev/null || { echo "The virtual machine stopped by itself"; break; }
+  if ((i % 8 == 0)); then echo "screendump $work/shots/$(printf %03d $i).png -f png" | socat - unix-connect:"$work/monitor" > /dev/null || true; fi
+done
+[ -f "$work/out/done" ] || { echo "FAIL  not finished in time"; exit 1; }
+echo; echo "##### Result"; tail -qn1 "$work"/out/*.txt
+if grep -h "^FAIL" "$work"/out/*.txt; then exit 1; fi
+[ "$(tr -dc 0-9 < "$work/out/done")" = 0 ]
