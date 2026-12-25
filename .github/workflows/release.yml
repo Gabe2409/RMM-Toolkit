@@ -1,7 +1,9 @@
 name: release
 
-# Publishes a version: push a tag such as v2.1.0 that fits the version in lib/RMMToolkit.Common.psm1.
+# Publishes the version in lib/RMMToolkit.Common.psm1. Two ways: the "Run workflow"
+# button on the Actions page (on main), or push a tag such as v2.1.0.
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -10,10 +12,11 @@ permissions:
 
 jobs:
   release:
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Unit tests
@@ -26,4 +29,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:TAG (Get-ChildItem release/*.zip, release/*.sha256).FullName --title "RMM Toolkit $env:TAG" --notes-file release/notes.md --verify-tag
+        # Fails if this version is published already, so nothing is ever replaced
+        run: |
+          $tag = 'v' + ((Get-ChildItem release/*.zip).BaseName -replace '^RMM-Toolkit-', '')
+          gh release create $tag (Get-ChildItem release/*.zip, release/*.sha256).FullName --target $env:GITHUB_SHA --title "RMM Toolkit $tag" --notes-file release/notes.md

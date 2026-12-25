@@ -246,7 +246,8 @@ Server 2025 for real tools and everyday software. Only the first test is safe on
 
 ### Publishing a version
 
-Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`, then push a tag such as
+Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`
+and get both into `main`. Then open **Actions > release** on GitHub and press **Run workflow**, or push a tag such as
 `v2.1.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
 
 ## Working with endpoint protection
