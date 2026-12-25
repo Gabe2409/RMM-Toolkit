@@ -87,7 +87,7 @@ function Get-JobSummary {
     #>
     param($Results = @(), [int]$Days = 7)
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
-    $job = [pscustomobject]@{ Scan = $null; Last = $null; Removed = @(); Fixed = @(); Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Story = @(); Sessions = @(); Followup = @() }
+    $job = [pscustomobject]@{ Scan = $null; Last = $null; Removed = @(); Fixed = @(); Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Story = @(); Sessions = @(); Followup = @(); Ask = @() }
     if (-not $all) { return $job }
     $from = ([datetime]$all[-1].Time).AddDays(-$Days)
     $all = @($all | Where-Object { [datetime]$_.Time -ge $from })
@@ -120,6 +120,8 @@ function Get-JobSummary {
     # Still there according to the last scan, and not handled since
     $job.Open = @(@($job.Last.Instances | Where-Object { -not $_.Trusted -and $keys -notcontains "sc:$($_.Id)" } | ForEach-Object { "ScreenConnect (connected to $($_.CallbackHost))" }) +
                   @($job.Last.Tools | Where-Object { $_.Severity -in 'High', 'Medium' -and -not $_.Trusted -and $keys -notcontains [string]$_.Key } | ForEach-Object { [string]$_.Name }) | Select-Object -Unique)
+    # Nothing the toolkit removes, so the customer has to decide
+    $job.Ask = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Browser' -and $_.Severity -eq 'Medium' -and -not (Get-FindingFix $_) } | ForEach-Object { [string]$_.Title } | Select-Object -First 8)
     $all = $scans; $found = @($all | ForEach-Object { $_.Findings })
     $job.SomeoneIn = [bool](@($scans | ForEach-Object { $_.Instances } | Where-Object { $_ -and -not $_.Trusted }).Count -or @($scans | ForEach-Object { $_.Tools } | Where-Object { $_ -and $_.Severity -eq 'High' }).Count -or
                             @($found | Where-Object { $_ -and $_.Severity -eq 'High' -and $_.Category -in 'Hiding', 'Windows remote access' }).Count)
@@ -180,6 +182,10 @@ function New-CustomerLetter {
                   'Watch your bank and card statements for the next months.') 'ol'
         $report = @(Get-Prop $Company 'reportTo' | Where-Object { $_ })
         if ($report) { $h.Add('<h2>Where to report it</h2>'); & $list $report }
+    }
+    if ($j.Ask) {
+        $h.Add('<h2>Please check</h2><p>Do you know these browser extensions? They did not come from the official store and can see the pages you open. If you did not add them yourself, tell us, or remove them on the extensions page of the browser.</p>')
+        & $list $j.Ask
     }
     if ($j.SomeoneIn -or $j.Followup -contains 'bait') {
         $h.Add('<h2>How to stay safe</h2>')

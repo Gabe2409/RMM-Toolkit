@@ -488,6 +488,9 @@ $l = New-CustomerLetter -Results ($job + (& $whole 'Triage' 5 'Green' $false @()
 Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match 'Scanned the whole computer once more') $true 'letter: the whole job after the last scan'
 Assert-Equal ((New-CustomerLetter -Results @((& $whole 'Triage' 5 'Green' $false @()))) -match 'Nothing unwanted found') $true 'letter: clean PC'
 Assert-Equal ((New-CustomerLetter -Results @()) -match 'Not checked yet') $true 'letter: no scan yet'
+$x = & $whole 'Triage' 5 'Amber' $false @(); $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Browser'; Title = 'Chrome extension from outside the store: <Helper> (Pat)'; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Browser'; Title = 'something small'; Detail = ''; Fix = $null })
+$l = New-CustomerLetter -Results @($x)
+Assert-Equal "$($l -match 'Please check') $($l -match '&lt;Helper&gt;') $($l -match 'something small')" 'True True False' 'letter: asks about extensions that did not come from the store'
 Assert-Equal ([bool](Import-CompanyInfo -ConfigDir (Join-Path $root 'config')).reportTo) $true 'company.json: loads'
 $r = New-AbuseReport -Clients @([pscustomobject]@{ CallbackHost = 'bad.example'; CallbackPort = '8041'; ClientId = 'abc'; SessionId = 's1'; SessionType = 'Access' }) -Downloads @([pscustomobject]@{ Tool = 'screenconnect'; Name = 'Inv.exe'; Sha256 = 'FF'; From = 'https://bad.example/i' })
 Assert-Equal ($r -match 'screenconnect\.com/report-abuse' -and $r -match 'bad\.example:8041' -and $r -match 'SHA256\s+: FF' -and $r -match 'registrar') $true 'abuse report: server, client, file, own domain'

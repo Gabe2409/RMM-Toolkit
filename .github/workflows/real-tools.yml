@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { set: browsers, packages: 'googlechrome,firefox,brave,zoom,slack,discord,webex' }
+          - { set: browsers, packages: 'googlechrome,firefox,brave,vivaldi,opera,zoom,slack,discord,webex' }
           - { set: files, packages: 'dropbox,googledrive,7zip,winrar,notepadplusplus,everything,teracopy,syncthing' }
           - { set: office, packages: 'adobereader,libreoffice-fresh,thunderbird,microsoft-teams-new-bootstrapper,sumatrapdf.install' }
           - { set: media, packages: 'vlc,spotify,itunes,obs-studio,audacity,gimp,handbrake,k-litecodecpackfull' }
