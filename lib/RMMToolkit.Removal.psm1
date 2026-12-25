@@ -831,7 +831,7 @@ function Invoke-FixAction {
         'Firewall' { $Back.State = @{ Profile = $d.Profile; Registry = $before }; & $Save; & $registry; Set-NetFirewallProfile -Name $d.Profile -Enabled True -ErrorAction Stop }
         'Dns' {
             $Back.State = @{ Guid = $d.Guid; Family = $d.Family; Servers = @($d.Servers) }; & $Save
-            Set-DnsList $d.Guid $d.Family @()
+            Set-DnsList $d.Guid $d.Family @($d.To)
         }
         'Hosts' {
             $Back.State = @{ Path = $d.Path; Lines = @($d.Lines) }; & $Save
@@ -901,8 +901,10 @@ function Invoke-Fix {
         $note = Invoke-FixAction -Fix $Fix -Back $back -Save { Save-UndoList }
         Add-Action 'Fix' $Title "Done: $($Fix.Text)$(if ($note) { ". $note" })$(if (-not $back.CanUndo) { ' (stays, no undo)' })"
     } catch {
-        [void]$script:Undo.Remove($back); if ($script:UndoDir) { Save-UndoList }
-        Add-Action 'Fix' $Title $(if ($_.Exception.Message -like 'left alone*') { $_.Exception.Message } else { "FAILED: $($_.Exception.Message)" })
+        # Stopped halfway? Then the way back has to stay. The other kinds are either done or not.
+        $half = $back.State -and $back.CanUndo -and $Fix.Kind -in 'Registry', 'Firewall', 'Dns', 'Hosts', 'Service'
+        if (-not $half) { [void]$script:Undo.Remove($back); if ($script:UndoDir) { Save-UndoList } }
+        Add-Action 'Fix' $Title $(if ($_.Exception.Message -like 'left alone*') { $_.Exception.Message } else { "FAILED: $($_.Exception.Message)$(if ($half) { ' (Undo fixes puts it back as it was)' })" })
     } finally { $script:ApproveAll = $asked }
 }
 

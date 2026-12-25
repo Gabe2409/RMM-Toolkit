@@ -164,13 +164,19 @@ function Get-ProxyFindings {
 }
 
 function Get-DnsFindings {
-    # Pure: Adapters = Name, Guid, Family, Servers (set by hand). Known = public DNS services everybody uses.
+    <#
+        Pure: Adapters = Name, Guid, Family, Servers (set by hand), Static (fixed
+        address). Known = public DNS services everybody uses.
+        With a fixed address there is no automatic DNS: going back to it would
+        leave the PC without any, so there only the odd server is taken out.
+    #>
     param($Adapters = @(), [string[]]$Known = @())
     foreach ($a in $Adapters) {
         $odd = @($a.Servers | Where-Object { $_ -and -not (Test-PrivateAddress $_) -and -not (Test-PatternMatch -Text $_ -Patterns $Known) })
         if (-not $odd) { continue }
-        New-SettingFinding 'Medium' 'Internet settings' "$($a.Name) asks an unusual DNS server: $($odd -join ', ')" 'It was set by hand and decides which address every website name leads to. Fine if it belongs to the internet provider; ask or look it up.' `
-            (New-Fix -Kind 'Dns' -Target "$($a.Guid)\$($a.Family)" -Value ($a.Servers -join ',') -Text 'Go back to automatic DNS' -Data @{ Guid = $a.Guid; Family = $a.Family; Servers = @($a.Servers); Name = $a.Name })
+        $static = [bool](Get-Prop $a 'Static'); $keep = @(if ($static) { $a.Servers | Where-Object { $odd -notcontains $_ } })
+        New-SettingFinding 'Medium' 'Internet settings' "$($a.Name) asks an unusual DNS server: $($odd -join ', ')" "It was set by hand and decides which address every website name leads to. Fine if it belongs to the internet provider; ask or look it up.$(if ($static -and -not $keep) { ' This connection has a fixed address and no other DNS server, so change it by hand, usually to the address of the router.' })" `
+            $(if (-not $static -or $keep) { New-Fix -Kind 'Dns' -Target "$($a.Guid)\$($a.Family)" -Value ($a.Servers -join ',') -Text $(if ($static) { "Ask only $($keep -join ', ')" } else { 'Go back to automatic DNS' }) -Data @{ Guid = $a.Guid; Family = $a.Family; Servers = @($a.Servers); To = $keep; Name = $a.Name } })
     }
 }
 
@@ -184,7 +190,7 @@ function Get-DnsAdapters {
             if (-not $v -or -not $v['NameServer']) { continue }
             $id = $g.ToUpperInvariant()
             if (-not $names.ContainsKey($id)) { continue }              # an adapter that isn't there any more
-            [pscustomobject]@{ Guid = $id; Name = $names[$id]; Family = $f[0]; Servers = @(([string]$v['NameServer']) -split '[\s,;]+' | Where-Object { $_ }) }
+            [pscustomobject]@{ Guid = $id; Name = $names[$id]; Family = $f[0]; Static = ($f[0] -eq 'IPv4' -and $v.ContainsKey('EnableDHCP') -and $v['EnableDHCP'] -eq 0); Servers = @(([string]$v['NameServer']) -split '[\s,;]+' | Where-Object { $_ }) }
         }
     }
 }

@@ -409,6 +409,14 @@ Assert-Equal @(Get-ProxyFindings -Values @{ ProxyEnable = 0; ProxyServer = '203.
 $nic = { param($s) [pscustomobject]@{ Name = 'Wi-Fi'; Guid = '{A}'; Family = 'IPv4'; Servers = @($s -split ',') } }
 foreach ($s in '8.8.8.8,8.8.4.4', '1.1.1.1', '9.9.9.9', '192.168.1.1', '10.0.0.2,1.0.0.1') { Assert-Equal @(Get-DnsFindings -Adapters @(& $nic $s) -Known $w.knownDnsServers).Count 0 "dns: $s is normal" }
 Assert-Equal (& $sum (Get-DnsFindings -Adapters @(& $nic '8.8.8.8,203.0.113.53') -Known $w.knownDnsServers)) 'Medium: Wi-Fi asks an unusual DNS server: 203.0.113.53' 'dns: names only the odd one'
+$x = @(Get-DnsFindings -Adapters @(& $nic '8.8.8.8,203.0.113.53') -Known $w.knownDnsServers)[0].Fix
+Assert-Equal "$($x.Text)|$(@($x.Data.To).Count)" 'Go back to automatic DNS|0' 'dns: back to automatic'
+$n = & $nic '192.168.1.1,203.0.113.53'; $n | Add-Member Static $true
+$x = @(Get-DnsFindings -Adapters @($n) -Known $w.knownDnsServers)[0].Fix
+Assert-Equal "$($x.Text)|$($x.Data.To -join ',')" 'Ask only 192.168.1.1|192.168.1.1' 'dns: a fixed address keeps the good server'
+$n = & $nic '203.0.113.53'; $n | Add-Member Static $true
+$x = @(Get-DnsFindings -Adapters @($n) -Known $w.knownDnsServers)[0]
+Assert-Equal "$([bool]$x.Fix) $($x.Detail -match 'by hand, usually')" 'False True' 'dns: a fixed address is never left without a server'
 
 # 27. Policies and protections, from a pretend registry
 $reg = @{}; $read = { param($h, $p) $reg["$h\$p"] }
