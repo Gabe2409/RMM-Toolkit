@@ -473,8 +473,56 @@ function Get-RegValues {
 
 function Get-UserHiveSids {
     # Signed-in users: local/domain accounts (S-1-5-21) and Microsoft Entra ID accounts (S-1-12-1)
-    (Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' }
+    (Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+(\.rmmtk)?$' }
 }
+
+function Mount-UserHives {
+    <#
+        Loads the registry of users who aren't signed in as HKEY_USERS\<SID>.rmmtk,
+        so everything that reads all users sees them too. A look-only run loads a
+        copy; -Original (removal) loads the real file. Always pair with
+        Dismount-UserHives: Windows can't sign a user in while their file is open.
+        Returns Loaded and Failed (user folder names).
+    #>
+    param([switch]$Original)
+    Dismount-UserHives
+    $ok = @(); $bad = @(); $reg = "$env:SystemRoot\System32\reg.exe"; $n = 0
+    foreach ($u in (Get-UnloadedProfiles -Detailed)) {
+        $main = Join-Path $u.Folder 'NTUSER.DAT'
+        if (-not [IO.File]::Exists($main)) { continue }      # a leftover entry without a profile
+        $done = $false
+        foreach ($h in @($main, "$($u.Sid).rmmtk"), @((Join-Path $u.Folder 'AppData\Local\Microsoft\Windows\UsrClass.dat'), "$($u.Sid).rmmtk_Classes")) {
+            $file = $h[0]
+            if (-not [IO.File]::Exists($file)) { continue }
+            if (-not $Original) {
+                try {
+                    if (-not $script:HiveCopies) { $script:HiveCopies = "$env:SystemRoot\Temp\rmmtk-users-$PID"; New-Item -ItemType Directory -Path $script:HiveCopies -Force | Out-Null; & "$env:SystemRoot\System32\icacls.exe" $script:HiveCopies /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /q *> $null }
+                    $copy = Join-Path $script:HiveCopies "$((++$n)).dat"
+                    foreach ($x in '', '.LOG1', '.LOG2') { if ([IO.File]::Exists("$file$x")) { [IO.File]::Copy("$file$x", "$copy$x", $true); [IO.File]::SetAttributes("$copy$x", 'Normal') } }
+                    $file = $copy
+                } catch { continue }
+            }
+            & $reg load "HKU\$($h[1])" "$file" *> $null
+            if ($LASTEXITCODE -eq 0 -and $h[1] -notlike '*_Classes') { $done = $true }
+        }
+        if ($done) { $ok += $u.Name } else { $bad += $u.Name }
+    }
+    [pscustomobject]@{ Loaded = $ok; Failed = $bad }
+}
+
+function Dismount-UserHives {
+    # Also takes away what an interrupted run left loaded. True when nothing of ours is loaded any more.
+    $ours = { @((Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk' -or $_ -like '*.rmmtk_Classes' }) }
+    for ($try = 1; $try -le 5 -and (& $ours); $try++) {
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()      # an open key would keep the file busy
+        foreach ($k in (& $ours)) { & "$env:SystemRoot\System32\reg.exe" unload "HKU\$k" *> $null }
+        if (& $ours) { Start-Sleep -Milliseconds (300 * $try) }
+    }
+    if ($script:HiveCopies) { Remove-Item -LiteralPath $script:HiveCopies -Recurse -Force -ErrorAction SilentlyContinue; $script:HiveCopies = '' }
+    foreach ($d in [IO.Directory]::GetDirectories("$env:SystemRoot\Temp", 'rmmtk-users-*')) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+    return -not (& $ours)
+}
+$script:HiveCopies = ''
 
 $script:ProfileFolders = $null
 
@@ -497,12 +545,15 @@ function Get-UserProfileFolders {
 
 function Get-UnloadedProfiles {
     # Users who aren't signed in: their Run keys and per-user installs live in a registry file Windows hasn't loaded
+    param([switch]$Detailed)
     $loaded = @(Get-UserHiveSids)
     $list = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     foreach ($sid in (Get-RegSubKeyNames HKLM $list)) {
-        if ($sid -notmatch '^S-1-(5-21|12-1)-' -or $loaded -contains $sid) { continue }
+        if ($sid -notmatch '^S-1-(5-21|12-1)-[\d-]+$' -or $loaded -contains $sid) { continue }
         $v = Get-RegValues HKLM "$list\$sid"
-        if ($v -and $v['ProfileImagePath']) { ([string]$v['ProfileImagePath'] -split '\\')[-1] }
+        if (-not $v -or -not $v['ProfileImagePath']) { continue }
+        $dir = [Environment]::ExpandEnvironmentVariables([string]$v['ProfileImagePath'])
+        if ($Detailed) { [pscustomobject]@{ Sid = $sid; Folder = $dir; Name = ($dir -split '\\')[-1] } } else { ($dir -split '\\')[-1] }
     }
 }
 
@@ -568,13 +619,48 @@ function Get-MsiProductRegistrations {
 # ---------------------------------------------------------------------------
 
 function Get-ServiceInventory {
-    Get-CimInstance Win32_Service -ErrorAction Stop |
-        Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId, Description
+    <#
+        Every service, including those that hide. A service's own permissions
+        can hide it from everyone who asks Windows for the list (sc sdset, used
+        by malware), but its registry key stays. So the list is compared with
+        the registry; Hidden = $true for what Windows kept to itself.
+        Without a working WMI the list comes from the registry alone.
+    #>
+    $root = 'SYSTEM\CurrentControlSet\Services'
+    $seen = @{}
+    $list = try { @(Get-CimInstance Win32_Service -ErrorAction Stop) } catch { @() }
+    foreach ($s in $list) {
+        $seen[$s.Name] = $true
+        [pscustomobject]@{ Name = $s.Name; DisplayName = $s.DisplayName; State = $s.State; StartMode = $s.StartMode; StartName = $s.StartName; PathName = $s.PathName; ProcessId = $s.ProcessId; Description = $s.Description; Hidden = $false }
+    }
+    $known = @{}
+    if (-not $list) { foreach ($s in [ServiceProcess.ServiceController]::GetServices()) { $known[$s.ServiceName] = $s } }
+    if (-not $list -and -not $known.Count) { throw 'Windows does not list its services' }
+    foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
+        if ($seen.ContainsKey($n)) { continue }
+        $v = Get-RegValues HKLM "$root\$n"
+        if (-not $v -or -not $v['ImagePath'] -or ([int]$v['Type'] -band 0x30) -eq 0 -or ([int]$v['Type'] -band 0x40)) { continue }      # drivers, templates of per-user services
+        $state = if ($known.ContainsKey($n)) { [string]$known[$n].Status } else {
+            # Not on the list: refused (hidden) or simply unknown to Windows until the next restart?
+            try { [string](New-Object ServiceProcess.ServiceController $n).Status } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; if ((Get-Prop $e 'NativeErrorCode') -eq 5) { 'Hidden' } else { 'Not loaded' } }
+        }
+        $label = [string]$v['DisplayName']
+        [pscustomobject]@{ Name = $n; DisplayName = $(if ($label) { $label } else { $n }); State = $state; StartMode = $(switch ([int]$v['Start']) { 2 { 'Auto' } 3 { 'Manual' } 4 { 'Disabled' } default { "$_" } })
+            StartName = [string]$v['ObjectName']; PathName = [string]$v['ImagePath']; ProcessId = 0; Description = [string]$v['Description']; Hidden = $state -eq 'Hidden' }
+    }
 }
 
 function Get-ProcessInventory {
-    Get-CimInstance Win32_Process -ErrorAction Stop |
-        Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate
+    # Without WMI only names and paths, no command lines: still enough to recognise a tool
+    try {
+        Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate
+    } catch {
+        foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+            $path = try { $p.MainModule.FileName } catch { '' }
+            $time = try { $p.StartTime } catch { $null }
+            [pscustomobject]@{ ProcessId = $p.Id; ParentProcessId = 0; Name = $(if ($path) { ($path -split '\\')[-1] } else { "$($p.ProcessName).exe" }); ExecutablePath = $path; CommandLine = ''; CreationDate = $time }
+        }
+    }
 }
 
 function Get-ConnectionInventory {
@@ -761,7 +847,11 @@ function Get-CommandTargetPath {
     $c = [Environment]::ExpandEnvironmentVariables($Command.Trim()) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
     $p = if ($c -match '^"([^"]+)"') { $Matches[1] }
          elseif ($c -match '^(.+?\.(exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|msi|dll|sys))(?=[\s,]|$)') { $Matches[1] }
-         else { ($c -split '\s')[0] }
+         else {
+             # No quotes and no .exe: "C:\Program Files\Tool\Tool "%1"". Windows tries the short reading first, then longer ones.
+             $short = ($c -split '\s')[0]
+             if ($short -match '^[A-Za-z]:\\' -and -not [IO.File]::Exists($short) -and -not [IO.File]::Exists("$short.exe") -and $c -match '^([A-Za-z]:\\.+?)(?=\s+["%/-]|\s*$)') { $Matches[1] } else { $short }
+         }
     if (($p -replace '.*\\', '') -match '^(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32)(\.exe)?$') {
         $rest = $c.Substring($c.IndexOf($p) + $p.Length)
         if ($rest -match '([A-Za-z]:\\[^"|<>*?]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|dll|exe))(?=["\s,]|$)') { return $Matches[1] }
@@ -1261,8 +1351,8 @@ function Get-ToolkitGuide {
         if ($state -contains 'open') {
             $last = & $latest $removals
             if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' 'The PC was restarted. Verify now, while still offline.' 'Verify' 'Verify' }
-            $left = @($removals | Where-Object { $_.Verdict -eq 'Red' }).Count
-            return & $say 5 'Amber' 'Restart while still offline' "$(if ($left) { 'Some items were in use and stay until a restart. ' })Keep the network off, restart, open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
+            $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
+            return & $say 5 'Amber' 'Restart while still offline' "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })Keep the network off, restart, open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
         }
         if ($state -contains 'Red') { return & $say 4 'Red' 'Something is still there' 'The check found items that came back or could not be removed (see Findings). Remove them again while offline, then restart.' $(if ($Online) { 'Network' } else { 'Cleanup' }) $(if ($Online) { 'Open network settings' } else { 'Remove again' }) }
         return & $say 5 'Green' 'Everything you picked is gone' 'Scan once more. If that is clean, the PC can go back online.' 'Scan' 'Scan again'

@@ -241,15 +241,15 @@ function Test-TraceKeyRemovable {
         keys only when the tool's own rules name them.
     #>
     param([string]$Key, [string[]]$Settings = @())
-    $lm = '^HKEY_LOCAL_MACHINE\\'; $sid = '(\.DEFAULT|S-1-5-\d[\d-]*|S-1-12-1-[\d-]+)'; $guid = '\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
+    $lm = '^HKEY_LOCAL_MACHINE\\'; $sid = '(\.DEFAULT|(S-1-5-\d[\d-]*|S-1-12-1-[\d-]+)(\.rmmtk)?)'; $guid = '\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
     $cv = 'SOFTWARE\\(WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion'
     if ($Key -match '[\r\n]' -or $Key.EndsWith('\')) { return $false }
     if ($Key -match "$lm$cv\\Authentication\\(Credential Providers|Credential Provider Filters|PLAP Providers)\\$guid$") { return $true }
     if ($Key -match "^(HKEY_LOCAL_MACHINE|HKEY_USERS\\$sid)\\$cv\\App Paths\\[^\\]+$") { return $true }
     if ($Key -match "${lm}SYSTEM\\CurrentControlSet\\Services\\EventLog\\[^\\]+\\[^\\]+$") { return $true }
     if ($Key -match "${lm}SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\(Network|Minimal)\\[^\\{]+$") { return $true }
-    if ($Key -match '^(HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes|HKEY_USERS\\S-1-[\d-]+_Classes)\\(.+)$') {
-        $rest = $Matches[2]
+    if ($Key -match '^(HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes|HKEY_USERS\\S-1-[\d-]+(\.rmmtk)?_Classes)\\(.+)$') {
+        $rest = $Matches[3]
         if ($rest -match "^(WOW6432Node\\)?(CLSID|TypeLib|Interface)\\$guid$") { return $true }
         if ($rest -match '^Applications\\[^\\]+\.exe$') { return $true }
         if ($rest -match '\\') { return $false }

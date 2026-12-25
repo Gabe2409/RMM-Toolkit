@@ -12,11 +12,20 @@ param([string]$ServerMsi = '')
 $ProgressPreference = 'SilentlyContinue'
 
 # --- The server ------------------------------------------------------------
-$urls = @($ServerMsi) + @(foreach ($page in 'https://www.screenconnect.com/download/archive', 'https://www.screenconnect.com/Download-Archive', 'https://www.screenconnect.com/download', 'https://screenconnect.connectwise.com/download/archive') {
-    try { $h = (Invoke-WebRequest $page -UseBasicParsing -TimeoutSec 60).Content; $m = @([regex]::Matches($h, 'https?://[^"''<>\s]+?\.msi') | ForEach-Object { $_.Value } | Select-Object -Unique); Write-Host "$page -> $($h.Length) characters, $($m.Count) installers: $(($m | Select-Object -First 4) -join ' ')"; $m } catch { Write-Host "$page -> $($_.Exception.Message)" }
+# Only what its maker offers openly on its own download page
+$urls = @($ServerMsi) + @(foreach ($page in 'https://www.screenconnect.com/download', 'https://www.screenconnect.com/download/archive') {
+    try {
+        $r = Invoke-WebRequest $page -UseBasicParsing -TimeoutSec 60
+        $links = @($r.Links | ForEach-Object { [string]$_.href } | Where-Object { $_ -match 'download|\.msi|\.zip|cloudfront' } | Select-Object -Unique)
+        Write-Host "$page -> $($r.Content.Length) characters. Links: $($links -join ' | ')"
+        foreach ($m in [regex]::Matches($r.Content, '.{0,200}_Release\.(msi|zip).{0,200}')) { Write-Host "  ... $($m.Value)" }
+        foreach ($m in [regex]::Matches(($r.Content -replace '<script.*?</script>|<style.*?</style>|<[^>]+>', ' ' -replace '\s+', ' '), '.{0,160}(licen[sc]e key|Stable release|Windows installer).{0,200}', 'IgnoreCase')) { Write-Host "  text: $($m.Value)" }
+        $links | Where-Object { $_ -match '\.msi$' } | ForEach-Object { ([uri]::new([uri]$page, $_)).AbsoluteUri }
+    } catch { Write-Host "$page -> $($_.Exception.Message)" }
 }) | Where-Object { $_ } | Select-Object -Unique
 $msi = Join-Path $env:TEMP 'sc-server.msi'
 foreach ($u in ($urls | Select-Object -First 3)) { try { Invoke-WebRequest $u -OutFile $msi -UseBasicParsing -TimeoutSec 300; Write-Host "Downloaded $u, $((Get-Item $msi).Length) bytes, signature $((Get-AuthenticodeSignature $msi).Status) $((Get-AuthenticodeSignature $msi).SignerCertificate.Subject)"; break } catch { Write-Host "$u -> $($_.Exception.Message)" } }
+if ((Test-Path $msi) -and (Get-AuthenticodeSignature $msi).Status -ne 'Valid') { Remove-Item $msi }
 if (-not (Test-Path $msi)) { Write-Host 'SKIP  the ScreenConnect server could not be downloaded'; exit 0 }
 $x = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$env:TEMP\sc-server.log`"" -Wait -PassThru
 Write-Host "Server installed: exit $($x.ExitCode)"

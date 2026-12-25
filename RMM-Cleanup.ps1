@@ -71,6 +71,13 @@ $isAdmin = Test-IsAdmin
 Write-TriageLog "RMM-Cleanup | Host $env:COMPUTERNAME | Admin=$isAdmin | VerifyOnly=$VerifyOnly | DryRun=$DryRun"
 if (-not $isAdmin -and -not $VerifyOnly -and -not $List) { Write-TriageLog 'Must be run as Administrator. Nothing was changed.' -Level ERROR; exit 10 }
 
+# Users who aren't signed in: a removal opens their registry, everything else works on a copy. The finally at the end closes it again.
+try {
+if ($isAdmin) {
+    $hives = Mount-UserHives -Original:(-not ($DryRun -or $VerifyOnly -or $List))
+    if ($hives.Loaded) { Write-TriageLog "Also handling users who aren't signed in: $($hives.Loaded -join ', ')" }
+    if ($hives.Failed) { Write-TriageLog "Settings of these users could not be read: $($hives.Failed -join ', '). Sign in as them and scan again." -Level WARN }
+}
 $readErrors = [System.Collections.Generic.List[string]]::new()
 $script:Traces = @()          # what Windows remembers about programs, read together with the tools
 function Get-Tools {
@@ -249,3 +256,4 @@ Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($D
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code
+} finally { if ($isAdmin -and -not (Dismount-UserHives)) { Write-TriageLog 'The registry of a user who is not signed in is still open. Restart this PC before that user signs in.' -Level WARN } }

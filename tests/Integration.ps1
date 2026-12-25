@@ -73,6 +73,80 @@ $un = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MeshFake'; New-
 foreach ($kv in @{ DisplayName = 'Mesh Agent'; UninstallString = "$env:TEMP\evil.exe /S"; InstallLocation = $meshDir }.GetEnumerator()) { New-ItemProperty $un -Name $kv.Key -Value $kv.Value | Out-Null }
 New-ItemProperty $un -Name SystemComponent -Value 1 -PropertyType DWord | Out-Null
 New-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\Mesh Agent' -Force | Out-Null
+# Two real services that start each other again within a second. One may not be changed by administrators, the other hides from them.
+$guard = "$meshDir\MeshGuard.exe"
+Add-Type -OutputType ConsoleApplication -OutputAssembly $guard -ReferencedAssemblies System.ServiceProcess -TypeDefinition @'
+using System; using System.ServiceProcess; using System.Threading;
+public class Guard : ServiceBase {
+    string other; Thread t; volatile bool stop;
+    public Guard(string name, string peer) { ServiceName = name; other = peer; CanStop = true; }
+    protected override void OnStart(string[] a) { t = new Thread(Run); t.IsBackground = true; t.Start(); }
+    protected override void OnStop() { stop = true; }
+    void Run() { while (!stop) { try { using (var c = new ServiceController(other)) if (c.Status == ServiceControllerStatus.Stopped) c.Start(); } catch { } Thread.Sleep(300); } }
+    public static void Main(string[] a) { ServiceBase.Run(new Guard(a[0], a[1])); }
+}
+'@
+foreach ($pair in @('Mesh Agent Guard A', 'Mesh Agent Guard B'), @('Mesh Agent Guard B', 'Mesh Agent Guard A')) {
+    New-Service -Name $pair[0] -BinaryPathName "`"$guard`" `"$($pair[0])`" `"$($pair[1])`"" -StartupType Automatic | Out-Null
+    & sc.exe failure $pair[0] reset= 0 actions= restart/500/restart/500/restart/500 | Out-Null
+    Start-Service $pair[0]
+}
+& sc.exe sdset 'Mesh Agent Guard A' 'D:(D;;DCWPWDWO;;;BA)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)' | Write-Host
+& sc.exe sdset 'Mesh Agent Guard B' 'D:(D;;DCLCWPDTSD;;;IU)(D;;DCLCWPDTSD;;;SU)(D;;DCLCWPDTSD;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' | Write-Host
+Write-Host "Guard B is $(if (Get-Service 'Mesh Agent Guard B' -ErrorAction SilentlyContinue) { 'visible' } else { 'hidden' }) for Get-Service"
+# A folder only Windows itself may change, with a link inside
+$lock = "$meshDir\locked"; New-Item -ItemType Directory $lock -Force | Out-Null; 'x' | Set-Content "$lock\data.db"
+New-Item -ItemType Directory "$env:SystemDrive\rmmtk-linked2" -Force | Out-Null; 'keep' | Set-Content "$env:SystemDrive\rmmtk-linked2\c.txt"
+New-Item -ItemType Junction -Path "$lock\link" -Value "$env:SystemDrive\rmmtk-linked2" | Out-Null
+$aclBefore = (Get-Acl "$env:SystemDrive\rmmtk-linked2\c.txt").Sddl
+& icacls.exe $lock /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-1-0:(OI)(CI)RX' /q | Out-Null; & icacls.exe "$lock\data.db" /inheritance:r /grant '*S-1-5-18:F' '*S-1-1-0:RX' /q | Out-Null
+& icacls.exe $lock /setowner '*S-1-5-18' /q | Out-Null; & icacls.exe "$lock\data.db" /setowner '*S-1-5-18' /q | Out-Null
+
+# What Windows remembers about it
+$guid = '{5D6B4A5C-1B0E-4C58-9C5B-6A1E7C0D9F11}'; $guidKeep = '{5D6B4A5C-1B0E-4C58-9C5B-6A1E7C0D9F12}'
+$reg = { param($key, $values) [void](New-Item "Registry::$key" -Force); foreach ($v in $values.GetEnumerator()) { if ($v.Key) { New-ItemProperty -LiteralPath "Registry::$key" -Name $v.Key -Value $v.Value -Force | Out-Null } else { Set-Item -LiteralPath "Registry::$key" -Value $v.Value } } }
+$lm = 'HKEY_LOCAL_MACHINE'; $cls = "$lm\SOFTWARE\Classes"; $cv = "$lm\SOFTWARE\Microsoft\Windows\CurrentVersion"
+New-NetFirewallRule -Name 'rmmtk-mesh' -DisplayName 'Helper' -Direction Inbound -Program $mesh -Action Allow | Out-Null
+New-NetFirewallRule -Name 'rmmtk-keep' -DisplayName 'Mesh Agent look-alike' -Direction Inbound -Program "$pf\Other\other.exe" -Action Allow | Out-Null
+& $reg "$cls\meshlink\shell\open\command" @{ '' = "`"$mesh`" `"%1`"" }; & $reg "$cls\.meshlink" @{ '' = 'meshlink' }
+& $reg "$cls\CLSID\$guid\InprocServer32" @{ '' = "$meshDir\provider.dll" }; & $reg "$cv\Authentication\Credential Providers\$guid" @{ '' = 'Mesh sign-in' }
+& $reg "$cls\CLSID\$guidKeep\InprocServer32" @{ '' = "$pf\Other\other.dll" }
+& $reg "$cv\App Paths\meshlink.exe" @{ '' = $mesh }
+& $reg "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\Mesh Agent" @{ EventMessageFile = $mesh }
+& $reg "$lm\SOFTWARE\Open Source\Mesh Agent" @{ x = '1' }; & $reg "$lm\SOFTWARE\Open Source\Something Else" @{ x = '1' }
+$menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Helper Tools"; New-Item -ItemType Directory $menu -Force | Out-Null
+$sh = New-Object -ComObject WScript.Shell; $l = $sh.CreateShortcut("$menu\Helper.lnk"); $l.TargetPath = $mesh; $l.Save()
+$defender = try { Add-MpPreference -ExclusionPath $meshDir -ErrorAction Stop; [bool]@((Get-MpPreference).ExclusionPath -contains $meshDir).Count } catch { $false }
+Write-Host "Defender exclusion planted: $defender"
+# ScreenConnect's own link handler and sign-in add-on
+& $reg "$cls\sc-0123456789abcdef\shell\open\command" @{ '' = "`"$scDir\ScreenConnect.WindowsClient.exe`" `"%1`"" }
+& $reg "$cls\sc-fedcba9876543210\shell\open\command" @{ '' = "`"$rbDir\Helper.WindowsClient.exe`" `"%1`"" }
+$guidSc = '{6FF59A85-BC37-4CD4-0123-456789ABCDEF}'
+& $reg "$cls\CLSID\$guidSc\InprocServer32" @{ '' = "$scDir\ScreenConnect.WindowsCredentialProvider.dll" }; & $reg "$cv\Authentication\Credential Providers\$guidSc" @{ '' = 'ScreenConnect Credential Provider' }
+
+# Another user who isn't signed in and has the tool in their startup entries
+$other = 'rmmtk-other'; $pw = (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword
+$otherSid = ''; $otherDir = ''
+try {
+    New-LocalUser $other -Password $pw -ErrorAction Stop | Out-Null
+    Start-Process cmd.exe -ArgumentList '/c exit' -Credential (New-Object Management.Automation.PSCredential($other, $pw)) -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -WindowStyle Hidden
+    $otherSid = (Get-LocalUser $other).SID.Value; $otherDir = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$otherSid").ProfileImagePath
+    for ($i = 0; $i -lt 20 -and (Test-Path "Registry::HKEY_USERS\$otherSid"); $i++) { Start-Sleep -Milliseconds 500 }
+    & reg.exe load HKU\rmmtk-plant "$otherDir\NTUSER.DAT" | Out-Null
+    & reg.exe add 'HKU\rmmtk-plant\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' /v HelperOther /d "\`"$mesh\`" -user" /f | Out-Null
+    & reg.exe add 'HKU\rmmtk-plant\SOFTWARE\Open Source\Mesh Agent' /v x /d 1 /f | Out-Null
+    [GC]::Collect(); & reg.exe unload HKU\rmmtk-plant | Out-Null
+} catch { Write-Host "  second user: $($_.Exception.Message)"; $otherSid = '' }
+function Read-OtherUser {
+    # What that user's own registry says, or $null when it can't be opened
+    & reg.exe load HKU\rmmtk-look "$otherDir\NTUSER.DAT" *> $null
+    if ($LASTEXITCODE) { return $null }
+    $t = "$(& reg.exe query HKU\rmmtk-look\SOFTWARE\Microsoft\Windows\CurrentVersion\Run 2>$null) | $(& reg.exe query 'HKU\rmmtk-look\SOFTWARE\Open Source' 2>$null)"
+    & reg.exe unload HKU\rmmtk-look *> $null
+    return $t
+}
+Write-Host "Second user: '$otherSid' $(if ($otherSid) { Read-OtherUser })"
+
 # Things that must survive: a folder with a similar name, and data behind a link inside the tool's folder
 $keep = "$pf\Mesh Agent Backup"; New-Item -ItemType Directory $keep -Force | Out-Null; 'keep' | Set-Content "$keep\a.txt"
 $linked = "$env:SystemDrive\rmmtk-linked"; New-Item -ItemType Directory $linked -Force | Out-Null; 'keep' | Set-Content "$linked\b.txt"
@@ -101,6 +175,12 @@ Check (@($r.Instances).Count -eq 2) 'scan: both ScreenConnect clients found'
 Check (@($r.Instances | Where-Object { $_.Id -eq 'fedcba9876543210' -and $_.CallbackHost -eq 'bad.example.test' }).Count -eq 1) 'scan: rebranded client recognised, with its address'
 $m = $r.Tools | Where-Object Key -eq 'meshagent'
 Check ([bool]$m -and $m.Severity -eq 'High' -and $m.Why -match 'hidden') 'scan: MeshAgent High because it is hidden'
+Check ([bool]$m -and $m.Why -match 'hides its service' -and ($m.Items -join ' ') -match 'Mesh Agent Guard B') 'scan: finds the service that hides from the service list'
+Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'Service hides' }).Count -eq 1) "scan: no other service is called hidden ($(@($r.Findings | Where-Object { $_.Title -match 'Service hides' } | ForEach-Object { $_.Title }) -join '; '))"
+if ($otherSid) {
+    Check (($m.Items -join ' ') -match 'HelperOther') 'scan: startup entry of a user who is not signed in'
+    Check (-not (Test-Path "Registry::HKEY_USERS\$otherSid.rmmtk")) 'scan: closes that user''s registry again'
+}
 Check ([bool]$m -and $m.Controller -match 'mesh\.example\.test') 'scan: MeshAgent controller read'
 Check ([bool]$m -and $m.Why -match 'Safe Mode') 'scan: Safe Mode start noticed'
 $a = $r.Tools | Where-Object Key -eq 'anydesk'
@@ -119,6 +199,9 @@ $d1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId 0123456789abcdef -Wh
 Check ($d1.Exit -eq 0 -and $d1.Result.DryRun -and @($d1.Result.Targets) -contains 'sc:0123456789abcdef' -and @($d1.Result.Findings | Where-Object Category -eq 'Will do').Count -ge 3) 'SC preview: lists steps and what it covers'
 $d2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool meshagent,anydesk -WhatIf'
 Check ($d2.Exit -eq 0 -and (@($d2.Result.Targets) -join ',') -eq 'meshagent,anydesk') 'tools preview: covers both'
+$will = @($d2.Result.Findings | Where-Object Category -eq 'Will do' | ForEach-Object { $_.Title }) -join "`n"
+$d2.Result.Findings | ForEach-Object { Write-Host "  $($_.Title)" }
+foreach ($x in 'firewall rule', 'sign-in add-on', 'link handler', 'file type', 'app path', 'shortcut', 'event-log source', 'settings key', 'Safe Mode', 'component') { Check ($will -match $x) "tools preview: announces the $x" }
 Check ((Get-Service 'ScreenConnect Client (0123456789abcdef)').StartType -eq 'Automatic' -and (Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Get-Process -Id $p2.Id) -and (Test-Path $inv)) 'previews: changed nothing'
 
 # The window, drawn from the results so far (Windows PowerShell 5.1 and .NET Framework WPF)
@@ -150,6 +233,8 @@ $c1.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c1.Exit -eq 0 -and $c1.Errors -eq 0) 'SC removal: clean result'
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)' -ErrorAction SilentlyContinue) -and -not (Test-Path $scDir) -and $p1.HasExited) 'SC removal: service, folder and program gone'
 Check ((Get-Service 'Support Helper (fedcba9876543210)') -and (Test-Path $rbDir)) 'SC removal: the other client was left alone'
+Check (-not (Test-Path "Registry::$cls\sc-0123456789abcdef") -and (Test-Path "Registry::$cls\sc-fedcba9876543210")) 'SC removal: its link handler gone, the other client''s kept'
+Check (-not (Test-Path "Registry::$cv\Authentication\Credential Providers\$guidSc") -and -not (Test-Path "Registry::$cls\CLSID\$guidSc")) 'SC removal: sign-in add-on gone'
 $v0 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly -ClientId 0123456789abcdef'
 Check ($v0.Exit -eq 0 -and $v0.Errors -eq 0) 'SC verify: a client left on purpose does not fail the check'
 $c1b = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId fedcba9876543210 -Force'
@@ -162,6 +247,19 @@ Check (-not (Get-Service 'Mesh Agent' -ErrorAction SilentlyContinue) -and -not (
 Check (-not (Get-ScheduledTask 'Helper Update' -ErrorAction SilentlyContinue)) 'tools removal: task gone'
 Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties['HelperUpdate']) 'tools removal: startup entry gone'
 Check (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\Mesh Agent') -and -not (Test-Path $un)) 'tools removal: Safe Mode entry and uninstall line gone'
+Check (-not (Get-Service 'Mesh Agent Guard A' -ErrorAction SilentlyContinue) -and @(Get-ChildItem 'Registry::HKLM\SYSTEM\CurrentControlSet\Services' | Where-Object { $_.PSChildName -like 'Mesh Agent*' }).Count -eq 0) 'tools removal: services that restart each other, refuse changes or hide are gone'
+Check (@(Get-Process MeshGuard, MeshAgent -ErrorAction SilentlyContinue).Count -eq 0) 'tools removal: none of its programs runs again'
+$left = @("$cls\meshlink", "$cls\.meshlink", "$cls\CLSID\$guid", "$cv\Authentication\Credential Providers\$guid", "$cv\App Paths\meshlink.exe", "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\Mesh Agent", "$lm\SOFTWARE\Open Source\Mesh Agent" | Where-Object { Test-Path "Registry::$_" })
+Check ($left.Count -eq 0) "tools removal: link handler, component, sign-in add-on, app path, event source and settings gone ($($left -join ', '))"
+Check (-not (Get-NetFirewallRule -Name 'rmmtk-mesh' -ErrorAction SilentlyContinue) -and (Get-NetFirewallRule -Name 'rmmtk-keep' -ErrorAction SilentlyContinue)) 'tools removal: its firewall rule gone, the other kept'
+Check (-not (Test-Path $menu)) 'tools removal: shortcut and its empty Start menu folder gone'
+Check ((Test-Path "Registry::$cls\CLSID\$guidKeep") -and (Test-Path "Registry::$lm\SOFTWARE\Open Source\Something Else")) 'tools removal: components and settings of other programs kept'
+if ($defender) { Check (@((Get-MpPreference).ExclusionPath) -notcontains $meshDir) 'tools removal: antivirus exclusion gone' }
+Check ((Test-Path "$env:SystemDrive\rmmtk-linked2\c.txt") -and (Get-Acl "$env:SystemDrive\rmmtk-linked2\c.txt").Sddl -eq $aclBefore) 'tools removal: data behind a link in a locked folder keeps its content and permissions'
+if ($otherSid) {
+    Check (-not (Test-Path "Registry::HKEY_USERS\$otherSid.rmmtk")) 'tools removal: closes the registry of the user who is not signed in'
+    $o = Read-OtherUser; Check ($null -ne $o -and $o -notmatch 'HelperOther|Mesh Agent') "tools removal: their startup entry and settings are gone too ($o)"
+}
 Check (-not (Test-Path $inv) -and @(Get-ChildItem "$($c2.Dir)\evidence\removed-files" -Filter 'Party_Invitation*').Count -eq 1) 'tools removal: renamed AnyDesk moved to evidence'
 Check ((Test-Path "$keep\a.txt") -and (Test-Path "$linked\b.txt")) 'tools removal: similar folder and linked data untouched'
 Check (($c2.Text -join ' ') -match 'folder anyone can change') 'tools removal: untrusted uninstaller not run'
@@ -184,6 +282,32 @@ $t2 = Invoke-Toolkit 'RMM-Triage.ps1' ''
 Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-Object { $_.Key -in 'meshagent', 'anydesk', 'sc:*' })) 'rescan: nothing of them left'
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
+
+# A file that stays in use: finished at the restart, and said so
+$uvDir = "$pf\TightVNC"; $uv = & $fake $uvDir 'tvnserver.exe'; 'x' | Set-Content "$uvDir\held.dat"
+$held = [IO.File]::Open("$uvDir\held.dat", 'Open', 'Read', 'None')
+$h1 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
+$h1.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING' } | ForEach-Object { Write-Host "  $_" }
+$queue = @((Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').GetValue('PendingFileRenameOperations')) -join "`n"
+Check ($h1.Exit -eq 0 -and $h1.Result.Verdict -eq 'Amber' -and $h1.Result.NextStep -match 'while Windows restarts') "file in use: says that the restart finishes it (exit $($h1.Exit), $($h1.Result.Verdict))"
+Check ($queue -match 'TightVNC\\held\.dat' -and $queue -match '(?m)TightVNC\r?$') 'file in use: Windows was told to delete file and folder'
+$held.Dispose()
+$h2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
+Check ($h2.Exit -eq 0 -and -not (Test-Path $uvDir)) 'file in use: gone once nothing holds it'
+
+# Windows Management Instrumentation broken: the scan still works, without inventing or missing anything
+$uv = & $fake $uvDir 'tvnserver.exe'; New-Service -Name tvnserver -BinaryPathName "`"$uv`" -service" | Out-Null; $p4 = & $start $uv
+& sc.exe config winmgmt start= disabled | Out-Null; Stop-Service winmgmt -Force -ErrorAction SilentlyContinue; Get-Process WmiPrvSE -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "WMI is $((Get-Service winmgmt).Status)"
+$w = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
+$w.Text | Where-Object { $_ -match 'Not checked|Remote tool|hides|Read in' } | ForEach-Object { Write-Host "  $_" }
+$wt = $w.Result.Tools | Where-Object Key -eq 'tightvnc'
+Check ([bool]$wt -and $wt.Running -and ($wt.Items -join ' ') -match 'Service: tvnserver') 'without WMI: the tool, its service and its program are found'
+Check (@($w.Result.Findings | Where-Object { $_.Title -match 'Service hides' }).Count -eq 0) 'without WMI: no service is wrongly called hidden'
+$w2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
+$w2.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not' } | ForEach-Object { Write-Host "  $_" }
+Check (-not (Test-Path $uvDir) -and -not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver') -and $p4.HasExited) 'without WMI: removal works'
+& sc.exe config winmgmt start= auto | Out-Null; Start-Service winmgmt -ErrorAction SilentlyContinue
 
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }
 if ($script:fail) { Write-Host "`n$($script:fail) check(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll checks passed" -ForegroundColor Green; exit 0 }

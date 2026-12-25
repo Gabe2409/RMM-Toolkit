@@ -30,7 +30,7 @@ jobs:
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       RMMTK_THROWAWAY_PC: 'yes'
       RMMTK_SHOTS: ${{ github.workspace }}\shots

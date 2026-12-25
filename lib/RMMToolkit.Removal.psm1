@@ -145,6 +145,59 @@ function Save-FolderEvidence {
 # Stop
 # ---------------------------------------------------------------------------
 
+function Enable-AdminRight([string]$Name) {
+    # An administrator has these rights, but Windows keeps them switched off until a program asks
+    if (-not ('RmmToolkit.Right' -as [type])) {
+        Add-Type -Namespace RmmToolkit -Name Right -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential, Pack = 4)] struct State { public int Count; public long Luid; public int Attributes; }
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref State state, int length, IntPtr before, IntPtr needed);
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+public static void Enable(string name) {
+    IntPtr t; if (!OpenProcessToken(GetCurrentProcess(), 0x28, out t)) return;
+    State s = new State(); s.Count = 1; s.Attributes = 2;
+    if (LookupPrivilegeValueW(null, name, out s.Luid)) AdjustTokenPrivileges(t, false, ref s, 0, IntPtr.Zero, IntPtr.Zero);
+    CloseHandle(t);
+}
+'@
+    }
+    [RmmToolkit.Right]::Enable($Name)
+}
+
+function Repair-ServiceAccess {
+    <#
+        Some tools take the right to stop, change or even see their service away
+        from administrators. An administrator may always take ownership, and the
+        owner may set the permissions again: Windows' own defaults here.
+    #>
+    param([Parameter(Mandatory)][string]$Name)
+    if (-not ('RmmToolkit.ServiceAccess' -as [type])) {
+        Add-Type -Namespace RmmToolkit -Name ServiceAccess -MemberDefinition @'
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool SetServiceObjectSecurity(IntPtr service, uint what, byte[] descriptor);
+[DllImport("advapi32.dll")] static extern bool CloseServiceHandle(IntPtr h);
+static int Set(string name, uint access, uint what, byte[] descriptor) {
+    IntPtr m = OpenSCManagerW(null, null, 1); if (m == IntPtr.Zero) return Marshal.GetLastWin32Error();
+    IntPtr s = OpenServiceW(m, name, access); int e = s == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+    if (e == 0 && !SetServiceObjectSecurity(s, what, descriptor)) e = Marshal.GetLastWin32Error();
+    if (s != IntPtr.Zero) CloseServiceHandle(s);
+    CloseServiceHandle(m); return e;
+}
+// 0 = done, otherwise the Windows error number
+public static int Reset(string name, byte[] owner, byte[] rights) {
+    int e = Set(name, 0x80000, 1, owner); if (e != 0) return e;
+    return Set(name, 0x40000, 4, rights);
+}
+'@
+    }
+    Enable-AdminRight 'SeTakeOwnershipPrivilege'
+    $bytes = { param($sddl) $d = New-Object Security.AccessControl.RawSecurityDescriptor $sddl; $b = New-Object byte[] $d.BinaryLength; $d.GetBinaryForm($b, 0); ,$b }
+    return [RmmToolkit.ServiceAccess]::Reset($Name, (& $bytes 'O:BA'), (& $bytes 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)'))
+}
+
 function Stop-ToolServices {
     <#
         All of them are disabled before the first one is stopped: tools with two
@@ -154,13 +207,15 @@ function Stop-ToolServices {
     param([string[]]$Names)
     $go = @(foreach ($n in ($Names | Where-Object { $_ } | Select-Object -Unique)) { if (Approve-Step $n 'Disable and stop service') { $n } })
     foreach ($n in $go) {
-        try { Set-Service -Name $n -StartupType Disabled -ErrorAction Stop; Add-Action 'Stop' $n 'Disabled' }
-        catch {
-            # Some tools take the right to change their service away from administrators. The registry says the same thing.
-            $why = $_.Exception.Message
-            try { Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name Start -Value 4 -Type DWord -ErrorAction Stop; Add-Action 'Stop' $n 'Disabled (in the registry)' }
-            catch { Add-Action 'Stop' $n "disable FAILED: $why" }
+        $why = ''
+        for ($try = 1; $try -le 2; $try++) {
+            try { Set-Service -Name $n -StartupType Disabled -ErrorAction Stop; Add-Action 'Stop' $n "Disabled$(if ($try -eq 2) { ' (after taking back the right to change it)' })"; $why = ''; break }
+            catch { $why = $_.Exception.Message; if ($try -eq 1 -and (Repair-ServiceAccess $n) -ne 0) { break } }
         }
+        if (-not $why) { continue }
+        # Last resort: the registry says the same thing, from the next start on
+        try { if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n")) { continue }; Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name Start -Value 4 -Type DWord -ErrorAction Stop; Add-Action 'Stop' $n 'Disabled (in the registry)' }
+        catch { Add-Action 'Stop' $n "disable FAILED: $why" }
     }
     foreach ($n in $go) {
         try {
@@ -362,6 +417,7 @@ function Remove-ToolService {
     if (-not (Approve-Step $Name 'Delete service')) { return }
     $r = & "$env:SystemRoot\System32\sc.exe" delete "$Name" 2>&1
     $code = $LASTEXITCODE
+    if ($code -eq 5 -and (Repair-ServiceAccess $Name) -eq 0) { $r = & "$env:SystemRoot\System32\sc.exe" delete "$Name" 2>&1; $code = $LASTEXITCODE }
     if ($code -eq 0 -and -not (Test-Path -LiteralPath $key)) { Add-Action 'Service' $Name 'Removed'; return }
     if ($code -in 0, 1072) { $script:AtRestart.Add("service:$Name"); Add-Action 'Service' $Name 'Removed (Windows finishes this at the restart)'; return }   # 1072 = marked for deletion, something still has it open
     # Not allowed to delete it through Windows: take its registration away, so it can't start again
@@ -397,7 +453,8 @@ function Remove-ToolRunValue {
 function Import-RestartType {
     if ('RmmToolkit.Restart' -as [type]) { return }
     Add-Type -Namespace RmmToolkit -Name Restart -MemberDefinition @'
-[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, int flags);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, int flags);
+public static int Delete(string path) { return MoveFileExW(path, null, 4) ? 0 : Marshal.GetLastWin32Error(); }
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
 [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 [DllImport("ntdll.dll")] static extern uint RtlGetLastNtStatus();
@@ -414,7 +471,7 @@ function Register-DeleteAtRestart {
     # Windows itself deletes these early in the next start, before anything can lock them again. Folders must come after their files.
     param([string[]]$Paths)
     Import-RestartType
-    foreach ($p in $Paths) { if (-not [RmmToolkit.Restart]::MoveFileExW($p, $null, 4)) { throw (New-Object ComponentModel.Win32Exception) } }
+    foreach ($p in $Paths) { $e = [RmmToolkit.Restart]::Delete($p); if ($e) { throw (New-Object ComponentModel.Win32Exception $e) } }
 }
 
 function Move-ToEvidence {
@@ -443,15 +500,19 @@ function Remove-InnerLinks([string]$Dir) {
 }
 
 function Repair-FolderAccess([string]$Dir) {
-    # Take back a folder whose permissions were locked down. Folder by folder instead of icacls /t, which walks through links.
-    $icacls = "$env:SystemRoot\System32\icacls.exe"
-    $todo = [System.Collections.Generic.Queue[string]]::new(); $todo.Enqueue($Dir)
-    while ($todo.Count) {
-        $d = $todo.Dequeue()
-        foreach ($t in $d, "$d\*") { & $icacls $t /setowner '*S-1-5-32-544' /c /l /q *> $null; & $icacls $t /reset /c /l /q *> $null }
-        try { $subs = @([IO.DirectoryInfo]::new($d).GetDirectories()) } catch { continue }
-        foreach ($s in $subs) { if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $todo.Enqueue($s.FullName) } }
+    # Take back a folder whose permissions were locked down (ZeroTier, for one, gives its own to Windows alone). Links are left as they are.
+    foreach ($r in 'SeTakeOwnershipPrivilege', 'SeRestorePrivilege', 'SeBackupPrivilege') { Enable-AdminRight $r }
+    $admins = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+    $take = {
+        param($item, $isFolder)
+        $type, $inherit = if ($isFolder) { 'DirectorySecurity', 'ContainerInherit, ObjectInherit' } else { 'FileSecurity', 'None' }
+        $own = New-Object "Security.AccessControl.$type"; $own.SetOwner($admins)
+        $acl = New-Object "Security.AccessControl.$type"; $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, 'None', 'Allow')))
+        try { $item.SetAccessControl($own); $item.SetAccessControl($acl) } catch { }
     }
+    & $take ([IO.DirectoryInfo]::new($Dir)) $true
+    # The walker reads a folder's content only when asked for the next item, so each folder has been taken back by then
+    Get-FolderTree $Dir | ForEach-Object { if (-not $_.IsLink) { & $take $_.Item $_.IsFolder } }
 }
 
 function Remove-ToolFolder {
@@ -525,7 +586,7 @@ function Remove-OneTrace {
             if (-not (Test-TraceKeyRemovable -Key $Trace.Key -Settings $Settings)) { throw 'left alone (outside the safety rules)' }
             Remove-RegistryTree $Trace.Key
             # "Maker\Tool" is gone: take the maker's key along if that was the last thing below it
-            if ($Trace.Kind -eq 'Settings' -and $Trace.Name -match '^([^\\]+)\\' -and (Test-CleanupRegistryRule $Matches[1])) {
+            if ($Trace.Kind -eq 'Settings' -and $Trace.Name -match '^([^\\]+)\\' -and ((Test-CleanupRegistryRule $Matches[1]) -or $Matches[1] -eq 'VB and VBA Program Settings')) {
                 $up = $Trace.Key.Substring(0, $Trace.Key.Length - $Trace.Name.Length + $Matches[1].Length)
                 $h, $p = $up -split '\\', 2
                 if (-not @(Get-RegSubKeyNames $(if ($h -eq 'HKEY_USERS') { 'HKU' } else { 'HKLM' }) $p).Count) { Remove-RegistryTree $up }

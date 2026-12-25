@@ -145,6 +145,14 @@ if (-not $isAdmin -and -not $VerifyOnly) {
     exit 10
 }
 
+# Users who aren't signed in: a removal opens their registry, everything else works on a copy. The finally at the end closes it again.
+try {
+if ($isAdmin) {
+    $hives = Mount-UserHives -Original:(-not ($DryRun -or $VerifyOnly))
+    if ($hives.Loaded) { Write-TriageLog "Also handling users who aren't signed in: $($hives.Loaded -join ', ')" }
+    if ($hives.Failed) { Write-TriageLog "Settings of these users could not be read: $($hives.Failed -join ', '). Sign in as them and scan again." -Level WARN }
+}
+
 # ---------------------------------------------------------------------------
 # 0. Discover + decide targets
 # ---------------------------------------------------------------------------
@@ -418,3 +426,4 @@ Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode ([int][bool]$blocking.C
     -Instances $targets -TrustedHosts $trustedHosts -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 if ($blocking.Count) { exit 1 } else { exit 0 }
+} finally { if ($isAdmin -and -not (Dismount-UserHives)) { Write-TriageLog 'The registry of a user who is not signed in is still open. Restart this PC before that user signs in.' -Level WARN } }

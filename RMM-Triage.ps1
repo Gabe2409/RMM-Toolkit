@@ -111,6 +111,7 @@ $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
     Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders' }
 Write-ToolkitProgress 3 'Reading the PC'
+$hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
     Since = $since; DetectDays = [Math]::Max($RecentDays, 30); HistorySince = (Get-Date).AddDays(-[Math]::Max($RecentDays, 90))
     Hiding = @($wl.hidingToolFiles); Programs = @($wl.recentProgramFileNames); BrowserData = @($wl.browserDataFileNames); Exclude = $wl.recentProgramExcludePattern
@@ -118,6 +119,7 @@ $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180
     param($done, $total, $open)
     Write-ToolkitProgress ([int](3 + 62 * $done / $total)) $(if ($open) { 'Reading ' + ((@($open | ForEach-Object { $labels[$_] }) | Select-Object -First 3) -join ', ') } else { 'Everything read' }) -NoLog
 }
+[void]$(if ($isAdmin) { Dismount-UserHives })
 $d = $read.Data
 Write-TriageLog ("Read in {0:n1} s. Slowest: {1}" -f $clock.Elapsed.TotalSeconds, ((($read.Seconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 4) | ForEach-Object { "$($labels[$_.Key]) $($_.Value) s" }) -join ', '))
 
@@ -130,11 +132,18 @@ elseif ($files) {
     Write-TriageLog "Looked through $($files.Files) files in $($files.Folders) folders."
     if ($files.Truncated) { Add-Finding 'Low' 'Not checked' "User folders are very large: only the first $($files.Folders) folders were searched" }
 }
-$away = @(try { Get-UnloadedProfiles } catch { })
+$away = @(if ($hives) { $hives.Failed } else { try { Get-UnloadedProfiles } catch { } })
+if ($hives -and $hives.Loaded) { Write-TriageLog "Also read the registry of users who aren't signed in: $($hives.Loaded -join ', ')" }
 if ($away) { Add-Finding 'Low' 'Not checked' "Startup entries of users who aren't signed in: $($away -join ', ')" 'Their files and logs were checked. Sign in as that user and scan again if the incident happened on their account.' }
 
 $services = @($d['Services']); $processes = @($d['Processes']); $uninstall = @($d['Uninstall']); $tasks = @($d['Tasks'])
 $computer = @($d['Computer'])[0]
+
+if ($isAdmin) {
+    foreach ($s in ($services | Where-Object { Get-Prop $_ 'Hidden' })) {
+        Add-Finding $(if ((Get-CommandTargetPath $s.PathName) -match '^[A-Za-z]:\\Windows\\System32\\') { 'Medium' } else { 'High' }) 'Hiding' "Service hides from the Windows service list: $($s.Name)" "$($s.PathName). Its permissions were changed so that nobody sees it; normal software doesn't do that."
+    }
+}
 
 # ---------------------------------------------------------------------------
 # 2. ScreenConnect
