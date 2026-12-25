@@ -283,4 +283,18 @@ Use-Window $ui {
     Check (-not @(& $state $true -Undone)) "window: undone again ($title)"
 }
 if ($dns -and $byHand -eq '') { Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ResetServerAddresses }
+# ---------------------------------------------------------------------------
+# The support company's own ScreenConnect client: old, and no longer starting by itself
+# ---------------------------------------------------------------------------
+$own = "${env:ProgramFiles(x86)}\ScreenConnect Client (00aa11bb22cc33dd)"; New-Item -ItemType Directory $own -Force | Out-Null
+Add-Type -OutputType ConsoleApplication -OutputAssembly "$own\ScreenConnect.ClientService.exe" -TypeDefinition '[assembly: System.Reflection.AssemblyVersion("25.1.10.9197")] [assembly: System.Reflection.AssemblyProduct("ScreenConnect")] public class Own { public static void Main() { } }'
+New-Service -Name 'ScreenConnect Client (00aa11bb22cc33dd)' -BinaryPathName "`"$own\ScreenConnect.ClientService.exe`" `"?e=Access&y=Guest&h=help.my-msp.test&p=443&s=11111111-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD`"" -StartupType Manual | Out-Null
+$mine = "$root\config\my-settings.json"; $had = if (Test-Path $mine) { [IO.File]::ReadAllText($mine) }
+[IO.File]::WriteAllText($mine, '{ "trustedTenantHosts": [ "help.my-msp.test" ] }')
+$t = Invoke-Toolkit 'RMM-Triage.ps1' ''
+$sc = @($t.Result.Findings | Where-Object { $_.Category -eq 'ScreenConnect' } | ForEach-Object { "$($_.Severity) $($_.Title)" }); $sc | ForEach-Object { Write-Host "  $_" }
+Check ("$sc" -match 'Info ScreenConnect connects to help\.my-msp\.test:443' -and "$sc" -match 'Medium Your own ScreenConnect client is version 25\.1\.10\.9197' -and "$sc" -match 'Low Your own ScreenConnect client no longer starts by itself') 'own client: trusted, but too old and switched off'
+if ($null -ne $had) { [IO.File]::WriteAllText($mine, $had) } else { Remove-Item $mine }
+& sc.exe delete 'ScreenConnect Client (00aa11bb22cc33dd)' | Out-Null; Remove-Item $own -Recurse -Force
+
 Complete-Test
