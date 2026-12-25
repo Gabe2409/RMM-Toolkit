@@ -51,6 +51,38 @@
     "\\\\AppData\\\\(Local|Roaming)\\\\Temp\\\\.*\\.(ps1|vbs|js|bat|cmd)"
   ],
 
+  "_typedComment": "Fake CAPTCHA pages ask people to press Windows+R and paste a command. typedCommandPatterns: never typed into the Run box or File Explorer's address bar by hand. typedRunPatterns: fetches something and runs it, also suspicious in PowerShell.",
+  "typedCommandPatterns": [
+    "^[\"']?\\\\\\\\[^\\\\\\s]+@(ssl|\\d+)",
+    "\\b(powershell|pwsh|cmd)(\\.exe)?[\"']?\\s.*(https?:|-e(nc?|ncodedcommand)?\\s+[A-Za-z0-9+/=]{20,}|FromBase64String|-w(in|indowstyle)?\\s+(h|1\\b)|\\b(curl|iwr|irm|bitsadmin|certutil|mshta)\\b|DownloadString|DownloadFile)",
+    "\\b(mshta|msiexec|regsvr32|rundll32|wscript|cscript|certutil|bitsadmin|conhost|forfiles|curl|pcalua)(\\.exe)?[\"']?\\s.*(https?:|\\\\\\\\[^\\\\]+@(ssl|\\d+)|\\b\\d{1,3}(\\.\\d{1,3}){3}\\b)",
+    "\\bfinger(\\.exe)?\\s+\\S*@",
+    "\\bnslookup(\\.exe)?\\s.*\\|",
+    "\\bssh(\\.exe)?\\s.*(Proxy|Local)Command"
+  ],
+  "typedRunPatterns": [
+    "\\b(iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod|DownloadString)\\b.*\\|\\s*&?\\s*(iex|Invoke-Expression|bash|sh|cmd|powershell)\\b",
+    "\\b(iex|Invoke-Expression)\\b.*(\\b(iwr|irm|curl|wget)\\b|Invoke-WebRequest|Invoke-RestMethod|DownloadString|FromBase64String|https?:)",
+    "\\bmshta(\\.exe)?[\"']?\\s.*https?:",
+    "\\bmsiexec(\\.exe)?[\"']?\\s.*https?:",
+    "\\b(powershell|pwsh)(\\.exe)?[\"']?\\s.*-e(nc?|ncodedcommand)?\\s+[A-Za-z0-9+/=]{20,}"
+  ],
+  "typedLurePatterns": [
+    "\\bcaptcha\\b", "not a robot", "i.?am human", "human verif", "verif(y|ication) (you|id|code|hash|step)", "cloudflare.*(verif|check|ray)"
+  ],
+
+  "_protectedSitesComment": "Blocking these in the hosts file keeps a PC from updating or protecting itself.",
+  "protectedSites": [
+    "(^|\\.)windowsupdate\\.com$", "(^|\\.)update\\.microsoft\\.com$", "(^|\\.)wdcp(alt)?\\.microsoft\\.com$", "smartscreen", "(^|\\.)definitionupdates\\.microsoft\\.com$",
+    "(^|\\.)(malwarebytes|mbamupdates|avast|avg|avira|bitdefender|eset|f-secure|kaspersky|mcafee|norton|symantec|sophos|trendmicro|webroot|emsisoft|drweb|gdata|pandasecurity|virustotal)\\.(com|org|net|de|ru)$"
+  ],
+
+  "_knownDnsComment": "Public DNS services people choose on purpose: Google, Cloudflare, Quad9, OpenDNS, AdGuard, Level 3, NextDNS, CleanBrowsing, Control D, Comodo, Azure.",
+  "knownDnsServers": [
+    "^8\\.8\\.(8\\.8|4\\.4)$", "^1\\.(1\\.1|0\\.0)\\.[1-3]$", "^(9\\.9\\.9|149\\.112\\.112)\\.", "^208\\.67\\.22[02]\\.", "^94\\.140\\.1[45]\\.", "^(4\\.2\\.2|209\\.244\\.0)\\.", "^45\\.90\\.(28|30)\\.", "^185\\.228\\.16[89]\\.", "^76\\.76\\.(2|10)\\.", "^8\\.(26\\.56|20\\.247)\\.", "^168\\.63\\.129\\.16$",
+    "^2001:4860:4860:", "^2606:4700:4700:", "^2620:(fe|119):", "^2a10:50c0:", "^2a07:a8c"
+  ],
+
   "scriptHosts": [
     "powershell", "pwsh", "cmd.exe", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "msiexec", "certutil", "bitsadmin"
   ],

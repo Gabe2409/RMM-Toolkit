@@ -69,6 +69,23 @@ jobs:
         shell: powershell
         run: ./tests/Awkward.ps1
 
+  # Changed settings, back doors and bait: found, put right, undone again
+  fixes:
+    name: fixes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plant, scan, fix, verify, undo
+        shell: powershell
+        run: ./tests/Fixes.ps1
+
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
     name: window (${{ matrix.os }})

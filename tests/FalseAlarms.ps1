@@ -32,6 +32,9 @@ Check (@($t.Result.Tools).Count -eq 0) "nothing is called a remote tool $(@($t.R
 Check (@($t.Result.Instances).Count -eq 0) 'no ScreenConnect client'
 Check (@($t.Result.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0) 'no service or scheduled task is called hidden'
 Check (@($t.Result.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -ne 'Defender' }).Count -eq 0) 'no High finding'
+$ticked = @($t.Result.Findings | Where-Object { $_.Fix -and $_.Fix.On -and $_.Fix.Kind -ne 'Defender' })      # GitHub switches Defender off on its machines
+Check ($ticked.Count -eq 0) "nothing is ticked for fixing $(@($ticked | ForEach-Object { $_.Title }) -join ' / ')"
+$t.Result.Findings | Where-Object { $_.Fix } | ForEach-Object { Write-Host "  could be fixed: $($_.Title)" }
 Check ($t.Errors -eq 0) 'no PowerShell errors'
 
 # Every tool the toolkit can remove, previewed on a PC that has none of them
