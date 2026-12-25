@@ -19,6 +19,7 @@ New-Service -Name 'Mesh Agent' -BinaryPathName "`"$mesh`"" -StartupType Automati
 $un = New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MeshFake' -Force
 New-ItemProperty $un.PSPath -Name DisplayName -Value 'Mesh Agent' | Out-Null; New-ItemProperty $un.PSPath -Name InstallLocation -Value $meshDir | Out-Null; New-ItemProperty $un.PSPath -Name SystemComponent -Value 1 -PropertyType DWord | Out-Null
 $vncDir = "$env:ProgramFiles\TightVNC"; $vnc = & $copy $vncDir 'tvnserver.exe'; New-Service -Name tvnserver -BinaryPathName "`"$vnc`" -service" | Out-Null
+foreach ($x in $vnc, $vncDir) { $i = Get-Item $x; $i.CreationTime = $i.LastWriteTime = (Get-Date).AddYears(-1) }      # tools that arrive together with others are ticked on purpose
 $programs = @((& $run $sc), (& $run $mesh)); $keep = & $run $vnc
 
 # Off the internet = no gateway. A second process puts it back, whatever happens to this one.

@@ -29,7 +29,12 @@ jobs:
 
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:
-    runs-on: windows-latest
+    name: end-to-end (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
       RMMTK_THROWAWAY_PC: 'yes'
@@ -43,13 +48,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: window
+          name: window-${{ matrix.os }}
           path: shots
           if-no-files-found: ignore
 
   # The same on a PC that doesn't cooperate: files in use, no rights, killed halfway, broken WMI
   awkward:
-    runs-on: windows-latest
+    name: awkward (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       RMMTK_THROWAWAY_PC: 'yes'
@@ -61,7 +71,12 @@ jobs:
 
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
-    runs-on: windows-latest
+    name: window (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       RMMTK_THROWAWAY_PC: 'yes'
