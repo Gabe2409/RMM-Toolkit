@@ -51,6 +51,7 @@ if ($Step -eq 1) {
     Check ($r.Exit -eq 2 -and $lua.Fix.Id) "scan: finds the tools and the switched-off setting (exit $($r.Exit))"
     $r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc,meshagent -Force'; Show-Bad $r
     Check ($r.Exit -eq 0 -and $r.Result.NextStep -match 'while Windows restarts') "removal: says that the restart finishes it (exit $($r.Exit): $($r.Result.NextStep))"
+    Write-Host "  handle to the service: $open; held file there: $(Test-Path "$vnc\held.dat"), service entry there: $(Test-Path "$svcKey\tvnserver"), other tool there: $(Test-Path $mesh)"
     Check ((Test-Path "$vnc\held.dat") -and (Test-Path "$svcKey\tvnserver") -and -not (Test-Path $mesh)) 'removal: file and service in use are still there, everything else is gone'
     $r = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($lua.Fix.Id) -Force"; Show-Bad $r
     Check ($r.Exit -eq 0 -and (Get-ItemProperty $uac).EnableLUA -eq 1) "fix: User Account Control on again (exit $($r.Exit))"

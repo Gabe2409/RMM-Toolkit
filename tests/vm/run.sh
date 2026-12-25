@@ -6,7 +6,7 @@ vhd=$(realpath "$1"); mkdir -p "$2"; work=$(realpath "$2"); here=$(cd "$(dirname
 mkdir -p "$work/cd" "$work/out" "$work/shots"
 password="Aa1-$(openssl rand -hex 12)"
 sed "s/@PASSWORD@/$password/g" "$here/Unattend.xml" > "$work/cd/Unattend.xml"
-cp "$here/Guest.ps1" "$work/cd/"
+cp "$here/Guest.ps1" "$work/cd/"; if [ "${QUICK:-}" = true ]; then echo x > "$work/cd/quick.txt"; fi
 git -C "$root" archive --prefix=kit/ HEAD | tar -x -C "$work/cd"
 genisoimage -quiet -allow-limited-size -J -joliet-long -r -V RMMTK -o "$work/cd.iso" "$work/cd"
 qemu-img create -q -f qcow2 -b "$vhd" -F vpc "$work/disk.qcow2"

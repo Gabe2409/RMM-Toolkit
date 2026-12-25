@@ -61,6 +61,12 @@ try {
         $title = & $wait 'is gone|still there' 120
         Check ($title -match 'is gone') "window: verified ($title)"
     }
+} catch {
+    # Nothing left behind for the tests that come after this one
+    @($programs) + $keep | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill() }
+    foreach ($s in 'ScreenConnect Client (0123456789abcdef)', 'Mesh Agent', 'tvnserver') { & sc.exe delete $s *> $null }
+    Start-Sleep 1; Remove-Item $scDir, $meshDir, $vncDir, $un.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+    throw
 } finally { & ([scriptblock]::Create($back)); if (-not $guard.HasExited) { $guard.Kill() } }
 foreach ($d in $scDir, $meshDir) { Check (-not (Test-Path $d)) "removed through the window: $d" }
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)', 'Mesh Agent' -ErrorAction SilentlyContinue) -and -not (Test-Path $un.PSPath) -and -not @($programs | Where-Object { -not $_.HasExited }).Count) 'removed through the window: services, programs and the hidden entry'

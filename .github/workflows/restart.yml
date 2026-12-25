@@ -6,6 +6,8 @@ on:
   push:
     paths: ['lib/**', '*.ps1', 'config/rmm-signatures.json', 'tests/Restart.ps1', 'tests/vm/**', '.github/workflows/restart.yml']
   workflow_dispatch:
+    inputs:
+      quick: { description: 'Only the window and the restarts', type: boolean, default: false }
 
 permissions:
   contents: read
@@ -31,6 +33,8 @@ jobs:
           sudo chmod 666 /dev/kvm
           wait $load; qemu-img info -f vpc /mnt/vm/windows.vhd
       - name: Test, restart, test
+        env:
+          QUICK: ${{ inputs.quick }}
         run: tests/vm/run.sh /mnt/vm/windows.vhd /mnt/vm/work
       - name: Keep the pictures of the screen
         if: always()
