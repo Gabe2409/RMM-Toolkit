@@ -31,11 +31,16 @@ if ($Packages -match 'chrome') {
     foreach ($b in $places.Keys) { foreach ($at in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs") { if (-not $exe[$b] -and (Test-Path "$at\$($places[$b])")) { $exe[$b] = "$at\$($places[$b])" } } }
     foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
     Start-Sleep 40
+    Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
+    $look = & (Get-Module RMMToolkit.Browser) { $script:Browsers }
+    $held = { @($opened.Keys | Where-Object { $b = $_; $at = @($look | Where-Object { $_[0] -eq $b })[0]; $at -and (Test-BrowserOpen (Join-Path $env:USERPROFILE $at[1])) } | Sort-Object) -join ', ' }
+    $running = @($opened.Keys | Where-Object { $_ -ne 'Firefox' -and (Get-Process ($opened[$_] -replace '\.exe$') -ErrorAction SilentlyContinue) } | Sort-Object) -join ', '; $is = & $held
+    Check ($is -eq $running) "notices which browsers are open ($is; running: $running)"
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x *> $null }; Start-Sleep 8
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x /F *> $null }; Start-Sleep 3
     Write-Host "Opened once: $($opened.Keys -join ', ')"
     # Does each one keep its settings where the toolkit looks?
-    $look = & (Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking -PassThru) { $script:Browsers }
+    $is = & $held; Check (-not $is) "notices that they are closed ($is)"
     foreach ($b in $opened.Keys) {
         $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
         $f = @(foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue })
@@ -73,6 +78,29 @@ $steps = @($c.Text | Where-Object { $_ -match 'WHATIF' })
 $steps | ForEach-Object { Write-Host "  $_" }
 Check ($c.Exit -eq 0 -and $c.Errors -eq 0) "preview of all $(($keys -split ',').Count) tools works"
 Check ($steps.Count -eq 0) 'preview would remove nothing at all'
+
+# A real browser keeps what the fix wrote
+$prefs = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Preferences"
+if ($opened['Chrome'] -and (Test-Path $prefs)) {
+    $utf = New-Object Text.UTF8Encoding $false; $site = 'https://pop.example.test:443,*'
+    $old = [IO.File]::ReadAllText($prefs)
+    $new = ([regex]'(?s)("exceptions":\{.*?"notifications":\{)(\}?)').Replace($old, { param($m) "$($m.Groups[1].Value)`"$site`":{`"last_modified`":`"13442693423014008`",`"setting`":1}$(if ($m.Groups[2].Value) { '}' } else { ',' })" }, 1)
+    [IO.File]::WriteAllText($prefs, $new, $utf)
+    $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+    $f = @($t.Result.Findings | Where-Object { $_.Title -match 'Chrome lets this site send notifications: https://pop\.example\.test' })
+    Check ($f.Count -eq 1 -and $f[0].Fix) 'Chrome: site with notifications found'
+    if ($f) {
+        $start = { Start-Process $exe['Chrome'] '--no-first-run --no-default-browser-check about:blank'; Start-Sleep 12 }
+        $stop = { & taskkill.exe /IM chrome.exe *> $null; Start-Sleep 5; & taskkill.exe /IM chrome.exe /F *> $null; Start-Sleep 2 }
+        & $start; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; & $stop
+        Check ("$($x.Text)" -match 'left alone: Chrome is open') 'Chrome: left alone while it is open'
+        $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match 'Fix|ERROR' } | ForEach-Object { Write-Host "  $_" }
+        Check ($x.Exit -eq 0 -and $x.Errors -eq 0) 'Chrome: site blocked'
+        & $start; & $stop
+        $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs))) 'profile' 'content_settings' 'exceptions' 'notifications' $site 'setting'
+        Check ($o -eq 2) "Chrome: still blocked after it ran again ($o)"
+    }
+}
 $s = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-AllInstances -WhatIf'
 $s.Text | Where-Object { $_ -match 'WHATIF|FullyQ' } | ForEach-Object { Write-Host "  $_" }
 Check (@($s.Text | Where-Object { $_ -match 'WHATIF' }).Count -eq 0) 'preview of ScreenConnect would remove nothing'

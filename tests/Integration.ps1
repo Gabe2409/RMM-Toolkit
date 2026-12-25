@@ -164,7 +164,16 @@ New-Item -ItemType Directory "$env:ProgramData\AnyDesk" -Force | Out-Null
 [IO.File]::WriteAllText("$env:ProgramData\AnyDesk\connection_trace.txt", "Incoming `t$((Get-Date).AddDays(-1).ToString('yyyy-MM-dd, HH:mm')) `tPasswd `t123456789 `t123456789`r`n", (New-Object Text.UnicodeEncoding($false, $false)))
 $cat = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DomotzFake'; New-Item $cat -Force | Out-Null; New-ItemProperty $cat -Name DisplayName -Value 'Domotz Pro' | Out-Null
 'x' | Set-Content "$env:PUBLIC\HideUL_x64.exe"
+# Two that were used once and deleted again: only Windows' own records still know them
+$ranDir = "$env:PUBLIC\rmmtk-ran"; New-Item -ItemType Directory $ranDir -Force | Out-Null
+foreach ($n in 'WebBrowserPassView', 'Supremo') {
+    Add-Type -OutputType ConsoleApplication -OutputAssembly "$ranDir\$n.exe" -TypeDefinition "[assembly: System.Reflection.AssemblyProduct(`"$n`")] public class P$n { public static void Main() { System.Threading.Thread.Sleep(1500); } }"
+    Start-Process "$ranDir\$n.exe" -WindowStyle Hidden -Wait
+}
+Remove-Item $ranDir -Recurse -Force
 Start-Sleep 2
+$known = @(foreach ($s in 'bam', 'dam') { foreach ($k in (Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\$s\State\UserSettings" -ErrorAction SilentlyContinue)) { $k.GetValueNames() | Where-Object { $_ -match 'rmmtk-ran' } } }) + @(Get-ChildItem "$env:SystemRoot\Prefetch" -Filter '*.pf' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(WEBBROWSERPASSVIEW|SUPREMO)' } | ForEach-Object { $_.Name })
+Write-Host "Windows recorded of the deleted programs: $($known -join ', ')"
 
 # ---------------------------------------------------------------------------
 # Scan
@@ -195,6 +204,11 @@ Check (@($r.Findings | Where-Object { $_.Category -eq 'Download' -and $_.Title -
 Check (@($r.Tools | Where-Object { $_.Name -match 'Domotz' -and -not $_.Removable }).Count -eq 1) 'scan: less common tool from the catalog, report only'
 Check (@($r.Sessions | Where-Object { $_.Tool -eq 'AnyDesk' -and $_.Who -match '123456789' }).Count -eq 1) 'scan: AnyDesk session history'
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'HideUL' }).Count -ge 1) 'scan: hiding tool found'
+foreach ($n in 'WebBrowserPassView', 'Supremo') {
+    if (-not ($known -match $n)) { Write-Host "SKIP  scan: ${n}: this Windows keeps no record of programs that ran"; continue }
+    $f = @($r.Findings | Where-Object { $_.Title -match $n }); $f | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
+    Check ($f.Count -eq 1 -and $f[0].Severity -eq $(if ($n -eq 'Supremo') { 'Low' } else { 'High' })) "scan: $n ran and was deleted"
+}
 Check (@($t.Progress | Where-Object { $_ -match '^P\|\d+\|' }).Count -gt 5 -and $t.Progress[-1] -match '^(P\|100|L\|)') 'scan: progress reported'
 Check ((Get-Service 'Mesh Agent') -and (Test-Path $inv)) 'scan: changed nothing'
 $ticked = @($r.Findings | Where-Object { $_.Fix -and $_.Fix.On }); $ticked | ForEach-Object { Write-Host "  TICKED $($_.Fix.Id) $($_.Title)" }
@@ -221,7 +235,7 @@ Check ((Get-Service 'ScreenConnect Client (0123456789abcdef)').StartType -eq 'Au
 
 # The window, drawn from the results so far (Windows PowerShell 5.1 and .NET Framework WPF)
 $shots = if ($env:RMMTK_SHOTS) { $env:RMMTK_SHOTS } else { Join-Path $env:TEMP 'rmmtk-shots' }; New-Item -ItemType Directory $shots -Force | Out-Null
-foreach ($tab in 'Tools', 'Find', 'Story', 'Who', 'Log') {
+foreach ($tab in 'Tools', 'Find', 'Story', 'Who', 'Log', 'Settings') {
     $png = Join-Path $shots "$tab.png"
     $text = & { $ErrorActionPreference = 'Continue'; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Toolkit-GUI.ps1" -OutputRoot $outRoot -SavePicture $png -PictureTab $tab 2>&1 | ForEach-Object { "$_" } }
     if (-not (Test-Path $png)) { $text | ForEach-Object { Write-Host "  $_" } }
@@ -242,6 +256,38 @@ Use-Window $outRoot {
     Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
+
+# Settings: typed in, and by the buttons in a row
+$mine = "$root\config\my-settings.json"; $read = { if (Test-Path $mine) { Get-Content -Raw -Encoding UTF8 $mine | ConvertFrom-Json } }
+Use-Window $outRoot {
+    & $click 'BtnSettings'; $box = $null
+    for ($i = 0; $i -lt 20 -and -not $box; $i++) { Start-Sleep -Milliseconds 500; $box = & $find $win $id 'TxtHosts' 'Descendants' }
+    Check ([bool]$box) 'settings: window opens'
+    if (-not $box) { return }
+    $type = { param($name, $value) (& $find $win $id $name 'Descendants').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value) }
+    & $type 'TxtName' 'Test IT'; & $type 'TxtHosts' '*.screenconnect.com'; & $click 'BtnSave'; Start-Sleep 1
+    Check ((& $text 'TxtError') -match 'shared by many' -and -not (Test-Path $mine)) "settings: refuses to trust everybody ($(& $text 'TxtError'))"
+    & $type 'TxtHosts' 'https://help.my-msp.test:8040/'
+    (& $find $win ([Windows.Automation.AutomationElement]::NameProperty) 'Atera' 'Descendants').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    & $click 'BtnSave'
+    Check (& $answer 7) 'settings: offers to scan again'
+    $s = & $read; Check ([bool]$s -and $s.company.name -eq 'Test IT' -and "$($s.trustedTenantHosts) $($s.trustedTools)" -eq 'help.my-msp.test atera') "settings: saved ($($s | ConvertTo-Json -Compress -Depth 4))"
+    Start-Sleep 1
+    $row = (& $find $win $id 'LstTools' 'Descendants').FindFirst('Children', (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)))
+    $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep 1
+    (& $find $win ([Windows.Automation.AutomationElement]::NameProperty) 'Attacker: remember this address' 'Descendants').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Check (& $answer 6) 'settings: asks before it remembers an address'
+    Check (& $answer 7) 'settings: offers to scan again after that, too'
+    $s = & $read; Check (@($s.knownBadHosts).Count -eq 1 -and $s.company.name -eq 'Test IT') "settings: address remembered ($(@($s.knownBadHosts)))"
+}
+$s = & $read
+if ($s) {
+    $t3 = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
+    Check ($t3.Errors -eq 0 -and @($t3.Result.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and $_.Title -match 'known-bad address' }).Count -eq 1) 'settings: the next scan knows the address'
+    Check ([bool]$t3.Result.Since -and @($t3.Result.Findings | Where-Object { $_.Told }).Count -gt 0) "compare: the scan before is taken into account ($($t3.Result.Since.Fresh) new, $($t3.Result.Since.Gone) gone)"
+    Check ((Get-Content -Raw (Join-Path $t3.Dir 'customer-letter.html')) -match 'Test IT') 'settings: the letter carries the company name'
+    Remove-Item $mine -Force
+}
 
 $c1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId 0123456789abcdef -Force'
 $c1.Text | ForEach-Object { Write-Host "  $_" }
@@ -304,6 +350,10 @@ Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-O
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
 $letter = Get-Content -Raw (Join-Path $t2.Dir 'customer-letter.html')
 Check ($letter -match 'Cleaned up and checked' -and $letter -match 'Removed: ScreenConnect' -and $letter -match 'AnyDesk') 'rescan: the letter covers the whole job'
+Import-Module (Join-Path $root 'lib\RMMToolkit.JobFile.psm1') -DisableNameChecking
+$zf = Join-Path $env:TEMP 'rmmtk-job.zip'; $j = New-JobFile -OutputRoot $outRoot -Path $zf -Letter $letter
+$z = [IO.Compression.ZipFile]::OpenRead($zf); $names = @($z.Entries | ForEach-Object { $_.FullName }); $z.Dispose()
+Check ($j.Files -gt 20 -and $j.LeftOut -gt 0 -and $names -contains 'customer-letter.html' -and @($names -match '/result\.json$').Count -ge 5 -and -not @($names -match '\.(exe|dll|zip)$').Count) "job file: $($j.Files) files, $($j.LeftOut) left out, $([int]((Get-Item $zf).Length / 1KB)) KB, no programs in it"
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }

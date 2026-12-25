@@ -12,6 +12,7 @@
 #>
 
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'RMMToolkit.MySettings.psm1') -Force -DisableNameChecking -Global
 
 # ---------------------------------------------------------------------------
 # Logging / output folder / live progress
@@ -80,7 +81,8 @@ function New-Finding {
         [string]$Vendor = '',
         [string]$Detail = '',
         $Data = $null,
-        $Fix = $null
+        $Fix = $null,
+        [switch]$Past          # about something that happened, nothing on the PC to change
     )
     [pscustomobject][ordered]@{
         Category = $Category
@@ -90,6 +92,7 @@ function New-Finding {
         Detail   = $Detail
         Data     = $Data
         Fix      = $Fix
+        Past     = [bool]$Past
     }
 }
 
@@ -102,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.1.0' }
+function Get-ToolkitVersion { '2.2.0' }
 
 function New-Fix {
     <#
@@ -155,7 +158,7 @@ function Get-Prop {
 # Config
 # ---------------------------------------------------------------------------
 
-$script:RequiredLists = 'hidingToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
+$script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
     'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages'
 $script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
@@ -173,13 +176,14 @@ function Import-ToolkitConfig {
         $list = @(Get-Prop $ioc $p | Where-Object { $_ -and $_ -notlike '_comment*' })
         $ioc | Add-Member -NotePropertyName $p -NotePropertyValue $list -Force
     }
+    Merge-MySettings -Watchlist $ioc -Settings (Get-MySettings -ConfigDir $ConfigDir)
     foreach ($p in $ioc.PSObject.Properties) {
         if ($p.Name -notmatch 'Pattern|FileNames|ToolFiles|knownBadHosts|protectedSites|knownDns') { continue }
         foreach ($rx in @($p.Value)) { Assert-Pattern $rx "ioc-watchlist.json, $($p.Name)" }
     }
     $known = @($sig.vendors | ForEach-Object { $_.key })
     foreach ($t in $ioc.trustedTools) {
-        if ($known -notcontains $t) { throw "ioc-watchlist.json, trustedTools: '$t' is not a tool key from rmm-signatures.json." }
+        if ($known -notcontains $t) { throw "trustedTools in ioc-watchlist.json or my-settings.json: '$t' is not a tool key from rmm-signatures.json." }
     }
     $catalogFile = Join-Path $ConfigDir 'lolrmm-catalog.json'
     $catalog = if (Test-Path -LiteralPath $catalogFile) { New-CatalogIndex (Get-Content -Raw -Encoding UTF8 -Path $catalogFile | ConvertFrom-Json) } else { $null }
@@ -1379,6 +1383,7 @@ function Write-ToolkitResult {
         $Findings = @(),
         $Timeline = @(),
         [string[]]$Story = @(),
+        $Since = $null,                # compared with the scan before: Time, Fresh, Gone
         [string]$NextStep = '',
         [ValidateSet('','Triage','DryRun','Cleanup','Verify')][string]$NextAction = '',
         [string]$SummaryPath = ''
@@ -1399,9 +1404,10 @@ function Write-ToolkitResult {
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
-                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }) } })      # a missing else would be saved as {} by Windows PowerShell
+                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told') } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
+        Since       = $(if ($Since) { [pscustomobject][ordered]@{ Time = $Since.Time.ToString('o'); Fresh = $Since.Fresh; Gone = $Since.Gone } } else { $null })
         NextStep    = $NextStep
         NextAction  = $NextAction
         SummaryPath = $SummaryPath

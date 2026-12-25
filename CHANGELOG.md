@@ -1,5 +1,19 @@
 # Changes
 
+## 2.2.0
+
+- **Programs that ran and are gone.** The scan reads Windows' records of started programs, so a remote tool
+  that was used once and deleted, or a program that copies saved passwords, still shows up.
+- **New since the last scan.** A second scan marks what is new and says how much is gone. Findings about the
+  past that you have already seen no longer make a clean PC look infected.
+- **Settings window.** Your company, your own addresses and tools, known-bad addresses. Saved in a file of
+  its own, so a new version keeps it. Two buttons in each row do the same for the tool in front of you.
+- **Browser clean-up.** Blocks sites that send fake virus warnings as notifications, and removes extensions that
+  were loaded from a folder. Both can be undone.
+- **Job file.** Reports, letter, logs and saved registry entries of one job in one zip, with checksums.
+- Three more tools seen in scams: MSP360, Faronics Deploy and Nvalt.
+- Programs that hide the screen, switch off Defender or read saved passwords are recognised by name.
+
 ## 2.1.0
 
 - **Fixes with undo.** The scan now finds, and `RMM-Fix.ps1` puts right, what visitors leave behind besides

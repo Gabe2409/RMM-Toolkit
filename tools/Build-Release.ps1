@@ -24,6 +24,8 @@ try {
     foreach ($x in 'Launch.bat', 'Toolkit-GUI.ps1', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'RMM-Fix.ps1', 'ScreenConnect-Cleanup.ps1', 'Get-InstalledPrograms.ps1', 'README.md', 'CHANGELOG.md', 'NOTICE', 'lib', 'ui', 'config', 'licenses', 'docs') {
         Copy-Item -LiteralPath (Join-Path $root $x) -Destination $dir -Recurse
     }
+    # Somebody's own settings are never part of the download: copied over an older version it must not replace theirs
+    Remove-Item (Join-Path $dir 'config\my-settings.json') -ErrorAction SilentlyContinue
     # Windows line endings, wherever this runs: cmd.exe misreads a batch file without them
     foreach ($f in (Get-ChildItem $dir -Recurse -File | Where-Object { $_.Extension -in '.bat', '.ps1', '.psm1' })) {
         [IO.File]::WriteAllText($f.FullName, ([IO.File]::ReadAllText($f.FullName) -replace '\r?\n', "`r`n"), (New-Object Text.UTF8Encoding($false)))

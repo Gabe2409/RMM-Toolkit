@@ -107,6 +107,19 @@
         <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
       </Style.Triggers>
     </Style>
+    <!-- Buttons inside a row: only while the row is selected -->
+    <BooleanToVisibilityConverter x:Key="Shown"/>
+    <Style x:Key="RowBtns" TargetType="WrapPanel">
+      <Setter Property="Visibility" Value="Collapsed"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="RowBtn" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Padding" Value="10,3"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Margin" Value="0,6,8,0"/>
+    </Style>
     <Style x:Key="Filter" TargetType="ToggleButton">
       <Setter Property="Margin" Value="0,0,6,0"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -156,6 +169,7 @@
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Border x:Name="PillAdmin" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" Background="#2B3B62"><TextBlock x:Name="TxtAdmin" Foreground="White" FontSize="13"/></Border>
           <Border x:Name="PillNet" CornerRadius="12" Padding="12,4" Background="#2B3B62"><TextBlock x:Name="TxtNet" Foreground="White" FontSize="13"/></Border>
+          <Button x:Name="BtnSettings" Style="{StaticResource Btn}" Content="Settings" Padding="12,3" Margin="12,0,0,0" FontSize="13" Background="#14213D" Foreground="White" BorderBrush="#5B6C96"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <Path Data="M12,1 L22,5 V12 C22,18 17.5,22 12,24 C6.5,22 2,18 2,12 V5 Z" Fill="#5B8CFF" Width="22" Height="25" Stretch="Uniform"/>
@@ -222,6 +236,14 @@
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
                       <TextBlock Text="{Binding Why}" FontSize="13" Foreground="#5A6478" TextWrapping="Wrap"/>
                       <TextBox Text="{Binding Items, Mode=OneWay}" Style="{StaticResource Details}"/>
+                      <WrapPanel Style="{StaticResource RowBtns}" Margin="0,2,0,0">
+                        <Button Content="My company uses this" Tag="trust" Style="{StaticResource RowBtn}">
+                          <Button.Visibility><Binding Path="CanTrust" Converter="{StaticResource Shown}"/></Button.Visibility>
+                        </Button>
+                        <Button Content="Attacker: remember this address" Tag="bad" Style="{StaticResource RowBtn}">
+                          <Button.Visibility><Binding Path="CanBad" Converter="{StaticResource Shown}"/></Button.Visibility>
+                        </Button>
+                      </WrapPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="3" Margin="0,0,12,0">
                       <TextBlock Text="Connects to" FontSize="12" Foreground="#5A6478"/>
@@ -278,6 +300,13 @@
                       <TextBlock Grid.Column="2" Text="{Binding Category}" Foreground="#5A6478" TextWrapping="Wrap" Margin="0,0,8,0"/>
                       <StackPanel Grid.Column="3">
                         <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Mark}" FontSize="13" FontWeight="SemiBold" Foreground="#8A5A00">
+                          <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                              <Style.Triggers><DataTrigger Binding="{Binding Mark}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                            </Style>
+                          </TextBlock.Style>
+                        </TextBlock>
                         <TextBlock Text="{Binding Fix}" FontSize="13" Foreground="#1F4FCC" TextWrapping="Wrap">
                           <TextBlock.Style>
                             <Style TargetType="TextBlock">
@@ -353,14 +382,15 @@
     <!-- Footer -->
     <DockPanel Grid.Row="4" Margin="24,12,24,14">
       <Button x:Name="BtnUndo" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Undo fixes" Visibility="Collapsed"/>
-      <StackPanel Orientation="Horizontal">
+      <WrapPanel>
         <Button x:Name="BtnScan" Style="{StaticResource Btn}" Content="Scan again" Margin="0,0,8,0"/>
         <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,20,0"/>
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Technician report" Margin="0,0,8,0"/>
         <Button x:Name="BtnCustomer" Style="{StaticResource Btn}" Content="Customer letter" Margin="0,0,8,0"/>
         <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>
-        <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files"/>
-      </StackPanel>
+        <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files" Margin="0,0,8,0"/>
+        <Button x:Name="BtnJob" Style="{StaticResource Btn}" Content="Save job file" ToolTip="Everything about this job in one zip, for your records"/>
+      </WrapPanel>
     </DockPanel>
   </Grid>
 </Window>

@@ -2,6 +2,9 @@
 graphify-out/
 tasks/
 
+# Your own settings, saved by the window
+config/my-settings.json
+
 # Run output if someone points -OutputRoot here
 *_triage_*/
 *_sc-cleanup_*/
