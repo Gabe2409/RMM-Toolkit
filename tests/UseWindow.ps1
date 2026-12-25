@@ -46,11 +46,12 @@ namespace Rmmtk {
         public string Framework { get { try { return e.CurrentFrameworkId ?? ""; } catch (COMException) { return ""; } } }
         public int Kind { get { try { return e.CurrentControlType; } catch (COMException) { return 0; } } }
         public int ProcessId { get { try { return e.CurrentProcessId; } catch (COMException) { return 0; } } }
-        public void Press() { ((IUIAutomationInvokePattern)e.GetCurrentPattern(10000)).Invoke(); }
-        public void Toggle() { ((IUIAutomationTogglePattern)e.GetCurrentPattern(10015)).Toggle(); }
-        public void Select() { ((IUIAutomationSelectionItemPattern)e.GetCurrentPattern(10010)).Select(); }
-        public void Type(string text) { ((IUIAutomationValuePattern)e.GetCurrentPattern(10002)).SetValue(text); }
-        public string Text { get { IUIAutomationValuePattern v = e.GetCurrentPattern(10002) as IUIAutomationValuePattern; return v == null ? Name : v.CurrentValue; } }
+        object Can(int pattern) { object x = e.GetCurrentPattern(pattern); if (x == null) throw new InvalidOperationException("'" + Name + "' can't do that (" + pattern + ")"); return x; }
+        public void Press() { ((IUIAutomationInvokePattern)Can(10000)).Invoke(); }
+        public void Toggle() { ((IUIAutomationTogglePattern)Can(10015)).Toggle(); }
+        public void Select() { ((IUIAutomationSelectionItemPattern)Can(10010)).Select(); }
+        public void Type(string text) { ((IUIAutomationValuePattern)Can(10002)).SetValue(text); }
+        public string Text { get { object x = e.GetCurrentPattern(10002); IUIAutomationValuePattern v = x as IUIAutomationValuePattern; return v == null ? Name : v.CurrentValue; } }
     }
 }
 "@
@@ -90,5 +91,8 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
         $failed = $script:fail
         & $Steps
         if ($script:fail -ne $failed) { & $show }
+    } catch {
+        # Without this the test would go on and end with "All checks passed"
+        Check $false "window: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
     } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
 }
