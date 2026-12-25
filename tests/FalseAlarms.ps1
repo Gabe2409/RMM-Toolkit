@@ -32,7 +32,7 @@ if ($Packages -match 'chrome') {
     foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
     Start-Sleep 40
     # Chrome fetches its own extension in the background, some time after the start
-    $folders = { Get-Item "$env:LOCALAPPDATA\*\*\User Data\Default\Extensions\*\*\manifest.json", "$env:LOCALAPPDATA\*\User Data\Default\Extensions\*\*\manifest.json", "$env:APPDATA\Opera Software\*\Default\Extensions\*\*\manifest.json" -ErrorAction SilentlyContinue | ForEach-Object { $_.Directory.Parent.Name } | Where-Object { $_ -match '^[a-p]{32}$' } | Sort-Object -Unique }
+    $folders = { Get-Item "$env:LOCALAPPDATA\*\*\User Data\Default\Extensions\*\*\manifest.json", "$env:LOCALAPPDATA\*\User Data\Default\Extensions\*\*\manifest.json", "$env:APPDATA\Opera Software\*\Default\Extensions\*\*\manifest.json" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Parent.Name -match '^[a-p]{32}$' } }
     for ($i = 0; $i -lt 24 -and -not (& $folders); $i++) { Start-Sleep 5 }
     Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
     $look = & (Get-Module RMMToolkit.Browser) { $script:Browsers }
@@ -69,8 +69,16 @@ Check ($t.Errors -eq 0) 'no PowerShell errors'
 if ($opened.Count) {
     $web = @(Import-Csv (Join-Path $t.Dir 'browser.csv') -ErrorAction SilentlyContinue)
     $web | ForEach-Object { Write-Host "  $($_.Browser) [$($_.Profile)] $($_.Kind): $($_.Name) | from $($_.From), added $($_.Added), active $($_.Active)" }
-    $on = @(& $folders); $missed = @($on | Where-Object { @($web | ForEach-Object Id) -notcontains $_ })
-    if ($on) { Check (-not $missed) "every extension on the disk is listed ($($on.Count): $(@($web | ForEach-Object Browser | Select-Object -Unique) -join ', '))$(if ($missed) { ", missed: $($missed -join ', ')" })" }
+    # Left out on purpose: what a browser's own settings call a part of the browser (5, 10), and folders no profile knows, which nothing loads
+    $on = @(& $folders); $known = @($web | ForEach-Object { "$($_.Browser) $($_.Id)" }); $missed = @()
+    foreach ($m in $on) {
+        $id = $m.Directory.Parent.Name; $prof = $m.Directory.Parent.Parent.Parent.FullName; $of = @($look | Where-Object { $prof -like "*\$($_[1])\*" })[0][0]
+        if ($known -contains "$of $id") { continue }
+        $loc = @(foreach ($n in 'Secure Preferences', 'Preferences') { if (Test-Path "$prof\$n") { Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText("$prof\$n"))) 'extensions' 'settings' $id 'location' } }) | Where-Object { $null -ne $_ } | Select-Object -First 1
+        $what = "$of $id '$((Get-Content -Raw $m.FullName -Encoding UTF8 | ConvertFrom-Json).name)', $(if ($null -eq $loc) { 'in no settings' } else { "location $loc" })"
+        Write-Host "  not listed: $what"; if ($null -ne $loc -and $loc -notin 5, 10) { $missed += $what }
+    }
+    if ($on) { Check (-not $missed) "every extension on the disk is listed, except parts of the browsers ($($on.Count) folders, listed: $(@($web | Where-Object Kind -eq 'extension').Count))$(if ($missed) { ", missed: $($missed -join '; ')" })" }
     else { Write-Host 'SKIP  no browser brought an extension along this time' }
     Check (@($web | Where-Object Kind -eq 'unreadable').Count -eq 0) 'every profile could be read'
     Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' }).Count -eq 0) "nothing in a new browser stands out $(@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' } | ForEach-Object { $_.Title }) -join ' / ')"
