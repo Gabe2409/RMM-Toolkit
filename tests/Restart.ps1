@@ -79,6 +79,8 @@ if ($Step -eq 3) {
     foreach ($x in @('RMM-Cleanup.ps1', '-VerifyOnly'), @('RMM-Fix.ps1', '-VerifyOnly')) { $r = Invoke-Toolkit $x[0] $x[1]; Show-Bad $r; Check ($r.Exit -eq 0 -and $r.Result.Verdict -eq 'Green') "verify, $($x[0]): stays gone after the second restart (exit $($r.Exit), $($r.Result.Verdict))" }
     $t = Get-Title; Check ($t -match 'is gone') "window: finished ($t)"
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
-    Check (-not ("$($r.Result.Findings | ForEach-Object Title)" -match 'MeshAgent|TightVNC|System Helper|User Account Control')) 'scan: nothing left to report about any of it'
+    # That it ran here once is worth knowing and stays listed
+    $left = @($r.Result.Findings | Where-Object { $_.Title -match 'MeshAgent|TightVNC|System Helper|User Account Control' }); $left | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title)" }
+    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' }).Count -eq 0) 'scan: nothing left to report about any of it, except that it ran'
 }
 Complete-Test
