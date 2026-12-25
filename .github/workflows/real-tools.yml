@@ -42,11 +42,18 @@ jobs:
           - { key: pulseway,      source: 'winget:MMSOFTDesign.PCMonitorManager|choco:pulseway' }
           - { key: supremo,       source: 'winget:Nanosystems.Supremo|choco:supremo' }
           - { key: tightvnc,      source: 'choco:tightvnc|winget:GlavSoft.TightVNC', how: ', uninstall broken', args: '-BreakInstaller' }
+          - { key: tightvnc,      source: 'file:C:\own.msi', how: ', own installer', get: GlavSoft.TightVNC }
     env:
       RMMTK_THROWAWAY_PC: 'yes'
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }     # the tool under test must not find a token
+      - name: Fetch an installer, to test installing from a file
+        if: matrix.get
+        shell: powershell
+        run: |
+          winget download --id ${{ matrix.get }} --exact --source winget --download-directory C:\own --accept-source-agreements --accept-package-agreements
+          Get-ChildItem C:\own -Recurse -Filter *.msi | Select-Object -First 1 | Copy-Item -Destination C:\own.msi
       - name: Install, find, remove, compare
         shell: powershell
         run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}

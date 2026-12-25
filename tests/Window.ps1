@@ -4,7 +4,11 @@
     The whole job through the window, the way a technician does it: scan, preview,
     go offline, remove, verify. Takes the PC off the internet for about a minute.
     For THROW-AWAY Windows machines only.
+.PARAMETER KeepLink
+    For machines that are given up when they can't be reached: takes the gateway
+    away, which is what the window looks at, but keeps the connection itself.
 #>
+param([switch]$KeepLink)
 . (Join-Path $PSScriptRoot 'PcState.ps1')
 . (Join-Path $PSScriptRoot 'UseWindow.ps1')
 $ping = "$env:SystemRoot\System32\PING.EXE"
@@ -35,6 +39,10 @@ try {
         & $click 'BtnMain'
         $title = & $wait 'Disconnect this PC' 90
         Check ($title -match 'Disconnect this PC' -and (& $text 'BtnMain') -notmatch 'Remove') "window: no removal while online ($title)"
+        if ($KeepLink) {
+            $r = $routes | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } | Select-Object -First 1
+            foreach ($half in '0.0.0.0/1', '128.0.0.0/1') { New-NetRoute -DestinationPrefix $half -NextHop $r.NextHop -InterfaceIndex $r.InterfaceIndex -PolicyStore ActiveStore | Out-Null }
+        }
         foreach ($r in $routes) { Remove-NetRoute -DestinationPrefix $r.DestinationPrefix -NextHop $r.NextHop -InterfaceIndex $r.InterfaceIndex -Confirm:$false }
         $clock = [Diagnostics.Stopwatch]::StartNew(); $title = & $wait 'Ready to remove' 30
         Check ($title -match 'Ready to remove 2 items') "window: notices by itself that the PC is offline ($title, $([int]$clock.Elapsed.TotalSeconds) s)"

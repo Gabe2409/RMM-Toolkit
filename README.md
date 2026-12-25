@@ -173,8 +173,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 
 ### Tests
 
-GitHub Actions runs these on throw-away machines with Windows 11, Server 2022 and Server 2025. Only the first is
-safe on your own PC.
+GitHub Actions runs these on throw-away machines: Windows 11, Server 2022 and Server 2025 for the fake tools,
+Server 2025 for real tools and everyday software. Only the first test is safe on your own PC.
 
 | Test | What it does |
 |---|---|
@@ -196,7 +196,8 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 ## Limits
 
 - The removal of ScreenConnect is tested with look-alikes, not with the real client: its maker gives the
-  installer to customers only. Try it once with your own, see `tests\RealTool.ps1`.
+  installer to customers only. Try it once with your own on a spare PC or virtual machine, see
+  `tests\RealTool.ps1`.
 - Many tools keep no session log or delete it. An empty **Who connected** list is not proof.
 - Users who aren't signed in are read from a copy of their registry, which needs administrator rights. If
   that fails, the scan says so.
