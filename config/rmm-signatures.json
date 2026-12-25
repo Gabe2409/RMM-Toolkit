@@ -172,7 +172,7 @@
       "products": ["^Radmin Server"], "folders": ["%WINDIR%\\SysWOW64\\rserver30"], "regKeys": ["Radmin\\v3.0\\Server"] },
     { "name": "TightVNC", "key": "tightvnc", "kind": "remote",
       "names": ["^TightVNC"], "services": ["^tvnserver", "^TightVNC"], "processes": ["^tvnserver"], "paths": ["\\\\TightVNC\\\\"],
-      "signers": ["^(OOO )?GlavSoft"], "products": ["^TightVNC"], "folders": ["TightVNC"], "regKeys": ["TightVNC", "GlavSoft LLC."],
+      "signers": ["^(OOO )?GlavSoft"], "products": ["^TightVNC"], "folders": ["TightVNC", "TightVNC2-Logs"], "regKeys": ["TightVNC", "GlavSoft LLC."],
       "serverFiles": ["tvnserver.exe"] },
     { "name": "UltraVNC", "key": "ultravnc", "kind": "remote",
       "names": ["^UltraVNC"], "services": ["^uvnc_service", "^UltraVNC"], "processes": ["^winvnc\\.", "^uvnc_"],
