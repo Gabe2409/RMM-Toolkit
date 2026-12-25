@@ -898,12 +898,12 @@ function Set-SiteNotification([string]$File, [string]$Site, [int]$From, [int]$To
     # 1 = allowed, 2 = blocked. One digit in the browser's settings; everything else stays byte for byte as it is.
     $why = Test-FixFile $File; if ($why) { throw "left alone: $why" }
     $enc = [Text.Encoding]::GetEncoding(28591)
-    $text = [IO.File]::ReadAllText($File, $enc)
+    $text = $enc.GetString([IO.File]::ReadAllBytes($File))
     $new = Edit-JsonNumber -Text $text -Path 'profile', 'content_settings', 'exceptions', 'notifications', $Site, 'setting' -From "$From" -To "$To"
     if (-not $new) { throw "the browser's settings changed meanwhile" }
     # Written next to it and swapped, so that a power cut leaves either the old or the new file. The swap keeps owner and permissions.
     $tmp = "$File.rmmtk"
-    try { [IO.File]::WriteAllText($tmp, $new, $enc); [IO.File]::Replace($tmp, $File, [NullString]::Value) } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+    try { [IO.File]::WriteAllBytes($tmp, $enc.GetBytes($new)); [IO.File]::Replace($tmp, $File, [NullString]::Value) } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
 function Invoke-Fix {
