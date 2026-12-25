@@ -37,7 +37,7 @@ if ($step -eq 0) {
     if ($only.Count -and $only -notcontains 'restart') { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
     $step = 1
 }
-$code = Run "restart-$step" @("$kit\tests\Restart.ps1", '-Step', "$step")
+$code = Run "restart-$step" @("$kit\tests\Run-Guarded.ps1", 'Restart.ps1', '-Step', "$step")
 if ($code) { 'x' | Set-Content C:\bad.txt }       # go on: one round shows as much as possible
 if ($step -ge 3) { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
 [IO.File]::WriteAllText('C:\step.txt', "$($step + 1)")
