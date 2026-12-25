@@ -42,6 +42,7 @@
 
 .PARAMETER VerifyOnly
     Make no changes; rescan and report whether any ScreenConnect remains.
+    With -ClientId, only whether those clients are gone.
     Run this after the offline reboot.
 
 .PARAMETER SkipEvidenceArchive
@@ -81,6 +82,14 @@ Initialize-Removal -DryRun ($DryRun -or $VerifyOnly) -Force ([bool]$Force) -Evid
 try { $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $PSScriptRoot 'config') }
 catch { Write-TriageLog "Config error: $($_.Exception.Message) Fix the config files. Nothing was changed." -Level ERROR; exit 13 }
 
+# Split on commas too: powershell.exe -File passes "-ClientId a,b" as one string
+$ClientId = @($ClientId | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.ToLower().Trim('(',')',' ') } | Where-Object { $_ })
+# A rebranded client's folders are only recognisable by its ID, also after the client itself is gone
+$script:KnownIds = $ClientId
+if ($VerifyOnly -and -not $ClientId) {
+    $script:KnownIds = @(Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun } | ForEach-Object { Get-Prop $_ 'Targets' } | Where-Object { $_ -match '^sc:[0-9a-f\-]+$' } | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
+}
+
 function Get-ScreenConnectState {
     # Everything ScreenConnect-related on the box, as one object (read-only).
     # Throws when Windows can't list services or programs: an empty list must never read as "clean".
@@ -89,7 +98,7 @@ function Get-ScreenConnectState {
     $all   = @(Get-ProcessInventory)
     $inst  = @(Get-ScreenConnectInstances -Services $svc -Processes $all)
     # Rebranded clients don't say ScreenConnect anywhere, so their client ID and folder count as well
-    $ids   = @($inst | ForEach-Object { $_.ClientId } | Where-Object { $_ })
+    $ids   = @(@($inst | ForEach-Object { $_.ClientId }) + $script:KnownIds | Where-Object { $_ } | Select-Object -Unique)
     $homes = @($inst | ForEach-Object { $_.InstallFolder } | Where-Object { $_ -and (Test-ScreenConnectFolderName $_ $ids) })
     $mine  = { param($text) $text -match 'ScreenConnect' -or ($ids -and (Test-InScope $text $ids)) }
     $procs = @($all | Where-Object { $p = $_; $p.Name -match '^ScreenConnect\.' -or (& $mine $p.ExecutablePath) -or @($homes | Where-Object { $p.ExecutablePath -like "$([Management.Automation.WildcardPattern]::Escape($_))\*" }).Count })
@@ -132,7 +141,8 @@ $trustedHosts = @($cfg.Watchlist.trustedTenantHosts)
 
 if ($VerifyOnly) {
     # Trusted (own MSP) instances are expected to stay; -IncludeTrusted verifies they are gone too
-    $kept = if ($IncludeTrusted) { @() } else { @($before.Instances | Where-Object { Test-HostListed $_.CallbackHost $trustedHosts -Trusted }) }
+    # With -ClientId only those are expected to be gone: the technician left the others on purpose
+    $kept = if ($ClientId) { @($before.Instances | Where-Object { $ClientId -notcontains (Get-InstanceKey $_) }) } elseif ($IncludeTrusted) { @() } else { @($before.Instances | Where-Object { Test-HostListed $_.CallbackHost $trustedHosts -Trusted }) }
     $rem = @(Write-VerificationReport $before 'Verification' $kept)
     $text = @("SCREENCONNECT VERIFICATION - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
               "Result: $(if ($rem.Count) { 'FAIL - items remain' } else { 'PASS - nothing remains' })", '') + @($rem | ForEach-Object { "  $_" })
@@ -140,14 +150,12 @@ if ($VerifyOnly) {
     $next = if ($rem.Count) { 'Items remain: run the removal again while offline, reboot, then verify.', 'Cleanup' } else { 'Clean: ScreenConnect is gone. Scan once more, then reconnect the network.', 'Triage' }
     Write-ToolkitResult -Folder $out -Tool Verify -ExitCode ([int][bool]$rem.Count) -Verdict $(if ($rem.Count) { 'Red' } else { 'Green' }) `
         -Instances $before.Instances -TrustedHosts $trustedHosts -Findings @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) `
-        -Targets @('sc:*') -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'verification.txt')
+        -Targets $(if ($ClientId) { @($ClientId | ForEach-Object { "sc:$_" }) } else { 'sc:*' }) -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'verification.txt')
     if ($rem.Count) { exit 1 } else { exit 0 }
 }
 
 $targets = @()
 if ($ClientId) {
-    # Split on commas too: powershell.exe -File passes "-ClientId a,b" as one string
-    $ClientId = @($ClientId | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.ToLower().Trim('(',')',' ') } | Where-Object { $_ })
     $targets  = @($before.Instances | Where-Object { $ClientId -contains (Get-InstanceKey $_) })
     $known    = @($before.Instances | ForEach-Object { Get-InstanceKey $_ })
     $missing  = @($ClientId | Where-Object { $known -notcontains $_ })
@@ -176,6 +184,8 @@ if ($survivors -and -not $ClientId) {
     Write-TriageLog 'No instance is in scope and other ScreenConnect instances exist; refusing to clean unscoped remnants. Nothing was changed.' -Level ERROR
     exit 12
 }
+
+$script:KnownIds = $ClientId
 
 # What this run covers, for the window: each client it may touch, or everything when no other client stays
 $covers = @($ClientId | ForEach-Object { "sc:$_" }) + @(if (-not $survivors) { 'sc:*' })

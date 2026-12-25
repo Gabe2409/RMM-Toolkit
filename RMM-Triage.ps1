@@ -9,7 +9,7 @@
     or modify anything. It looks at:
       - ScreenConnect clients (also rebranded ones and support sessions without
         a service) and where they connect to
-      - 70 other remote tools in depth and 170 less common ones by name;
+      - Almost 70 other remote tools in depth and 175 less common ones by name;
         renamed copies are recognised by the file's own signature
       - Who connected: session history of ScreenConnect, AnyDesk, TeamViewer,
         RustDesk, Splashtop and Remote Desktop

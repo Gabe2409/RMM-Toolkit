@@ -150,6 +150,8 @@ $c1.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c1.Exit -eq 0 -and $c1.Errors -eq 0) 'SC removal: clean result'
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)' -ErrorAction SilentlyContinue) -and -not (Test-Path $scDir) -and $p1.HasExited) 'SC removal: service, folder and program gone'
 Check ((Get-Service 'Support Helper (fedcba9876543210)') -and (Test-Path $rbDir)) 'SC removal: the other client was left alone'
+$v0 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly -ClientId 0123456789abcdef'
+Check ($v0.Exit -eq 0 -and $v0.Errors -eq 0) 'SC verify: a client left on purpose does not fail the check'
 $c1b = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId fedcba9876543210 -Force'
 Check ($c1b.Exit -eq 0 -and -not (Test-Path $rbDir) -and -not (Get-Service 'Support Helper (fedcba9876543210)' -ErrorAction SilentlyContinue)) 'SC removal: rebranded client gone'
 

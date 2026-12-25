@@ -211,7 +211,7 @@
             <Border x:Name="LsaBox" DockPanel.Dock="Bottom" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
               <CheckBox x:Name="ChkLsa" Content="Also remove the ScreenConnect sign-in component (backed up first)"/>
             </Border>
-            <ListBox x:Name="LstTools" Style="{StaticResource List}">
+            <ListBox x:Name="LstTools" Margin="0,0,0,7" Style="{StaticResource List}">
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <Grid>
@@ -255,7 +255,7 @@
               </DockPanel>
             </Border>
             <Grid>
-              <ListBox x:Name="LstFind" Style="{StaticResource List}">
+              <ListBox x:Name="LstFind" Margin="0,0,0,7" Style="{StaticResource List}">
                 <ListBox.ItemTemplate>
                   <DataTemplate>
                     <Grid>
@@ -281,7 +281,7 @@
             <Border DockPanel.Dock="Top" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
               <TextBlock x:Name="TxtWho" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
             </Border>
-            <ListBox x:Name="LstWho" Style="{StaticResource List}">
+            <ListBox x:Name="LstWho" Margin="0,0,0,7" Style="{StaticResource List}">
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <Grid>

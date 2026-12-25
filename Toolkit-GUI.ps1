@@ -322,7 +322,9 @@ function Invoke-Step([string]$Action) {
         }
         'Verify' {
             $keys = @($script:guide.Cleaned)
-            if (-not $keys -or @($keys | Where-Object { $_ -like 'sc:*' })) { Add-Job 'Verify' 5 'Checking ScreenConnect' 'Changes nothing.' 'ScreenConnect-Cleanup.ps1' '-VerifyOnly' }
+            # Clients left on purpose must not fail the check, so name the removed ones unless all had to go
+            $ids = if ($keys -and $keys -notcontains 'sc:*') { @($keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }) -join ',' }
+            if (-not $keys -or @($keys | Where-Object { $_ -like 'sc:*' })) { Add-Job 'Verify' 5 'Checking ScreenConnect' 'Changes nothing.' 'ScreenConnect-Cleanup.ps1' "-VerifyOnly$(if ($ids) { ' -ClientId ' + $ids })" }
             if (@($keys | Where-Object { $_ -notlike 'sc:*' })) { Add-Job 'Verify' 5 'Checking the other tools' 'Changes nothing.' 'RMM-Cleanup.ps1' "-VerifyOnly -Tool $(@($keys | Where-Object { $_ -notlike 'sc:*' }) -join ',') -IncludeTrusted" }
             Start-Next
         }

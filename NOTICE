@@ -5,7 +5,7 @@ install folders and signing companies) are derived from:
 
     LOLRMM  -  https://lolrmm.io  -  https://github.com/magicsword-io/LOLRMM
     Licensed under the Apache License, Version 2.0
-    https://www.apache.org/licenses/LICENSE-2.0
+    Full text: licenses/LOLRMM-Apache-2.0.txt
     Changes: reduced to names, filtered for false positives, converted to this toolkit's format.
 
 Log and configuration formats used to read remote sessions and controller addresses follow the
