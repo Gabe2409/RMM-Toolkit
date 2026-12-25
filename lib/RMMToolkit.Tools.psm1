@@ -1,0 +1,541 @@
+#Requires -Version 5.1
+<#
+    RMMToolkit.Tools.psm1
+    ---------------------
+    Which remote-access tools are on this PC, how sure we are, where they
+    connect to and who used them. READ-ONLY, shared by the scan and the
+    cleanup scripts so both always mean the same thing by "a tool".
+
+    Needs RMMToolkit.Common.psm1 to be imported first.
+#>
+
+Set-StrictMode -Version 2.0
+
+# ---------------------------------------------------------------------------
+# Snapshot: one read of everything a tool can hide in
+# ---------------------------------------------------------------------------
+
+function Get-ToolSnapshotWork {
+    # Collectors for Invoke-ParallelCollect. The scan adds its own to this list.
+    [ordered]@{
+        Services    = { Get-ServiceInventory }
+        Processes   = { Get-ProcessInventory }
+        Uninstall   = { Get-UninstallEntries }
+        Msi         = { Get-MsiProductRegistrations }
+        Tasks       = { Get-ScheduledTaskInventory }
+        RunKeys     = { Get-RunKeyEntries }
+        Startup     = { Get-StartupFolderEntries }
+        Connections = { Get-ConnectionInventory }
+    }
+}
+
+function New-ToolSnapshot {
+    param([Parameter(Mandatory)]$Collected, $Files = @())
+    $h = [ordered]@{}
+    foreach ($k in (Get-ToolSnapshotWork).Keys) { $h[$k] = @($Collected.Data[$k]) }
+    $h['Files']  = @($Files)                # loose programs in Downloads, Desktop, Temp... (full paths)
+    $h['Errors'] = $Collected.Errors
+    [pscustomobject]$h
+}
+
+function Get-ToolSnapshot {
+    # For the cleanup scripts: read everything now. Loose files are looked for only in the usual places.
+    param([Parameter(Mandatory)][string]$LibPath)
+    $mods = @((Join-Path $LibPath 'RMMToolkit.Common.psm1'), (Join-Path $LibPath 'RMMToolkit.Tools.psm1'))
+    $work = Get-ToolSnapshotWork
+    $work['Loose'] = { Get-LooseProgramPaths }
+    $c = Invoke-ParallelCollect -Work $work -Modules $mods
+    New-ToolSnapshot -Collected $c -Files @($c.Data['Loose'])
+}
+
+function Get-LooseProgramPaths {
+    # Programs users run straight from a download, where portable remote tools live
+    $roots = @(foreach ($u in (Get-UserProfileFolders)) { 'Downloads', 'Desktop', 'Documents', 'AppData\Local\Temp' | ForEach-Object { Join-Path $u $_ } }) + @('C:\Users\Public')
+    $s = Invoke-FileSweep -Roots $roots -ProgramNames @('\.(exe|msi|com|scr)$') -Since ([datetime]::MaxValue) -Depth 3 -MaxFolders 8000 -MaxSeconds 30
+    $s.DropPrograms | ForEach-Object { $_.FullName }
+}
+
+# ---------------------------------------------------------------------------
+# What is this program?
+# ---------------------------------------------------------------------------
+
+function Get-ProgramVendor {
+    <#
+        Says which remote tool a program file is. The file's own signature and
+        product name win over its file name: they survive renaming, and they stop
+        an unrelated program that happens to share a name from being reported.
+    #>
+    param([string]$Path, [Parameter(Mandatory)]$Index, [Parameter(Mandatory)][scriptblock]$Identity, [switch]$NameOnly)
+    if (-not $Path) { return $null }
+    $leaf = ($Path -split '\\')[-1]
+    $byName = Find-RmmVendor -Signatures $Index -Text $leaf -Field processes
+    $byPath = Find-RmmVendor -Signatures $Index -Text $Path -Field paths
+    $id = $null
+    if (-not $NameOnly -or $byName -or $byPath) { $id = & $Identity $Path }
+    $byFile = $null
+    if ($id) {
+        # A viewer lets this PC look at others, not the other way round
+        if ("$($id.Product) $($id.Description)" -match '\bViewer\b' -and "$($id.Product) $($id.Description)" -notmatch 'Server|Host|Service') { return $null }
+        $byFile = Find-RmmVendor -Signatures $Index -Text $id.Signer -Field signers
+        if (-not $byFile) { $byFile = Find-RmmVendor -Signatures $Index -Text @($id.Product, $id.Description) -Field products }
+        if (-not $byFile) { $byFile = Find-RmmVendor -Signatures $Index -Text $id.OriginalName -Field processes }
+    }
+    if ($byFile) {
+        # Installers and custom clients keep the product name in the file name or folder; a renamed copy keeps neither
+        $sameName = @($byName, $byPath | Where-Object { $_ -and $_.key -eq $byFile.key }).Count -gt 0
+        if (-not $sameName) { $sameName = [bool](Find-RmmVendor -Signatures ([pscustomobject]@{ vendors = @($byFile) }) -Text ($leaf -replace '[_\-.]', ' ') -Field names) }
+        return [pscustomobject]@{ Vendor = $byFile; How = 'file'; Renamed = -not $sameName; Identity = $id }
+    }
+    if ($byPath) { return [pscustomobject]@{ Vendor = $byPath; How = 'folder'; Renamed = $false; Identity = $id } }
+    if ($byName) {
+        # Only the file name matches, but the file says it is someone else's product: not this tool
+        if ($id -and $id.Signer -and $id.Product -and (Get-Prop $byName 'products')) { return $null }
+        return [pscustomobject]@{ Vendor = $byName; How = 'name'; Renamed = $false; Identity = $id }
+    }
+    return $null
+}
+
+function New-ToolRecord {
+    param([string]$Key, [string]$Name, [string]$Kind, [string]$Source, [string]$Note)
+    [pscustomobject][ordered]@{
+        Key = $Key; Name = $Name; Kind = $Kind; Source = $Source; Note = $Note
+        Removable = ($Source -eq 'known' -and $Key -ne 'screenconnect')
+        Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false
+        InstalledOn = $null; Signer = ''; Controller = ''; SafeMode = $false
+        Services = (New-Object System.Collections.Generic.List[object]); Processes = (New-Object System.Collections.Generic.List[object])
+        Uninstall = (New-Object System.Collections.Generic.List[object]); Msi = (New-Object System.Collections.Generic.List[object])
+        Tasks = (New-Object System.Collections.Generic.List[object]); RunKeys = (New-Object System.Collections.Generic.List[object])
+        Startup = (New-Object System.Collections.Generic.List[object]); Folders = (New-Object System.Collections.Generic.List[string])
+        Files = (New-Object System.Collections.Generic.List[string]); Connections = (New-Object System.Collections.Generic.List[object])
+    }
+}
+
+function Test-UserWritablePath { param([string]$Path) return [bool]$Path -and $Path -match '^[A-Za-z]:\\' -and -not (Test-StandardPath $Path) -and $Path -notmatch '^[A-Za-z]:\\ProgramData\\(ScreenConnect|chocolatey)\\' }
+
+function Resolve-RemoteTools {
+    <#
+        Turns a snapshot into one record per remote tool, with everything that
+        belongs to it. Pure apart from -Identity (reads a file's signer), so it
+        is unit tested with made-up snapshots.
+    #>
+    param(
+        [Parameter(Mandatory)]$Snapshot,
+        [Parameter(Mandatory)]$Index,
+        $Catalog = $null,
+        $Folders = @(),                       # from Find-ToolFolders
+        [string[]]$TrustedTools = @(),
+        [scriptblock]$Identity = { param($p) Get-FileIdentity $p }
+    )
+    $tools = [ordered]@{}
+    $rec = {
+        param($v, $c)
+        $key = if ($v) { $v.key } else { 'other:' + ($c.name -replace '[^\w]+', '-').Trim('-').ToLowerInvariant() }
+        if (-not $tools.Contains($key)) {
+            $tools[$key] = if ($v) { New-ToolRecord $key $v.name $v.kind 'known' ([string](Get-Prop $v 'note')) } else { New-ToolRecord $key $c.name 'remote' 'catalog' 'Less common tool from the LOLRMM list. Remove it with its own uninstaller.' }
+        }
+        $tools[$key]
+    }
+    $see = {
+        # Facts that come with a program file
+        param($t, $hit, $path)
+        if ($hit.Renamed) { $t.Renamed = $true }
+        if ($hit.How -ne 'name') { $t.Certain = $true }
+        if ($path -and (Test-UserWritablePath $path)) {
+            $t.UserWritable = $true
+            if ($hit.How -eq 'file' -and -not $t.Files.Contains($path)) { $t.Files.Add($path) }    # cleanup moves these; other places are the uninstaller's job
+        }
+        if ($hit.Identity) {
+            if ($hit.Identity.Signer -and -not $t.Signer) { $t.Signer = $hit.Identity.Signer }
+            if ($hit.Identity.Created -and (-not $t.InstalledOn -or $hit.Identity.Created -lt $t.InstalledOn)) { $t.InstalledOn = $hit.Identity.Created }
+        }
+    }
+    # Windows' own programs are looked at by name only: hundreds of files, none of them a renamed remote tool
+    $system = '^[A-Za-z]:\\Windows\\(System32|SysWOW64|WinSxS|SystemApps|servicing|Microsoft\.NET|ImmersiveControlPanel|UUS)\\'
+
+    foreach ($s in $Snapshot.Services) {
+        $path = Get-CommandTargetPath $s.PathName
+        $hit = Get-ProgramVendor -Path $path -Index $Index -Identity $Identity -NameOnly:($path -match $system)
+        $v = if ($hit) { $hit.Vendor } else { Find-RmmVendor -Signatures $Index -Text @($s.Name, $s.DisplayName) -Field services }
+        $c = if (-not $v) { Find-CatalogTool $Catalog -Program ($path -split '\\')[-1] -Service $s.Name } else { $null }
+        if (-not $v -and -not $c) { continue }
+        $t = & $rec $v $c
+        $t.Services.Add($s); $t.Installed = $true; $t.Certain = $true
+        if ($s.State -eq 'Running') { $t.Running = $true }
+        if ($hit) { & $see $t $hit $path }
+    }
+    $pids = @{}
+    foreach ($p in $Snapshot.Processes) {
+        $path = if ($p.ExecutablePath) { $p.ExecutablePath } else { $p.Name }
+        $hit = Get-ProgramVendor -Path $path -Index $Index -Identity $Identity -NameOnly:($path -match $system -or $path -notmatch '\\')
+        $c = if (-not $hit) { Find-CatalogTool $Catalog -Program $p.Name } else { $null }
+        if (-not $hit -and -not $c) { continue }
+        $t = & $rec $(if ($hit) { $hit.Vendor }) $c
+        $t.Processes.Add($p); $t.Running = $true; $pids[[int]$p.ProcessId] = $t
+        if ($hit) { & $see $t $hit $path }
+    }
+    foreach ($n in $Snapshot.Connections) {
+        $owner = [int]$n.OwningProcess
+        if ($pids.ContainsKey($owner)) { $pids[$owner].Connections.Add($n) }
+    }
+    foreach ($u in $Snapshot.Uninstall) {
+        if (-not $u.DisplayName -or $u.DisplayName -match '\bViewer\b') { continue }
+        $v = Find-RmmVendor -Signatures $Index -Text $u.DisplayName -Field names
+        if (-not $v) { $v = Find-RmmVendor -Signatures $Index -Text $u.Publisher -Field signers }
+        $c = if (-not $v) { Find-CatalogTool $Catalog -DisplayName $u.DisplayName } else { $null }
+        if (-not $v -and -not $c) { continue }
+        $t = & $rec $v $c
+        $t.Uninstall.Add($u); $t.Installed = $true; $t.Certain = $true
+        if ($u.InstallDate -and (-not $t.InstalledOn -or $u.InstallDate -lt $t.InstalledOn.Date)) { $t.InstalledOn = $u.InstallDate }
+    }
+    foreach ($m in $Snapshot.Msi) {
+        if ($m.ProductName -match '\bViewer\b') { continue }
+        $v = Find-RmmVendor -Signatures $Index -Text $m.ProductName -Field names
+        if ($v) { $t = & $rec $v $null; $t.Msi.Add($m); $t.Installed = $true; $t.Certain = $true }
+    }
+    foreach ($e in @(@($Snapshot.RunKeys | ForEach-Object { ,@('RunKeys', $_, $_.Command) }) + @($Snapshot.Startup | ForEach-Object { ,@('Startup', $_, $(if ($_.Target) { $_.Target } else { '"' + $_.Location + '\' + $_.Name + '"' })) }) +
+            @($Snapshot.Tasks | ForEach-Object { foreach ($a in ($_.Actions -split ' \|\| ')) { ,@('Tasks', $_, $a) } }))) {
+        $path = Get-CommandTargetPath $e[2]
+        $hit = Get-ProgramVendor -Path $path -Index $Index -Identity $Identity -NameOnly:($path -match $system -or $path -notmatch '\\')
+        if (-not $hit) { continue }
+        $t = & $rec $hit.Vendor $null
+        if (-not $t.($e[0]).Contains($e[1])) { $t.($e[0]).Add($e[1]) }
+        & $see $t $hit $path
+        if ($hit.Identity) { $t.Installed = $true }     # the program it starts really exists
+    }
+    foreach ($f in $Snapshot.Files) {
+        $hit = Get-ProgramVendor -Path $f -Index $Index -Identity $Identity
+        if (-not $hit -or $hit.How -eq 'folder') { continue }
+        $t = & $rec $hit.Vendor $null
+        if (-not $t.Files.Contains($f)) { $t.Files.Add($f) }
+        if ($hit.Renamed) { $t.Renamed = $true }
+        if ($hit.How -eq 'file') { $t.Certain = $true }
+        if ($hit.Identity -and -not $t.Signer) { $t.Signer = $hit.Identity.Signer }
+        if ($hit.Identity -and -not $t.InstalledOn) { $t.InstalledOn = $hit.Identity.Created }
+    }
+    foreach ($d in $Folders) {
+        $v = $Index.Vendors | Where-Object { $_.key -eq $d.Key } | Select-Object -First 1
+        if ($v) { (& $rec $v $null).Folders.Add($d.Path) }
+    }
+    foreach ($t in $tools.Values) {
+        $t.Trusted = $TrustedTools -contains $t.Key
+        # Hidden = installed, but no entry at all in the installed-programs list. One visible entry is enough: many
+        # products register helper packages that are hidden by design.
+        $visible = @($t.Uninstall | Where-Object { -not $_.SystemComponent }).Count
+        $t.Hidden = -not $visible -and ($t.Uninstall.Count -gt 0 -or $t.Msi.Count -gt 0)
+    }
+    $tools.Values
+}
+
+function Get-ToolRemains {
+    # Pure: one line per thing that is still there, for previews, verification and reports
+    param([Parameter(Mandatory)]$Tool)
+    foreach ($x in $Tool.Services)  { "Service: $($x.Name) [$($x.State)]" }
+    foreach ($x in $Tool.Processes) { "Running program: $($x.Name) (PID $($x.ProcessId))" }
+    foreach ($x in $Tool.Uninstall) { "Installed program: $($x.DisplayName)$(if ($x.SystemComponent) { ' (hidden)' })" }
+    foreach ($x in $Tool.Msi)       { if (@($Tool.Uninstall | Where-Object { $_.KeyName -ieq $x.ProductCode }).Count -eq 0) { "Installer registration: $($x.ProductName) $($x.ProductCode)" } }
+    foreach ($x in $Tool.Tasks)     { "Scheduled task: $($x.TaskPath)$($x.TaskName)" }
+    foreach ($x in $Tool.RunKeys)   { "Startup entry: $($x.Location)\$($x.Name)" }
+    foreach ($x in $Tool.Startup)   { "Startup item: $($x.Location)\$($x.Name)" }
+    foreach ($x in $Tool.Folders)   { "Folder: $x" }
+    foreach ($x in $Tool.Files)     { "Program file: $x" }
+}
+
+# ---------------------------------------------------------------------------
+# Folders. Only names from rmm-signatures.json, only in known parents.
+# ---------------------------------------------------------------------------
+
+function Get-ToolFolderParents {
+    $p = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}, "$env:ProgramData", "$env:SystemRoot\Temp", "$env:SystemRoot\SystemTemp")
+    $profiles = @("$env:SystemRoot\System32\config\systemprofile", "$env:SystemRoot\SysWOW64\config\systemprofile", "$env:SystemRoot\ServiceProfiles\LocalService", "$env:SystemRoot\ServiceProfiles\NetworkService") + @(Get-UserProfileFolders)
+    foreach ($u in $profiles) { $p += 'AppData\Local', 'AppData\Roaming', 'AppData\Local\Programs', 'AppData\Local\Temp' | ForEach-Object { Join-Path $u $_ } }
+    $p | Where-Object { $_ } | Select-Object -Unique
+}
+
+function Test-ToolFolderMatch {
+    # Pure safety rule: does this folder match one of the vendor's own folder names, directly inside a known parent?
+    param([string]$Path, [string[]]$Rules, [string[]]$Parents, [string]$WinDir = $env:SystemRoot)
+    $Path = $Path.TrimEnd('\')
+    if ($Path -match '(^|\\)\.{1,2}(\\|$)' -or $Path -match '[*?]') { return $false }
+    foreach ($r in $Rules) {
+        if (-not $r -or -not (Test-CleanupFolderRule $r)) { continue }
+        if ($r -match '^%WINDIR%\\(.+)$') { if ($Path -ieq "$WinDir\$($Matches[1])") { return $true }; continue }
+        foreach ($p in $Parents) {
+            $pre = $p.TrimEnd('\') + '\'
+            if (-not $Path.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $rest = $Path.Substring($pre.Length)
+            if (($rest -split '\\').Count -eq ($r -split '\\').Count -and $rest -like $r) { return $true }
+        }
+    }
+    return $false
+}
+
+function Find-ToolFolders {
+    # Vendor folders that exist, whether or not the tool is still installed
+    param([Parameter(Mandatory)]$Index, [string[]]$Parents = @(Get-ToolFolderParents))
+    $children = @{}
+    $list = {
+        param($dir)
+        if (-not $children.ContainsKey($dir)) { $children[$dir] = @(try { [IO.Directory]::GetDirectories($dir) | ForEach-Object { ($_ -split '\\')[-1] } } catch { }) }
+        $children[$dir]
+    }
+    foreach ($v in $Index.Vendors) {
+        foreach ($r in @(Get-Prop $v 'folders' | Where-Object { $_ })) {
+            if ($r -match '^%WINDIR%\\(.+)$') { $d = "$env:SystemRoot\$($Matches[1])"; if ([IO.Directory]::Exists($d)) { [pscustomobject]@{ Key = $v.key; Path = $d } }; continue }
+            $ix = $r.LastIndexOf('\'); $sub = if ($ix -gt 0) { $r.Substring(0, $ix) } else { '' }; $leaf = $r.Substring($ix + 1)
+            foreach ($p in $Parents) {
+                $dir = if ($sub) { "$p\$sub" } else { $p }
+                foreach ($n in (& $list $dir)) { if ($n -like $leaf) { [pscustomobject]@{ Key = $v.key; Path = "$dir\$n" } } }
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Rating
+# ---------------------------------------------------------------------------
+
+function Get-ToolRating {
+    <#
+        Pure decision: how worrying is this tool? A remote tool on its own is a
+        question for the customer (Medium). It becomes High when something shows
+        it was meant to go unnoticed, or that it came with others.
+    #>
+    param([Parameter(Mandatory)]$Tool, [datetime]$Since, [string[]]$KnownBadHosts = @(), [bool]$Company = $false)
+    $recent = $Tool.InstalledOn -and $Tool.InstalledOn -ge $Since.Date
+    $active = $Tool.Running -or $Tool.Installed
+    $why = New-Object System.Collections.Generic.List[string]
+    $sev = 'Low'
+    if ($active) { $sev = 'Medium'; $why.Add($(if ($Tool.Running) { 'running now' } else { 'installed' })) }
+    elseif ($Tool.Files.Count) { $why.Add('downloaded, not installed'); if ($recent) { $sev = 'Medium' } }
+    else { $why.Add('leftovers only: the tool itself is gone') }
+    if ($recent) { $why.Add("arrived $($Tool.InstalledOn.ToString('yyyy-MM-dd'))") }
+    if ($Tool.Source -eq 'catalog') { if (-not ($recent -and $active)) { $sev = 'Low' } }
+    elseif ($Tool.Trusted -and -not $Tool.Renamed) { $sev = 'Info'; $why.Add('on your trusted list') }
+    else {
+        if ($Tool.UserWritable -and $active) { $why.Add('runs from a folder any program can write to'); if ($recent) { $sev = 'High' } }
+        if ($Company -and $recent -and $active) { $why.Add('arrived together with another remote tool'); $sev = 'High' }
+        if ($Tool.Hidden -and $active) { $why.Add('hidden from the installed-programs list'); $sev = 'High' }
+    }
+    if ($Tool.Renamed) { $why.Add('renamed: the file claims to be something else'); $sev = 'High' }
+    if ($Tool.Controller -and (@($Tool.Controller -split '[,\s]+' | Where-Object { $_ -and (Test-HostListed ($_ -replace '^\w+://', '' -replace '[:/].*$', '') $KnownBadHosts) }).Count)) { $why.Add('controlled from a known-bad address'); $sev = 'High' }
+    if ($Tool.SafeMode) { $why.Add('also starts in Safe Mode') }
+    [pscustomobject]@{ Severity = $sev; Why = $why -join ', '; Recent = [bool]$recent }
+}
+
+# ---------------------------------------------------------------------------
+# Who controls it: the address or account a tool reports to
+# ---------------------------------------------------------------------------
+
+function ConvertFrom-ToolConfig {
+    # Pure: picks the controlling address/account out of a tool's own settings text
+    param([Parameter(Mandatory)][string]$Key, [AllowEmptyString()][string]$Text)
+    $pattern = switch ($Key) {
+        'rustdesk'   { '(?m)^\s*(?:custom-rendezvous-server|relay-server|api-server)\s*=\s*[''"]([^''"\r\n]+)[''"]' }
+        'meshagent'  { '(?m)^\s*MeshServer\s*=\s*(\S+)' }
+        'netsupport' { '(?mi)^\s*(?:Secondary)?Gateway(?:Address)?\s*=\s*([^\s;]+\.[^\s;]+)' }
+        'simplehelp' { '(?i)<ConnectTo[^>]*>\s*([^<\s][^<]*?)\s*<|(?i)<ConnectTo[^>]*?(?:value|address|url)\s*=\s*"([^"]+)"' }
+        default      { return '' }
+    }
+    $found = foreach ($m in [regex]::Matches($Text, $pattern)) { @($m.Groups[1].Value, $(if ($m.Groups.Count -gt 2) { $m.Groups[2].Value })) | Where-Object { $_ } }
+    return (@($found | Select-Object -Unique) -join ', ')
+}
+
+function Get-ToolController {
+    param([Parameter(Mandatory)]$Tool)
+    $read = {
+        param($files)
+        foreach ($f in ($files | Where-Object { $_ } | Select-Object -Unique)) {
+            try { if ([IO.File]::Exists($f)) { $v = ConvertFrom-ToolConfig $Tool.Key ([IO.File]::ReadAllText($f)); if ($v) { $v } } } catch { }
+        }
+    }
+    $near = @($Tool.Services | ForEach-Object { Get-CommandTargetPath $_.PathName }) + @($Tool.Processes | ForEach-Object { $_.ExecutablePath }) | Where-Object { $_ -and $_ -match '\\' } | ForEach-Object { $_.Substring(0, $_.LastIndexOf('\')) } | Select-Object -Unique
+    $reg = { param($path, $names) foreach ($r in "SOFTWARE\$path", "SOFTWARE\WOW6432Node\$path") { $v = Get-RegValues HKLM $r; if ($v) { foreach ($n in $names) { if ($v[$n]) { [string]$v[$n] } } } } }
+    $out = switch ($Tool.Key) {
+        'rustdesk'    { & $read (@(Get-UserProfileFolders) + "$env:SystemRoot\ServiceProfiles\LocalService" | ForEach-Object { "$_\AppData\Roaming\RustDesk\config\RustDesk2.toml" }) }
+        'meshagent'   { & $read ($near | ForEach-Object { "$_\MeshAgent.msh" }); foreach ($k in (Get-RegSubKeyNames HKLM 'SOFTWARE\Open Source')) { & $reg "Open Source\$k" @('MeshServerUrl') } }
+        'netsupport'  { & $read ($near | ForEach-Object { "$_\client32.ini" }) }
+        'simplehelp'  { & $read (@($Tool.Folders) + @("$env:ProgramData\JWrapper-Remote Access") | ForEach-Object { "$_\JWAppsSharedConfig\serviceconfig.xml" }) }
+        'tacticalrmm' { & $reg 'TacticalRMM' @('BaseURL', 'ApiURL') }
+        'atera'       { & $reg 'ATERA Networks\AlphaAgent' @('IntegratorLogin') }
+        'action1'     { & $reg 'Action1\Agent' @('CustomerId') | ForEach-Object { "customer $_" } }
+        default       { }
+    }
+    return (@($out | Where-Object { $_ } | Select-Object -Unique) -join ', ')
+}
+
+# ---------------------------------------------------------------------------
+# Who connected: session history from the tools' own logs
+# ---------------------------------------------------------------------------
+
+function New-Session { param([string]$Tool, $Start, [string]$Who, [string]$How, [string]$Source, $End = $null) [pscustomobject][ordered]@{ Tool = $Tool; Start = $Start; End = $End; Who = $Who; How = $How; Source = $Source } }
+
+function ConvertFrom-DateText {
+    param([string]$Text, [string[]]$Formats)
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Text.Trim(), $Formats, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$d)) { return $d }
+    return $null
+}
+
+function ConvertFrom-AnyDeskTrace {
+    # Incoming    2026-12-06, 02:47    User    123456789    123456789      (User = someone clicked Accept, Passwd/Token = unattended)
+    param([AllowEmptyString()][string]$Text, [string]$Source)
+    foreach ($m in [regex]::Matches($Text, '(?m)^Incoming\s+(\d{4}-\d\d-\d\d),\s*(\d\d:\d\d)\s+(\S+)\s+(.+?)\s*$')) {
+        $how = switch ($m.Groups[3].Value) { 'User' { 'accepted by someone at the PC' } 'Passwd' { 'unattended, with a password' } 'Token' { 'unattended, saved login' } 'REJECTED' { 'rejected' } default { $_ } }
+        New-Session 'AnyDesk' (ConvertFrom-DateText "$($m.Groups[1].Value) $($m.Groups[2].Value)" 'yyyy-MM-dd HH:mm') ('AnyDesk ID ' + ((@($m.Groups[4].Value -split '\s{2,}|\t') | Where-Object { $_ } | Select-Object -Unique) -join ' / ')) $how $Source
+    }
+}
+
+function ConvertFrom-TeamViewerLog {
+    # id <tab> remote name <tab> dd-MM-yyyy HH:mm:ss <tab> end <tab> local user <tab> type <tab> guid; times are UTC
+    param([AllowEmptyString()][string]$Text, [string]$Source)
+    foreach ($line in ($Text -split '\r?\n')) {
+        $f = $line -split '\t'
+        if ($f.Count -lt 6) { continue }
+        $s = ConvertFrom-DateText $f[2] 'dd-MM-yyyy HH:mm:ss'; $e = ConvertFrom-DateText $f[3] 'dd-MM-yyyy HH:mm:ss'
+        if (-not $s) { continue }
+        New-Session 'TeamViewer' ([datetime]::SpecifyKind($s, 'Utc').ToLocalTime()) "$($f[1].Trim()) (ID $($f[0].Trim()))" "$($f[5].Trim()) as $($f[4].Trim())" $Source $(if ($e) { [datetime]::SpecifyKind($e, 'Utc').ToLocalTime() })
+    }
+}
+
+function ConvertFrom-RustDeskLog {
+    param([AllowEmptyString()][string]$Text, [string]$Source)
+    foreach ($m in [regex]::Matches($Text, '(?m)^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)[^\]]*\].*?Connection opened from ([^\s,]+)')) {
+        New-Session 'RustDesk' (ConvertFrom-DateText $m.Groups[1].Value 'yyyy-MM-dd HH:mm:ss') ($m.Groups[2].Value.TrimEnd('.')) 'connected' $Source
+    }
+}
+
+function ConvertFrom-ScreenConnectEvent {
+    # "<operator> Connected", "Executed command of length: 33", "Transferred files with action 'RunElevated': x.exe"
+    param([datetime]$Time, [AllowEmptyString()][string]$Message, [string]$Source)
+    $first = ($Message -split '\r?\n')[0].Trim()
+    if ($first -match '^(.*?)\s*\bDisconnected\b') { return }
+    if ($first -match '^(.*?)\s*\bConnected\b') { return New-Session 'ScreenConnect' $Time $(if ($Matches[1]) { $Matches[1] } else { 'unnamed operator' }) 'connected' $Source }
+    if ($first -match '^Executed command') { return New-Session 'ScreenConnect' $Time '' 'ran a command' $Source }
+    if ($first -match "^Transferred files with action '([^']+)':?\s*(.*)$") { return New-Session 'ScreenConnect' $Time '' "sent files ($($Matches[1])): $($Matches[2])" $Source }
+}
+
+function Read-LogText {
+    # Newest part of a log, also while the tool has it open. AnyDesk writes UTF-16 without a byte-order mark.
+    param([string]$Path, [int]$MaxBytes = 2MB)
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]'ReadWrite, Delete'))
+    try {
+        if ($fs.Length -gt $MaxBytes) { [void]$fs.Seek(-($MaxBytes - $MaxBytes % 2) + ($fs.Length % 2), [IO.SeekOrigin]::End) }
+        $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $b = $ms.ToArray()
+    } finally { $fs.Dispose() }
+    if ($b.Length -gt 3 -and $b[1] -eq 0 -and $b[3] -eq 0) { return [Text.Encoding]::Unicode.GetString($b) }
+    return (New-Object IO.StreamReader((New-Object IO.MemoryStream(,$b)), [Text.Encoding]::UTF8, $true)).ReadToEnd()
+}
+
+function Get-RemoteSessions {
+    # Every remote session the PC still has a record of since -Since
+    param([Parameter(Mandatory)][datetime]$Since)
+    $all = New-Object System.Collections.Generic.List[object]
+    $from = {
+        param($path, $parser)
+        foreach ($f in (Get-Item -Path $path -Force -ErrorAction SilentlyContinue)) { try { foreach ($s in (& $parser (Read-LogText $f.FullName) $f.FullName)) { $all.Add($s) } } catch { } }
+    }
+    $users = @(Get-UserProfileFolders) + @("$env:SystemRoot\System32\config\systemprofile", "$env:SystemRoot\SysWOW64\config\systemprofile", "$env:SystemRoot\ServiceProfiles\LocalService")
+    foreach ($d in @("$env:ProgramData\AnyDesk", "$env:ProgramData\AnyDesk\ad_*") + @($users | ForEach-Object { "$_\AppData\Roaming\AnyDesk" })) { & $from "$d\connection_trace.txt" { param($t, $s) ConvertFrom-AnyDeskTrace $t $s } }
+    foreach ($d in ${env:ProgramFiles}, ${env:ProgramFiles(x86)}) { if ($d) { & $from "$d\TeamViewer\Connections_incoming.txt" { param($t, $s) ConvertFrom-TeamViewerLog $t $s } } }
+    foreach ($d in $users) { & $from "$d\AppData\Roaming\RustDesk\log\server\*.log" { param($t, $s) ConvertFrom-RustDeskLog $t $s } }
+
+    $events = { param($filter) try { Get-WinEvent -FilterHashtable $filter -MaxEvents 3000 -ErrorAction Stop } catch { } }
+    # The event source is "ScreenConnect" or "ScreenConnect Client (id)" and is unregistered by its uninstaller, so match by prefix
+    $names = @(try { Get-WinEvent -ListProvider 'ScreenConnect*' -ErrorAction Stop | Select-Object -ExpandProperty Name } catch { })
+    $sc = @(if ($names) { & $events @{ LogName = 'Application'; ProviderName = $names; StartTime = $Since } }) + @(& $events @{ LogName = 'Application'; Id = 100, 101, 200, 201; StartTime = $Since } | Where-Object { $_.ProviderName -like 'ScreenConnect*' })
+    foreach ($e in ($sc | Sort-Object RecordId -Unique)) {
+        $msg = if ($e.Message) { $e.Message } else { (@($e.Properties | ForEach-Object { [string]$_.Value }) -join "`n") }
+        $s = ConvertFrom-ScreenConnectEvent $e.TimeCreated $msg $e.ProviderName
+        if ($s) { $all.Add($s) }
+    }
+    foreach ($e in (& $events @{ LogName = 'Splashtop-Splashtop Streamer-Remote Session/Operational'; Id = 1000; StartTime = $Since })) {
+        $all.Add((New-Session 'Splashtop' $e.TimeCreated ((@($e.Properties | ForEach-Object { [string]$_.Value } | Where-Object { $_ }) | Select-Object -First 3) -join ', ') 'connected' 'event log'))
+    }
+    foreach ($e in (& $events @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 25; StartTime = $Since })) {
+        $x = @($e.Properties | ForEach-Object { [string]$_.Value })
+        if ($x.Count -ge 3 -and $x[2] -and $x[2] -ne 'LOCAL') { $all.Add((New-Session 'Remote Desktop (Windows)' $e.TimeCreated "$($x[0]) from $($x[2])" $(if ($e.Id -eq 25) { 'reconnected' } else { 'signed in' }) 'event log')) }
+    }
+    $all | Where-Object { $_.Start -and $_.Start -ge $Since } | Sort-Object Start -Descending
+}
+
+# ---------------------------------------------------------------------------
+# Ways in that need no extra software
+# ---------------------------------------------------------------------------
+
+function Get-BuiltInRemoteAccess {
+    <#
+        Windows' own remote access, and changes that open it up. Report only:
+        many offices use Remote Desktop on purpose, so each hit says how to turn
+        it off instead of doing it.
+    #>
+    param([bool]$DomainJoined = $false)
+    $add = { param($sev, $title, $detail) [pscustomobject]@{ Severity = $sev; Title = $title; Detail = $detail } }
+    $soft = { param($s) if ($DomainJoined -and $s -eq 'High') { 'Medium' } elseif ($DomainJoined) { 'Info' } else { $s } }
+
+    $ts = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Control\Terminal Server'
+    $pol = Get-RegValues HKLM 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'; if (-not $pol) { $pol = @{} }
+    $deny = if ($pol.ContainsKey('fDenyTSConnections')) { $pol['fDenyTSConnections'] } elseif ($ts) { $ts['fDenyTSConnections'] } else { 1 }
+    if ($deny -eq 0) {
+        $tcp = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+        $port = if ($tcp -and $tcp['PortNumber']) { $tcp['PortNumber'] } else { 3389 }
+        & $add (& $soft $(if ($port -ne 3389) { 'Medium' } else { 'Low' })) "Remote Desktop is switched on (port $port)" 'Anyone with a password for this PC can sign in from the network. Turn off in Settings > System > Remote Desktop if it is not used.'
+    }
+    if ($pol['Shadow'] -in 2, 4) { & $add (& $soft 'High') 'Remote Desktop sessions can be watched without asking the user' "Policy value Shadow = $($pol['Shadow']) under HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services. Delete the value unless your own IT set it." }
+    $dll = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Services\TermService\Parameters'
+    if ($dll -and $dll['ServiceDll'] -and [Environment]::ExpandEnvironmentVariables([string]$dll['ServiceDll']) -notmatch '\\System32\\termsrv\.dll$') {
+        & $add 'High' 'Remote Desktop service runs a replaced file (RDP Wrapper or similar)' "ServiceDll = $($dll['ServiceDll']). Windows' own value is %SystemRoot%\System32\termsrv.dll."
+    }
+    foreach ($s in @(@('sshd', 'OpenSSH server is running', 'Gives command-line access from the network. Stop and disable the sshd service if it is not used.', 'Medium'),
+                     @('WinRM', 'Windows Remote Management is accepting connections', 'Normal in a company network, unusual at home. Run: Disable-PSRemoting -Force', 'Low'))) {
+        try { $svc = Get-Service -Name $s[0] -ErrorAction Stop } catch { continue }
+        if ($svc.Status -ne 'Running') { continue }
+        if ($s[0] -eq 'WinRM' -and -not (Get-RegSubKeyNames HKLM 'SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener')) { continue }
+        & $add (& $soft $s[3]) $s[1] $s[2]
+    }
+    foreach ($k in 'v4tov4', 'v4tov6', 'v6tov4', 'v6tov6') {
+        $v = Get-RegValues HKLM "SYSTEM\CurrentControlSet\Services\PortProxy\$k\tcp"
+        if ($v) { foreach ($n in $v.Keys) { & $add 'Medium' "Port forwarding: $n -> $($v[$n])" 'Windows passes connections on this port to another address. Used by some developer tools; also used to keep a way in. Remove with: netsh interface portproxy reset' } }
+    }
+    $hidden = Get-RegValues HKLM 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+    if ($hidden) {
+        $real = @(try { Get-LocalUser -ErrorAction Stop | Where-Object Enabled | Select-Object -ExpandProperty Name } catch { })
+        foreach ($n in $hidden.Keys) { if ($hidden[$n] -eq 0 -and $real -contains $n) { & $add 'High' "Account hidden from the sign-in screen: $n" 'An enabled account that Windows is told not to show. Check who made it, then disable it in Computer Management.' } }
+    }
+    foreach ($n in 'sethc', 'utilman', 'osk', 'magnify', 'narrator', 'displayswitch') {
+        $i = Get-FileIdentity "$env:SystemRoot\System32\$n.exe"
+        if ($i -and $i.OriginalName -match '^(cmd|powershell|pwsh|explorer|taskmgr)\b') { & $add 'High' "Sign-in screen back door: $n.exe is really $($i.OriginalName)" 'Lets anyone open a command window before signing in. Restore with: sfc /scannow' }
+    }
+    $qa = @(Get-Process -Name 'quickassist', 'msra' -ErrorAction SilentlyContinue)
+    if ($qa) { & $add 'Medium' 'Quick Assist / Remote Assistance is open right now' 'Someone may be watching this screen. Close it if the customer did not start it with you.' }
+}
+
+function Get-SafeModeServices {
+    # Services allowed to start in Safe Mode with Networking, by name (Windows' own are mostly GUIDs)
+    foreach ($m in 'Network', 'Minimal') { Get-RegSubKeyNames HKLM "SYSTEM\CurrentControlSet\Control\SafeBoot\$m" | Where-Object { $_ -notmatch '^\{' } }
+}
+
+function Get-DownloadSource {
+    # Where a downloaded file came from, as recorded by the browser ("mark of the web")
+    param([string]$Path)
+    try { $z = Get-Content -LiteralPath $Path -Stream Zone.Identifier -ErrorAction Stop } catch { return '' }
+    $u = @($z | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=(.+)$' } | ForEach-Object { ($_ -split '=', 2)[1] } | Where-Object { $_ -match '^https?:' })
+    if ($u) { return ($u | Select-Object -Unique) -join ' via ' }
+    return ''
+}
+
+function Get-DownloadRating {
+    <#
+        Pure decision about a recently downloaded program. Everyday words such as
+        "setup" or "update" mean nothing alone: half of all real installers use them.
+    #>
+    param([string]$Name, [bool]$Signed, [string]$ToolName = '', [bool]$Renamed = $false, [string[]]$LureNames = @())
+    if ($Name -match '\.(pdf|docx?|xlsx?|jpe?g|png|txt|html?)\.(\w+\.)?(exe|scr|com|msi|js|vbs|hta|lnk|bat|cmd)$') { return [pscustomobject]@{ Severity = 'High'; Why = 'pretends to be a document' } }
+    if ($ToolName -and $Renamed) { return [pscustomobject]@{ Severity = 'High'; Why = "really $ToolName under another name" } }
+    $lure = Test-PatternMatch -Text ($Name -replace '\.\w+$', '') -Patterns $LureNames
+    if ($lure -and ($ToolName -or -not $Signed)) { return [pscustomobject]@{ Severity = 'High'; Why = "$(if ($ToolName) { "$ToolName installer" } else { 'unsigned program' }) with a typical bait name" } }
+    if ($ToolName) { return [pscustomobject]@{ Severity = 'Medium'; Why = "$ToolName installer" } }
+    if (-not $Signed) { return [pscustomobject]@{ Severity = 'Low'; Why = 'unsigned program' } }
+    return [pscustomobject]@{ Severity = ''; Why = '' }
+}
+
+Export-ModuleMember -Function *

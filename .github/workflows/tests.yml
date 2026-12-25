@@ -26,3 +26,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unit tests
         run: ./tests/Run-Tests.ps1
+
+  # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
+  end-to-end:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan, remove, verify
+        shell: powershell
+        run: ./tests/Integration.ps1
