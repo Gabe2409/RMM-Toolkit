@@ -85,7 +85,7 @@ if ($opened['Chrome'] -and (Test-Path $prefs)) {
     $utf = New-Object Text.UTF8Encoding $false; $site = 'https://pop.example.test:443,*'
     $o = ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs)); $at = $o
     foreach ($k in 'profile', 'content_settings', 'exceptions', 'notifications') {
-        if (-not $at.ContainsKey($k)) { Write-Host "  Chrome's settings have no '$k' yet, only: $($at.Keys -join ', ')"; $at[$k] = New-Object 'Collections.Generic.Dictionary[string,object]' }
+        if (-not $at.ContainsKey($k)) { Write-Host "  Chrome's settings have no '$k' yet, only: $($at.Keys -join ', ')"; $at[$k] = @{} }
         $at = $at[$k]
     }
     $at[$site] = @{ last_modified = '13442693423014008'; setting = 1 }
