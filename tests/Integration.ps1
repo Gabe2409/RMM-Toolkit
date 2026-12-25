@@ -268,21 +268,21 @@ Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv
 $mine = "$root\config\my-settings.json"; $read = { if (Test-Path $mine) { Get-Content -Raw -Encoding UTF8 $mine | ConvertFrom-Json } }
 Use-Window $outRoot {
     & $click 'BtnSettings'; $box = $null
-    for ($i = 0; $i -lt 20 -and -not $box; $i++) { Start-Sleep -Milliseconds 500; $box = & $find $win $id 'TxtHosts' 'Descendants' }
+    for ($i = 0; $i -lt 20 -and -not $box; $i++) { Start-Sleep -Milliseconds 500; $box = $win.Find('id', 'TxtHosts') }
     Check ([bool]$box) 'settings: window opens'
     if (-not $box) { return }
-    $type = { param($name, $value) (& $find $win $id $name 'Descendants').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value) }
+    $type = { param($name, $value) (& $part $name).Type($value) }
     & $type 'TxtName' 'Test IT'; & $type 'TxtHosts' '*.screenconnect.com'; & $click 'BtnSave'; Start-Sleep 1
     Check ((& $text 'TxtError') -match 'shared by many' -and -not (Test-Path $mine)) "settings: refuses to trust everybody ($(& $text 'TxtError'))"
     & $type 'TxtHosts' 'https://help.my-msp.test:8040/'
-    (& $find $win ([Windows.Automation.AutomationElement]::NameProperty) 'Atera' 'Descendants').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    (& $part 'Atera' 'name').Toggle()
     & $click 'BtnSave'
     Check (& $answer 7) 'settings: offers to scan again'
     $s = & $read; Check ([bool]$s -and $s.company.name -eq 'Test IT' -and "$($s.trustedTenantHosts) $($s.trustedTools)" -eq 'help.my-msp.test atera') "settings: saved ($($s | ConvertTo-Json -Compress -Depth 4))"
     Start-Sleep 1
-    $row = (& $find $win $id 'LstTools' 'Descendants').FindFirst('Children', (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)))
-    $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select(); Start-Sleep 1
-    (& $find $win ([Windows.Automation.AutomationElement]::NameProperty) 'Attacker: remember this address' 'Descendants').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $row = (& $part 'LstTools').Row(); if (-not $row) { & $show; throw 'the list of tools has no row' }
+    $row.Select(); Start-Sleep 1
+    (& $part 'Attacker: remember this address' 'name').Press()
     Check (& $answer 6) 'settings: asks before it remembers an address'
     Check (& $answer 7) 'settings: offers to scan again after that, too'
     $s = & $read; Check (@($s.knownBadHosts).Count -eq 1 -and $s.company.name -eq 'Test IT') "settings: address remembered ($(@($s.knownBadHosts)))"
