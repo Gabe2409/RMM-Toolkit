@@ -621,4 +621,7 @@ $s = Get-DefenderStatus
 Assert-Equal "$($s.Available) $($s.AMRunningMode) $($s.RealTimeProtectionEnabled) $($s.ExclusionPath -join ',') $($null -eq $s.IsTamperProtected) $(Get-Prop $s 'Error')" 'True Normal False C:\bad True ' 'defender: an older version is read as far as it goes'
 Remove-Item Function:\Get-MpComputerStatus, Function:\Get-MpPreference
 
+# 37. The window on .NET 4.7.2: this attribute on a TextBox stops the whole layout from loading there; in a style it is fine
+foreach ($f in (Get-ChildItem (Join-Path $root 'ui') -Filter *.xaml)) { Assert-Equal ([regex]::Matches((Get-Content -Raw $f.FullName), '<TextBox[^>]* IsReadOnly=').Count) 0 "layout loads on .NET 4.7.2: $($f.Name)" }
+
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

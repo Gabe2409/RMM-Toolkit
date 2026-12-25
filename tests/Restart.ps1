@@ -42,7 +42,7 @@ if ($Step -eq 1) {
     'x' | Set-Content "$vnc\held.dat"
     $hold = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -Command `"`$f = [IO.File]::Open('$vnc\held.dat', 'Open', 'Read', 'None'); Start-Sleep 900`""
     $type = Add-Type -PassThru -Namespace Rmmtk -Name Scm -MemberDefinition '[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr OpenSCManager(string m, string d, uint a); [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr OpenService(IntPtr s, string n, uint a);'
-    $open = $type::OpenService($type::OpenSCManager($null, $null, 1), 'tvnserver', 4)
+    $open = $type::OpenService($type::OpenSCManager([NullString]::Value, [NullString]::Value, 1), 'tvnserver', 4)
     Start-Sleep 3
 
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
