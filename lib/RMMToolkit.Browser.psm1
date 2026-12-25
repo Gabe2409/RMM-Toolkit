@@ -45,14 +45,14 @@ function New-BrowserItem {
 
 function ConvertFrom-ChromiumExtensions {
     <#
-        Pure: the "extensions.settings" part of a profile's preferences. Location is
+        Pure: the "extensions" part of a profile's preferences. Opera calls the list
+        "opsettings", every other browser "settings". Location is
         Chromium's own number for where an extension came from: 1 store, 2/3/6 another
         program, 4 a folder, 5/10 part of the browser, 7/9 policy, 8 command line.
     #>
-    param($Settings)
-    if ($Settings -isnot [Collections.IDictionary]) { return }
-    foreach ($id in @($Settings.Keys)) {
-        $x = $Settings[$id]; $loc = Get-Node $x 'location'
+    param($Extensions)
+    foreach ($list in 'settings', 'opsettings') { $all = Get-Node $Extensions $list; if ($all -isnot [Collections.IDictionary]) { continue }; foreach ($id in @($all.Keys)) {
+        $x = $all[$id]; $loc = Get-Node $x 'location'
         if ($id -notmatch '^[a-p]{32}$' -or $null -eq $loc -or $loc -in 0, 5, 10) { continue }
         $t = Get-Node $x 'first_install_time'; if (-not $t) { $t = Get-Node $x 'install_time' }
         $added = try { if ([long]$t -gt 0) { [datetime]::FromFileTimeUtc([long]$t * 10).ToLocalTime() } } catch { }
@@ -62,7 +62,7 @@ function ConvertFrom-ChromiumExtensions {
         if ($loc -in 4, 8) { $sev = 'Medium'; $why = 'It did not come from the store, so nobody checked it. Developers do this; anywhere else it is a sign of spyware.' }
         elseif ($loc -in 2, 3, 6) { $sev = 'Low'; $why = 'Another program put it there. Some antivirus and password programs do.' }
         New-BrowserItem -Kind 'extension' -Id $id -Name ([string](Get-Node $x 'manifest' 'name')) -Added $added -From $from -Severity $sev -Why $why -Path ([string](Get-Node $x 'path')) -Active (-not $off) -Quiet ([bool](Get-Node $x 'was_installed_by_default'))
-    }
+    } }
 }
 
 function ConvertFrom-ChromiumNotifications {
@@ -117,7 +117,7 @@ function Get-BrowserItems {
                     $f = Join-Path $dir $name
                     if (-not [IO.File]::Exists($f)) { continue }
                     try { $o = ConvertFrom-JsonText (Read-SharedText $f) } catch { & $give (New-BrowserItem -Kind 'unreadable' -Name $f -Why $_.Exception.Message) $b[0] $prof; continue }
-                    $items = @(foreach ($i in (ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions' 'settings'))) {
+                    $items = @(foreach ($i in (ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions'))) {
                         if ($seen[$i.Id]) { continue }; $seen[$i.Id] = $true
                         # Written as "<id>\<version>" for the browser's own folder
                         if ($i.Path -and $i.Path -notmatch '^[A-Za-z]:\\|^\\\\') { $i.Path = Join-Path $dir "Extensions\$($i.Path)" }

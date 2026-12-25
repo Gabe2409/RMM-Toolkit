@@ -70,11 +70,16 @@ if ($opened.Count) {
     $web = @(Import-Csv (Join-Path $t.Dir 'browser.csv') -ErrorAction SilentlyContinue)
     $web | ForEach-Object { Write-Host "  $($_.Browser) [$($_.Profile)] $($_.Kind): $($_.Name) | from $($_.From), added $($_.Added), active $($_.Active)" }
     # Left out on purpose: what a browser's own settings call a part of the browser (5, 10), and folders no profile knows, which nothing loads
+    foreach ($b in $look) { foreach ($n in 'Secure Preferences', 'Preferences') {
+        $f = "$env:USERPROFILE\$($b[1])\Default\$n"; if (-not (Test-Path $f)) { continue }
+        $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($f))) 'extensions'
+        if ($o) { Write-Host "  $($b[0]) $n, extensions: $(@($o.Keys | ForEach-Object { "$_$(if ($o[$_] -is [Collections.IDictionary]) { "($(@($o[$_].Keys | Where-Object { $_ -match '^[a-p]{32}$' }).Count))" })" }) -join ', ')" }
+    } }
     $on = @(& $folders); $known = @($web | ForEach-Object { "$($_.Browser) $($_.Id)" }); $missed = @()
     foreach ($m in $on) {
         $id = $m.Directory.Parent.Name; $prof = $m.Directory.Parent.Parent.Parent.FullName; $of = @($look | Where-Object { $prof -like "*\$($_[1])\*" })[0][0]
         if ($known -contains "$of $id") { continue }
-        $loc = @(foreach ($n in 'Secure Preferences', 'Preferences') { if (Test-Path "$prof\$n") { Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText("$prof\$n"))) 'extensions' 'settings' $id 'location' } }) | Where-Object { $null -ne $_ } | Select-Object -First 1
+        $loc = @(foreach ($n in 'Secure Preferences', 'Preferences') { if (Test-Path "$prof\$n") { $o = ConvertFrom-JsonText ([IO.File]::ReadAllText("$prof\$n")); foreach ($l in 'settings', 'opsettings') { Get-Node $o 'extensions' $l $id 'location' } } }) | Where-Object { $null -ne $_ } | Select-Object -First 1
         $what = "$of $id '$((Get-Content -Raw $m.FullName -Encoding UTF8 | ConvertFrom-Json).name)', $(if ($null -eq $loc) { 'in no settings' } else { "location $loc" })"
         Write-Host "  not listed: $what"; if ($null -ne $loc -and $loc -notin 5, 10) { $missed += $what }
     }
@@ -118,6 +123,20 @@ if ($opened['Chrome'] -and (Test-Path $prefs)) {
         $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs))) 'profile' 'content_settings' 'exceptions' 'notifications' $site 'setting'
         Check ($o -eq 2) "Chrome: still blocked after it ran again ($o)"
     }
+}
+# Opera keeps its extensions under a name of its own: is one from a folder found there?
+if ($exe -and $exe['Opera']) {
+    $dir = 'C:\Users\Public\rmmtk-ext'; [void](New-Item -ItemType Directory $dir -Force)
+    '{"manifest_version":3,"name":"Rmmtk Helper","version":"1.0"}' | Set-Content "$dir\manifest.json" -Encoding ASCII
+    Start-Process $exe['Opera'] "--no-first-run --no-default-browser-check --load-extension=$dir about:blank"; Start-Sleep 25
+    & taskkill.exe /IM opera.exe *> $null; Start-Sleep 6; & taskkill.exe /IM opera.exe /F *> $null; Start-Sleep 2
+    $has = @('Secure Preferences', 'Preferences' | Where-Object { $f = "$env:APPDATA\Opera Software\Opera Stable\Default\$_"; (Test-Path $f) -and [IO.File]::ReadAllText($f).Contains('rmmtk-ext') })
+    if ($has) {
+        $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+        $f = @($t.Result.Findings | Where-Object { $_.Title -match '^Opera extension from outside the store: Rmmtk Helper' })
+        Check ($f.Count -eq 1) "Opera: extension from a folder found (written in $($has -join ', '))"
+    } else { Write-Host 'SKIP  Opera did not keep an extension loaded from a folder' }
+    Remove-Item $dir -Recurse -Force
 }
 $s = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-AllInstances -WhatIf'
 $s.Text | Where-Object { $_ -match 'WHATIF|FullyQ' } | ForEach-Object { Write-Host "  $_" }

@@ -508,7 +508,8 @@ Assert-Equal (New-AbuseReport) '' 'abuse report: nothing to report'
 Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -Force -DisableNameChecking
 $sample = { param($f) ConvertFrom-JsonText ([IO.File]::ReadAllText((Join-Path $root "tests\samples\$f"))) }
 $o = & $sample 'chrome-preferences.json'
-$x = @(ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions' 'settings') | Sort-Object Severity)
+$x = @(ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions') | Sort-Object Severity)
+Assert-Equal @(ConvertFrom-ChromiumExtensions @{ opsettings = (Get-Node $o 'extensions' 'settings') }).Count 2 'browser: Opera keeps its extensions under another name'
 Assert-Equal (@($x | ForEach-Object { "$($_.Name)|$($_.From)|$($_.Severity)" }) -join ' / ') 'Google Translate|the store| / |a folder on this PC|Medium' 'browser: extensions, without the ones that are part of the browser'
 Assert-Equal "$($x[1].Path) $($x[1].Active) $($x[1].Added.ToUniversalTime().ToString('yyyy-MM-dd'))" 'C:\Users\Public\rmmtk-ext True 2026-12-25' 'browser: where it is and when it came'
 Assert-Equal (@(ConvertFrom-ChromiumNotifications (Get-Node $o 'profile' 'content_settings' 'exceptions' 'notifications')) | ForEach-Object { $_.Name }) 'https://alerts.example.test:443' 'browser: only sites that are allowed'
