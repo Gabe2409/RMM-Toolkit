@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     The whole job through the window, the way a technician does it: scan, preview,
-    go offline, remove, verify. Takes the PC off the internet for a minute or two.
+    go offline, remove, verify. Takes the PC off the internet for about a minute.
     For THROW-AWAY Windows machines only.
 #>
 . (Join-Path $PSScriptRoot 'PcState.ps1')
@@ -45,9 +45,10 @@ try {
         & $click 'BtnMain'; [void](& $answer 1)
         $title = & $wait 'Restart while|still there' 200
         Check ($title -match 'Restart while') "window: removed, asks for a restart ($title)"
+        & ([scriptblock]::Create($back))        # GitHub gives up on a machine it can't reach for long
         & $click 'BtnAlso'
         $title = & $wait 'is gone|still there' 120
-        Check ($title -match 'is gone') "window: verified offline ($title)"
+        Check ($title -match 'is gone') "window: verified ($title)"
     }
 } finally { & ([scriptblock]::Create($back)); if (-not $guard.HasExited) { $guard.Kill() } }
 foreach ($d in $scDir, $meshDir) { Check (-not (Test-Path $d)) "removed through the window: $d" }
