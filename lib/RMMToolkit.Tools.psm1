@@ -102,7 +102,7 @@ function New-ToolRecord {
     [pscustomobject][ordered]@{
         Key = $Key; Name = $Name; Kind = $Kind; Source = $Source; Note = $Note
         Removable = ($Source -eq 'known' -and $Key -ne 'screenconnect')
-        Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false; ViewerOnly = $false; HiddenService = $false
+        Trusted = $false; Running = $false; Installed = $false; Renamed = $false; Hidden = $false; UserWritable = $false; Certain = $false; ViewerOnly = $false; HiddenService = $false; HiddenTask = $false
         InstalledOn = $null; Signer = ''; Controller = ''; SafeMode = $false
         Services = [System.Collections.Generic.List[object]]::new(); Processes = [System.Collections.Generic.List[object]]::new()
         Uninstall = [System.Collections.Generic.List[object]]::new(); Msi = [System.Collections.Generic.List[object]]::new()
@@ -202,6 +202,7 @@ function Resolve-RemoteTools {
         if (-not $hit) { continue }
         $t = & $rec $hit.Vendor $null
         if (-not $t.($e[0]).Contains($e[1])) { $t.($e[0]).Add($e[1]) }
+        if ($e[0] -eq 'Tasks' -and (Get-Prop $e[1] 'Hidden')) { $t.HiddenTask = $true }
         & $see $t $hit $path
         if ($hit.Identity) { $t.Installed = $true }     # the program it starts really exists
     }
@@ -350,6 +351,7 @@ function Get-ToolRating {
     else {
         if ($Tool.UserWritable -and $active) { $why.Add('runs from a folder any program can write to'); if ($recent) { $sev = 'High' } }
         if ($Company -and $recent -and $active) { $why.Add('arrived together with another remote tool'); $sev = 'High' }
+        if ($Tool.HiddenTask) { $why.Add('hides its scheduled task from the Windows task list'); $sev = 'High' }
         if ($Tool.HiddenService) { $why.Add('hides its service from the Windows service list'); $sev = 'High' }
         if ($Tool.Hidden -and $active) { $why.Add('hidden from the installed-programs list'); $sev = 'High' }
     }

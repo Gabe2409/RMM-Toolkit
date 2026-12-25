@@ -174,6 +174,7 @@ Save-TraceEvidence @($targets | ForEach-Object { $mine[$_] } | Where-Object { $_
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 40 'Stopping the tools'
 Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
+foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      # before its programs end, so that no task starts them again
 foreach ($t in $todo) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
 
 Write-ToolkitProgress 55 'Uninstalling'
@@ -206,7 +207,7 @@ foreach ($k in $targets) {
     $rules = @(Get-Prop $vendors[$k] 'folders' | Where-Object { $_ })
     if ($t) {
         foreach ($s in $t.Services) { Remove-ToolService $s.Name }
-        foreach ($x in $t.Tasks)    { Remove-ToolTask $x }
+        if (-not $DryRun) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }   # any that came back
         foreach ($x in $t.RunKeys)  { Remove-ToolRunValue $x }
         foreach ($x in $t.Startup)  { Move-ToEvidence -Path (Join-Path $x.Location $x.Name) -Step 'Startup' }
     }

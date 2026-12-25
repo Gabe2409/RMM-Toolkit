@@ -13,6 +13,7 @@ if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Se
 $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-it'; Remove-Item $outRoot -Recurse -Force -ErrorAction SilentlyContinue
 $script:fail = 0
+Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -DisableNameChecking
 function Check([bool]$Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 function Invoke-Toolkit([string]$Script, [string]$Arguments) {
     $progress = Join-Path $env:TEMP "rmmtk-progress-$([guid]::NewGuid().ToString('N')).txt"
@@ -94,6 +95,20 @@ foreach ($pair in @('Mesh Agent Guard A', 'Mesh Agent Guard B'), @('Mesh Agent G
 & sc.exe sdset 'Mesh Agent Guard A' 'D:(D;;DCWPWDWO;;;BA)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)' | Write-Host
 & sc.exe sdset 'Mesh Agent Guard B' 'D:(D;;DCLCWPDTSD;;;IU)(D;;DCLCWPDTSD;;;SU)(D;;DCLCWPDTSD;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' | Write-Host
 Write-Host "Guard B is $(if (Get-Service 'Mesh Agent Guard B' -ErrorAction SilentlyContinue) { 'visible' } else { 'hidden' }) for Get-Service"
+# A scheduled task without its permissions value: it runs, but Task Scheduler no longer shows it. Only SYSTEM may do that, so another task does it.
+Register-ScheduledTask -TaskName 'Mesh Watch' -TaskPath '\Helper\' -Action (New-ScheduledTaskAction -Execute $mesh -Argument '-watch') -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) -User SYSTEM | Out-Null
+$tree = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree'
+Register-ScheduledTask -TaskName 'rmmtk-hide' -Action (New-ScheduledTaskAction -Execute reg.exe -Argument "delete `"HKLM\$tree\Helper\Mesh Watch`" /v SD /f") -User SYSTEM | Out-Null
+Start-ScheduledTask 'rmmtk-hide'; for ($i = 0; $i -lt 20 -and (Get-ItemProperty "HKLM:\$tree\Helper\Mesh Watch").PSObject.Properties['SD']; $i++) { Start-Sleep -Milliseconds 500 }
+Unregister-ScheduledTask 'rmmtk-hide' -Confirm:$false
+Write-Host "Task 'Mesh Watch' is $(if (Get-ScheduledTask 'Mesh Watch' -ErrorAction SilentlyContinue) { 'visible' } else { 'hidden' }) for Get-ScheduledTask"
+# The registry must say the same as Windows about every task that starts a program
+$wrong = @(foreach ($t in (Get-ScheduledTask | Where-Object { $_.Actions.Count -eq 1 -and $_.Actions[0].CimClass.CimClassName -eq 'MSFT_TaskExecAction' })) {
+    $id = (Get-ItemProperty -LiteralPath "HKLM:\$tree$($t.TaskPath)$($t.TaskName)" -ErrorAction SilentlyContinue).Id; if (-not $id) { continue }
+    $says = @(ConvertFrom-TaskActions (Get-RegValues HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\$id")['Actions']) -join '|'
+    if ($says -ne "$($t.Actions[0].Execute) $($t.Actions[0].Arguments)".Trim()) { "$($t.TaskName): '$says'" }
+})
+Check ($wrong.Count -eq 0) "tasks: the registry reader agrees with Windows ($(@($wrong | Select-Object -First 3) -join '; '))"
 # A folder only Windows itself may change, with a link inside
 $lock = "$meshDir\locked"; New-Item -ItemType Directory $lock -Force | Out-Null; 'x' | Set-Content "$lock\data.db"
 New-Item -ItemType Directory "$env:SystemDrive\rmmtk-linked2" -Force | Out-Null; 'keep' | Set-Content "$env:SystemDrive\rmmtk-linked2\c.txt"
@@ -177,6 +192,8 @@ $m = $r.Tools | Where-Object Key -eq 'meshagent'
 Check ([bool]$m -and $m.Severity -eq 'High' -and $m.Why -match 'hidden') 'scan: MeshAgent High because it is hidden'
 Check ([bool]$m -and $m.Why -match 'hides its service' -and ($m.Items -join ' ') -match 'Mesh Agent Guard B') 'scan: finds the service that hides from the service list'
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'Service hides' }).Count -eq 1) "scan: no other service is called hidden ($(@($r.Findings | Where-Object { $_.Title -match 'Service hides' } | ForEach-Object { $_.Title }) -join '; '))"
+Check ([bool]$m -and $m.Why -match 'hides its scheduled task' -and ($m.Items -join ' ') -match 'Mesh Watch') 'scan: finds the scheduled task that hides'
+Check (@($r.Findings | Where-Object { $_.Title -match 'Scheduled task hides' }).Count -eq 1) 'scan: no other task is called hidden'
 if ($otherSid) {
     Check (($m.Items -join ' ') -match 'HelperOther') 'scan: startup entry of a user who is not signed in'
     Check (-not (Test-Path "Registry::HKEY_USERS\$otherSid.rmmtk")) 'scan: closes that user''s registry again'
@@ -248,6 +265,7 @@ Check (-not (Get-ScheduledTask 'Helper Update' -ErrorAction SilentlyContinue)) '
 Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties['HelperUpdate']) 'tools removal: startup entry gone'
 Check (-not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\Mesh Agent') -and -not (Test-Path $un)) 'tools removal: Safe Mode entry and uninstall line gone'
 Check (-not (Get-Service 'Mesh Agent Guard A' -ErrorAction SilentlyContinue) -and @(Get-ChildItem 'Registry::HKLM\SYSTEM\CurrentControlSet\Services' | Where-Object { $_.PSChildName -like 'Mesh Agent*' }).Count -eq 0) 'tools removal: services that restart each other, refuse changes or hide are gone'
+Check (-not (Test-Path "HKLM:\$tree\Helper\Mesh Watch") -and -not (Test-Path "$env:SystemRoot\System32\Tasks\Helper\Mesh Watch")) 'tools removal: hidden scheduled task gone, registry and file'
 Check (@(Get-Process MeshGuard, MeshAgent -ErrorAction SilentlyContinue).Count -eq 0) 'tools removal: none of its programs runs again'
 $left = @("$cls\meshlink", "$cls\.meshlink", "$cls\CLSID\$guid", "$cv\Authentication\Credential Providers\$guid", "$cv\App Paths\meshlink.exe", "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\Mesh Agent", "$lm\SOFTWARE\Open Source\Mesh Agent" | Where-Object { Test-Path "Registry::$_" })
 Check ($left.Count -eq 0) "tools removal: link handler, component, sign-in add-on, app path, event source and settings gone ($($left -join ', '))"

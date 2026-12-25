@@ -8,8 +8,9 @@
 
 .PARAMETER Source
     Where to get it, tried in order: 'choco:<id>' or 'winget:<id>', separated by |
+    Or an installer of your own: 'file:C:\path\client.msi' (an .exe gets /S)
 .PARAMETER Key
-    The tool's key in config\rmm-signatures.json
+    The tool's key in config\rmm-signatures.json. screenconnect uses ScreenConnect-Cleanup.ps1
 .PARAMETER BreakInstaller
     Deletes Windows Installer's cached setup file first, so the normal uninstall is bound to fail
 #>
@@ -22,7 +23,11 @@ $installed = $false
 foreach ($s in ($Source -split '\|')) {
     $how, $id = $s -split ':', 2
     Write-Host "Installing $s"
-    if ($how -eq 'choco') { & choco.exe install $id -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
+    if ($how -eq 'file') {
+        $x = if ($id -like '*.msi') { Start-Process msiexec.exe -ArgumentList "/i `"$id`" /qn /norestart" -Wait -PassThru } else { Start-Process $id -ArgumentList '/S' -Wait -PassThru }
+        $global:LASTEXITCODE = $x.ExitCode
+    }
+    elseif ($how -eq 'choco') { & choco.exe install $id -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     else { & winget.exe install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     if ($LASTEXITCODE -in 0, 3010, 1641) { $installed = $true; break }
     Write-Host "  exit $LASTEXITCODE"
@@ -60,24 +65,25 @@ foreach ($n in ($added | Where-Object { $_ -match '^(SERVICE|DRIVER)\s+(.+)$' } 
 # ---------------------------------------------------------------------------
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
 $t.Text | Where-Object { $_ -match 'Remote tool|ScreenConnect|Read in|!!|FullyQualifiedErrorId' } | Select-Object -First 25 | ForEach-Object { Write-Host "  $_" }
-$row = $t.Result.Tools | Where-Object { $_.Key -eq $Key }
+$row = if ($Key -eq 'screenconnect') { $t.Result.Instances | Select-Object -First 1 | ForEach-Object { [pscustomobject]@{ Key = $Key; Severity = ''; Name = "ScreenConnect client $($_.Id)"; Why = ''; Signer = ''; Controller = $_.CallbackHost; Items = @() } } } else { $t.Result.Tools | Where-Object { $_.Key -eq $Key } }
+$script, $pick = if ($Key -eq 'screenconnect') { 'ScreenConnect-Cleanup.ps1', '-AllInstances' } else { 'RMM-Cleanup.ps1', "-Tool $Key" }
 Check ([bool]$row) "scan: finds it"
 if ($row) { Write-Host "  [$($row.Severity)] $($row.Name): $($row.Why) | signer '$($row.Signer)' | controller '$($row.Controller)'"; $row.Items | ForEach-Object { Write-Host "    $_" } }
 $others = @($t.Result.Tools | Where-Object { $_.Key -ne $Key } | ForEach-Object { "$($_.Name) ($($_.Items -join '; '))" })
 Check ($others.Count -eq 0) "scan: reports nothing else as a remote tool $($others -join ' / ')"
 Check ($t.Errors -eq 0) 'scan: no PowerShell errors'
 
-$p = Invoke-Toolkit 'RMM-Cleanup.ps1' "-Tool $Key -WhatIf"
+$p = Invoke-Toolkit $script "$pick -WhatIf"
 $p.Text | Where-Object { $_ -match 'WHATIF|not run' } | ForEach-Object { Write-Host "  $_" }
 Check ($p.Exit -eq 0 -and $p.Errors -eq 0) 'preview: works'
 Check ((Compare-State (Get-PcState) $with).Count -eq 0) 'preview: changed nothing'
 
-$c = Invoke-Toolkit 'RMM-Cleanup.ps1' "-Tool $Key -Force"
+$c = Invoke-Toolkit $script "$pick -Force"
 $c.Text | Where-Object { $_ -match ' \| |REMAINING|AT THE RESTART|FullyQualified|^At |Exception' } | ForEach-Object { Write-Host "  $_" }
 Check ($c.Exit -eq 0) "removal: nothing left by its own check (exit $($c.Exit))"
 Check ($c.Errors -eq 0) 'removal: no PowerShell errors'
 $waits = Compare-WithBefore $clean
-$v = Invoke-Toolkit 'RMM-Cleanup.ps1' '-VerifyOnly'
+$v = Invoke-Toolkit $script '-VerifyOnly'
 $v.Text | Where-Object { $_ -match 'REMAINING' } | ForEach-Object { Write-Host "  $_" }
 Check ($v.Exit -eq 0 -or $waits.Count) "verify: clean (exit $($v.Exit))"
 Complete-Test

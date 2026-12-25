@@ -282,6 +282,26 @@ foreach ($k in $lm, "$lm\SOFTWARE", "$lm\SOFTWARE\Classes", "$lm\SOFTWARE\Classe
         "$lm\SOFTWARE\OtherTool", "$lm\SOFTWARE\AnyDesk\", "$u1\SOFTWARE", $u1, '') { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk', 'Microsoft', 'Classes', '*')) $false "key stays: $k" }
 foreach ($x in 'Microsoft', 'Microsoft\Windows', 'Classes', 'Google', 'Citrix', 'Policies\X', 'A', '*', 'a\*', '', '..\x\') { Assert-Equal ([bool](Test-CleanupRegistryRule $x)) $false "settings rule '$x' is refused" }
 
+foreach ($k in "$u1.rmmtk\SOFTWARE\AnyDesk", "$u1.rmmtk_Classes\anydesk") { Assert-Equal (Test-TraceKeyRemovable $k @('AnyDesk')) $true "key may go, user not signed in: $k" }
+Assert-Equal (Test-TraceKeyRemovable "$u1.rmmtk\SOFTWARE" @('AnyDesk')) $false 'key stays: the whole registry of a user who is not signed in'
+Assert-Equal ([bool](Test-CleanupRegistryRule 'VB and VBA Program Settings')) $false 'settings rule: the shared Visual Basic key is refused'
+Assert-Equal ([bool](Test-CleanupRegistryRule 'VB and VBA Program Settings\UltraViewer_Desktop')) $true 'settings rule: one program below it is fine'
+Assert-Equal (Test-ToolFolderMatch -Path 'C:\Users\b\AppData\Local\RealVNC' -Rules '%LOCALAPPDATA%\RealVNC' -Parents 'C:\Program Files', 'C:\Users\b\AppData\Local') $true 'folder: rule for the Local folder'
+Assert-Equal (Test-ToolFolderMatch -Path 'C:\Program Files\RealVNC' -Rules '%LOCALAPPDATA%\RealVNC' -Parents 'C:\Program Files', 'C:\Users\b\AppData\Local') $false 'folder: that rule does not reach Program Files'
+Assert-Equal (Get-CommandTargetPath 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop "%1"') 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop' 'command: spaces, no quotes, no .exe'
+Assert-Equal (Get-CommandTargetPath 'C:\Tools\agent.exe -k run') 'C:\Tools\agent.exe' 'command: no quotes'
+foreach ($odd in '""', '"C:\a|b<c>.exe" /x', "C:\x`ty.dll", '\\?\C:\a.exe', '%nosuchvariable%\x') { $e = ''; try { [void](Get-FileIdentity (Get-CommandTargetPath $odd)); [void](ConvertTo-ProgramPath $odd) } catch { $e = $_.Exception.Message }; Assert-Equal $e '' "odd path from the registry does no harm: $odd" }
+$hide = New-ToolRecord; $hide.HiddenService = $true; $hide.Installed = $true
+Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a service that hides makes it High'
+$blob = { param([int]$Version, $Programs) $m = [IO.MemoryStream]::new(); $w = [IO.BinaryWriter]::new($m); $str = { param($t) $b = [Text.Encoding]::Unicode.GetBytes($t); $w.Write([int]$b.Length); $w.Write($b) }
+    $w.Write([uint16]$Version); & $str 'Author'; foreach ($p in $Programs) { $w.Write([uint16]0x6666); & $str ''; & $str $p[0]; & $str $p[1]; & $str ''; if ($Version -ge 3) { $w.Write([uint16]0) } }; $w.Flush(); ,$m.ToArray() }
+$b = & $blob 3 @(@('C:\Mesh\agent.exe', '-run "a b"'), @('cmd.exe', '/c x'))
+Assert-Equal (@(ConvertFrom-TaskActions $b) -join '|') 'C:\Mesh\agent.exe -run "a b"|cmd.exe /c x' 'hidden task: reads both programs it starts'
+Assert-Equal (@(ConvertFrom-TaskActions (& $blob 2 @(,@('C:\a.exe', '')))) -join '|') 'C:\a.exe' 'hidden task: older format'
+foreach ($n in 0, 1, 7, 9, 30, ($b.Length - 3)) { Assert-Equal @(ConvertFrom-TaskActions ([byte[]]@($b | Select-Object -First $n))).Count ([int]($n -gt 100)) "hidden task: a value cut off after $n bytes does no harm" }
+$hide = New-ToolRecord; $hide.HiddenTask = $true; $hide.Installed = $true
+Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a scheduled task that hides makes it High'
+
 # 20d. In use: goes at the restart
 $w = @('C:\Program Files\Tool', 'service:Tool Svc')
 Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool' $w) $true 'restart: the folder itself'

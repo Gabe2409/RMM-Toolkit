@@ -267,6 +267,8 @@ Save-FolderEvidence -Folders $inScopeFolders -SkipArchive:$SkipEvidenceArchive
 Write-ToolkitProgress 40 'Stopping ScreenConnect'
 Stop-ToolServices @($targets | ForEach-Object { $_.ServiceName })
 if (-not $DryRun) { Start-Sleep -Seconds 2 }
+# Its tasks go before its programs end, so that none starts them again
+foreach ($t in $before.Tasks)   { if (-not $survivors -or (Test-InScope "$($t.TaskName) $($t.Actions)" $ClientId)) { Remove-ToolTask $t } }
 $pids = @($targets | Where-Object { -not $_.ServiceName } | ForEach-Object { [int]$_.ProcessId })
 $procNow = if ($DryRun) { $before.Processes } else { (Get-ScreenConnectState).Processes }
 foreach ($p in $procNow) {
@@ -304,9 +306,8 @@ $svcNames = @($targets | ForEach-Object { $_.ServiceName }) + @($before.OtherSer
 foreach ($n in $svcNames) { Remove-ToolService $n }
 
 # ---------------------------------------------------------------------------
-# 5. Tasks / Run keys / Startup shortcuts
+# 5. Run keys / Startup shortcuts
 # ---------------------------------------------------------------------------
-foreach ($t in $before.Tasks)   { if (-not $survivors -or (Test-InScope "$($t.TaskName) $($t.Actions)" $ClientId)) { Remove-ToolTask $t } }
 foreach ($r in $before.RunKeys) { if (-not $survivors -or (Test-InScope $r.Command $ClientId)) { Remove-ToolRunValue $r } }
 foreach ($s in $before.Startup) { if (-not $survivors -or (Test-InScope $s.Target $ClientId)) { Move-ToEvidence -Path (Join-Path $s.Location $s.Name) -Step 'Startup' } }
 

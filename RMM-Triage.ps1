@@ -139,10 +139,11 @@ if ($away) { Add-Finding 'Low' 'Not checked' "Startup entries of users who aren'
 $services = @($d['Services']); $processes = @($d['Processes']); $uninstall = @($d['Uninstall']); $tasks = @($d['Tasks'])
 $computer = @($d['Computer'])[0]
 
-if ($isAdmin) {
-    foreach ($s in ($services | Where-Object { Get-Prop $_ 'Hidden' })) {
-        Add-Finding $(if ((Get-CommandTargetPath $s.PathName) -match '^[A-Za-z]:\\Windows\\System32\\') { 'Medium' } else { 'High' }) 'Hiding' "Service hides from the Windows service list: $($s.Name)" "$($s.PathName). Its permissions were changed so that nobody sees it; normal software doesn't do that."
-    }
+foreach ($s in ($services | Where-Object { Get-Prop $_ 'Hidden' })) {
+    Add-Finding $(if ((Get-CommandTargetPath $s.PathName) -like "$env:SystemRoot\System32\*") { 'Medium' } else { 'High' }) 'Hiding' "Service hides from the Windows service list: $($s.Name)" "$($s.PathName). Its permissions were changed so that nobody sees it; normal software doesn't do that."
+}
+foreach ($t in ($tasks | Where-Object { Get-Prop $_ 'Hidden' })) {
+    Add-Finding 'High' 'Hiding' "Scheduled task hides from the Windows task list: $($t.TaskPath)$($t.TaskName)" "Runs: $(if ($t.Actions) { $t.Actions } else { 'could not be read' }). It still runs, but Task Scheduler doesn't show it; normal software doesn't do that."
 }
 
 # ---------------------------------------------------------------------------

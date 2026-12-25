@@ -1,0 +1,50 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Installs everyday software on a THROW-AWAY Windows machine and checks that the
+    toolkit calls none of it a remote tool, and that a preview of removing every
+    tool it knows would not touch a single thing.
+.PARAMETER Packages
+    Chocolatey package names, separated by commas. What can't be installed is skipped.
+#>
+param([Parameter(Mandatory)][string]$Packages)
+. (Join-Path $PSScriptRoot 'PcState.ps1')
+
+$ok = @()
+foreach ($p in ($Packages -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $j = Start-Process choco.exe -ArgumentList "install $p -y --no-progress --ignore-checksums --limit-output --execution-timeout 240" -PassThru -WindowStyle Hidden
+    [void]$j.Handle
+    if (-not $j.WaitForExit(260000)) { & taskkill.exe /PID $j.Id /T /F *> $null; Write-Host "  $p took too long"; continue }
+    Write-Host "  $p -> exit $($j.ExitCode), $([int]$clock.Elapsed.TotalSeconds) s"
+    if ($j.ExitCode -in 0, 3010, 1641) { $ok += $p }
+}
+Write-Host "Installed $($ok.Count): $($ok -join ', ')"
+Start-Sleep 10
+$before = Get-PcState
+
+$t = Invoke-Toolkit 'RMM-Triage.ps1' ''
+$t.Text | Where-Object { $_ -match 'Read in|Looked through|Done in|FullyQualifiedErrorId' } | ForEach-Object { Write-Host "  $_" }
+$t.Result.Findings | Where-Object { $_.Severity -in 'High', 'Medium' } | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $("$($_.Detail)".Substring(0, [Math]::Min(200, "$($_.Detail)".Length)))" }
+Write-Host "  Low: $(@($t.Result.Findings | Where-Object Severity -eq 'Low').Count), Info: $(@($t.Result.Findings | Where-Object Severity -eq 'Info').Count)"
+$t.Result.Findings | Where-Object { $_.Severity -eq 'Low' } | Select-Object -First 25 | ForEach-Object { Write-Host "  [Low] $($_.Category): $($_.Title)" }
+Check (@($t.Result.Tools).Count -eq 0) "nothing is called a remote tool $(@($t.Result.Tools | ForEach-Object { "$($_.Name) ($($_.Items -join '; '))" }) -join ' / ')"
+Check (@($t.Result.Instances).Count -eq 0) 'no ScreenConnect client'
+Check (@($t.Result.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0) 'no service or scheduled task is called hidden'
+Check (@($t.Result.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -ne 'Defender' }).Count -eq 0) 'no High finding'
+Check ($t.Errors -eq 0) 'no PowerShell errors'
+
+# Every tool the toolkit can remove, previewed on a PC that has none of them
+$keys = @((Get-Content -Raw (Join-Path $root 'config\rmm-signatures.json') | ConvertFrom-Json).vendors | Where-Object { $_.key -ne 'screenconnect' } | ForEach-Object { $_.key }) -join ','
+$c = Invoke-Toolkit 'RMM-Cleanup.ps1' "-Tool $keys -WhatIf"
+$steps = @($c.Text | Where-Object { $_ -match 'WHATIF' })
+$steps | ForEach-Object { Write-Host "  $_" }
+Check ($c.Exit -eq 0 -and $c.Errors -eq 0) "preview of all $(($keys -split ',').Count) tools works"
+Check ($steps.Count -eq 0) 'preview would remove nothing at all'
+$s = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-AllInstances -WhatIf'
+$s.Text | Where-Object { $_ -match 'WHATIF|FullyQ' } | ForEach-Object { Write-Host "  $_" }
+Check (@($s.Text | Where-Object { $_ -match 'WHATIF' }).Count -eq 0) 'preview of ScreenConnect would remove nothing'
+$lost = Compare-State (Get-PcState) $before
+$lost | ForEach-Object { Write-Host "  LOST $_" }
+Check ($lost.Count -eq 0) 'nothing was changed'
+Complete-Test

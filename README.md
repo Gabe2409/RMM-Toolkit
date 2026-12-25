@@ -29,7 +29,7 @@ The state lives in the output folder, so closing the window or restarting keeps 
 
 | Rating | Meaning |
 |---|---|
-| **High** | Something shows it was meant to go unnoticed: hidden from the installed-programs list, renamed, several new tools at once, a new tool running from Downloads, a known-bad address, or a ScreenConnect client for an address you don't trust. Starts ticked. |
+| **High** | Something shows it was meant to go unnoticed: hidden from the installed-programs list or the service list, renamed, several new tools at once, a new tool running from Downloads, a known-bad address, or a ScreenConnect client for an address you don't trust. Starts ticked. |
 | **Medium** | A remote tool that is installed or running. May well be the customer's own, so ask. |
 | **Low / Info** | Leftovers of a removed tool, one of the less common tools, or on your trusted list. |
 
@@ -51,12 +51,13 @@ RMM-Toolkit\
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
+|-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 The only module that changes the PC.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
 |-- config\ioc-watchlist.json   Your trusted hosts and tools, known-bad hosts, bait words, hiding tools.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
-`-- tests\                      Unit tests, and an end-to-end test for throw-away machines.
+`-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
 
 ## Set up for your company
@@ -108,19 +109,32 @@ such machines the scripts won't start.
 ## What a removal does
 
 Both scripts save evidence first (registry exports, file hashes, settings and logs, a zip of the program
-folders), set the service to Disabled before stopping it so it can't restart itself, and check the
-result at the end.
+folders) and check the result at the end.
 
-### Other tools
+1. **Services.** All of a tool's services are disabled before the first one is stopped, so they can't
+   start each other again. If a tool took away the administrators' right to change or even see its
+   service, that right is taken back first.
+2. **Programs** still running are ended.
+3. **Its own uninstaller** runs only if it is a Windows Installer product, or a program in a protected
+   folder signed by the tool's maker (or an unsigned stock uninstaller in the tool's own folder).
+   Anything else is reported, never run. If Windows Installer can no longer uninstall a product, its
+   broken registration is removed.
+4. **Leftovers:** services, tasks (exported first), startup entries, including those of users who aren't
+   signed in.
+5. **What Windows still remembers:** firewall rules, Safe Mode start, sign-in add-ons, antivirus
+   exclusions, drivers, printers, shortcuts, link handlers, file types, components, event-log sources
+   and the tool's own settings keys.
+6. **Folders and downloaded copies.** Folders are deleted, downloads move to the evidence folder. Files
+   that are in use go while Windows restarts; the summary says which.
 
-1. Ends the tool's processes and services, including its Safe Mode start.
-2. Runs its own uninstaller, only if that is a Windows Installer product, or a program in a protected
-   folder signed by the tool's maker. Anything else is reported, never run.
-3. Removes what is left: services, tasks (exported first), startup entries, its folders.
-4. Moves downloaded copies to the evidence folder instead of deleting them.
+An item belongs to a tool because of where it points: into the tool's folder, to its program, or to its
+installer. Similar names are not enough. Folders are deleted only if they carry one of the tool's own
+folder names and sit directly inside Program Files, ProgramData or AppData. Links are removed as links;
+what they point to is left alone. Shared parts such as the Visual C++ runtime or the Wintun driver stay.
 
-Folders are deleted only if they carry one of the tool's own folder names and sit directly inside
-Program Files, ProgramData or AppData. Links are removed as links; what they point to is left alone.
+Prefetch, event logs and other history also stay, on purpose: they show what happened.
+
+A ScreenConnect **server** on the PC is reported and never touched.
 
 ### ScreenConnect, step by step
 
@@ -128,10 +142,10 @@ Program Files, ProgramData or AppData. Links are removed as links; what they poi
 |---|---|---|
 | 0 | Discover instances | Refuses if >1 instance and no `-ClientId`/`-AllInstances`. Skips hosts in `trustedTenantHosts`. |
 | 1 | Evidence | IOC CSV, `reg export` of service/uninstall/LSA keys, SHA256 + signature of every file, config/log copies, ScreenConnect event-log entries, zip of install folders. |
-| 2 | Contain | Service set to **Disabled** then stopped (so recovery actions can't respawn it), then leftover `ScreenConnect.*` processes ended. |
+| 2 | Contain | Every targeted service set to **Disabled**, then stopped (so neither recovery actions nor another service can respawn it), then leftover `ScreenConnect.*` processes ended. |
 | 3 | Uninstall | `msiexec /x {code} /qn /norestart` with verbose log. Product code from the Uninstall key, or from `Installer\Products` if the entry was hidden. Never executes arbitrary uninstall strings. |
 | 4 | Services | `sc delete` for each targeted service still present (by exact name, so renamed services are caught) and any other `ScreenConnect*` service in scope. Services the uninstaller already removed are logged as such. |
-| 5 | Remnants | Scheduled tasks (XML exported first), Run values, Startup shortcuts. |
+| 5 | Remnants | Scheduled tasks (XML exported first), Run values, Startup shortcuts, `sc-<client ID>` link handler, sign-in add-on, firewall rules, Safe Mode start and the other traces listed above. |
 | 6 | LSA | Prints all three LSA package lists. A leftover ScreenConnect entry is **reported only** unless you pass `-RemoveLsaEntry`, which removes just that token, requires `msv1_0` to remain, and is backed up in step 1. |
 | 7 | Folders | Only folders named `ScreenConnect*` under Program Files, ProgramData, Windows\Temp, C:\Users or the SYSTEM profiles (System32 and SysWOW64 `config\systemprofile`): AppData Local, Roaming and Temp. System32/SysWOW64 ScreenConnect DLLs are kept while still LSA-registered. |
 | 8 | Verify | Full rescan; PASS/ITEMS REMAIN in `cleanup-summary.txt`. |
@@ -157,8 +171,16 @@ Program Files, ProgramData or AppData. Links are removed as links; what they poi
 - **New check:** add a read-only function to a module and a line to `$work` in `RMM-Triage.ps1`, so it
   is read alongside the others.
 
-Tests: `tests\Run-Tests.ps1` runs anywhere. `tests\Integration.ps1` plants fake tools, clicks through the
-window, removes and verifies them; only for throw-away machines. GitHub Actions runs both on every push.
+### Tests
+
+GitHub Actions runs these on throw-away Windows machines. Only the first is safe on your own PC.
+
+| Test | What it does |
+|---|---|
+| `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
+| `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
+| `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
+| `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |
 
 ## Working with endpoint protection
 
@@ -171,7 +193,8 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 ## Limits
 
 - Many tools keep no session log or delete it. An empty **Who connected** list is not proof.
-- Startup entries of users who aren't signed in are not read; the scan says so.
+- Users who aren't signed in are read from a copy of their registry, which needs administrator rights. If
+  that fails, the scan says so.
 - Copies of a tool that were both renamed and stripped of signature and product name are only noticed as
   new unsigned programs.
 - Firefox is not checked.

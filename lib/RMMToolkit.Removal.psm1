@@ -428,14 +428,51 @@ function Remove-ToolService {
 function Remove-ToolTask {
     param([Parameter(Mandatory)]$Task)
     $full = "$($Task.TaskPath)$($Task.TaskName)"
-    if ($Task.TaskPath -like '\Microsoft\*') { Add-Action 'Task' $full 'left alone (Windows task folder); check it by hand'; return }
+    $hidden = [bool](Get-Prop $Task 'Hidden')
+    $windowsOwn = @($Task.Actions -split ' \|\| ' | Where-Object { (Get-CommandTargetPath $_) -notmatch '^[A-Za-z]:\\' -or (Get-CommandTargetPath $_) -like "$env:SystemRoot\*" }).Count -gt 0
+    if ($Task.TaskPath -like '\Microsoft\*' -and $windowsOwn -and -not $hidden) { Add-Action 'Task' $full 'left alone (Windows task folder); check it by hand'; return }
+    $there = { (Test-Path -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree$full") -or (Get-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -ErrorAction SilentlyContinue) }
+    if (-not $script:DryRun -and -not (& $there)) {
+        if (@(Get-RemovalActions | Where-Object { $_.Step -eq 'Task' -and $_.Target -eq $full }).Count -eq 0) { Add-Action 'Task' $full 'Removed (already gone after uninstall)' }
+        return
+    }
     if (-not (Approve-Step $full 'Delete scheduled task')) { return }
+    if ($hidden) {   # put back what makes it visible; from then on it is a task like any other
+        try { Repair-TaskAccess $full } catch { Add-Action 'Task' $full "still hidden: $($_.Exception.Message)" }
+    }
     try {
         $xml = Export-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -ErrorAction SilentlyContinue
         if ($xml) { $xml | Set-Content (Join-Path $script:Evidence ('task_' + ($Task.TaskName -replace '[^\w\-]', '_') + '.xml')) -Encoding UTF8 }
         Unregister-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -Confirm:$false -ErrorAction Stop
         Add-Action 'Task' $full 'Removed'
-    } catch { Add-Action 'Task' $full $(if (Get-ScheduledTask -TaskName $Task.TaskName -TaskPath $Task.TaskPath -ErrorAction SilentlyContinue) { "FAILED: $($_.Exception.Message)" } else { 'Removed (already gone after uninstall)' }) }
+    } catch {
+        $why = $_.Exception.Message
+        & schtasks.exe /delete /tn $full /f *> $null                        # works without WMI
+        Add-Action 'Task' $full $(if (& $there) { "FAILED: $why" } else { 'Removed' })
+    }
+}
+
+function Repair-TaskAccess([string]$FullName) {
+    # Without its "SD" value (permissions) Windows runs a task but neither shows nor deletes it. Administrators may write it back with the restore right.
+    if (-not ('RmmToolkit.TaskAccess' -as [type])) {
+        Add-Type -Namespace RmmToolkit -Name TaskAccess -MemberDefinition @'
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegCreateKeyExW(IntPtr root, string key, int reserved, string cls, int options, int access, IntPtr security, out IntPtr result, out int isNew);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegSetValueExW(IntPtr key, string name, int reserved, int type, byte[] data, int length);
+[DllImport("advapi32.dll")] static extern int RegCloseKey(IntPtr key);
+public static int SetBytes(string key, string name, byte[] data) {
+    IntPtr k; int isNew; int e = RegCreateKeyExW(new IntPtr(unchecked((int)0x80000002)), key, 0, null, 4, 0x20006, IntPtr.Zero, out k, out isNew);
+    if (e != 0) return e;
+    e = RegSetValueExW(k, name, 0, 3, data, data.Length); RegCloseKey(k); return e;
+}
+'@
+    }
+    $key = "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree$FullName"
+    if (-not (Test-Path -LiteralPath "HKLM:\$key")) { return }
+    foreach ($r in 'SeRestorePrivilege', 'SeBackupPrivilege') { Enable-AdminRight $r }
+    $d = New-Object Security.AccessControl.RawSecurityDescriptor 'O:BAG:SYD:(A;;FA;;;BA)(A;;FA;;;SY)'
+    $b = New-Object byte[] $d.BinaryLength; $d.GetBinaryForm($b, 0)
+    $e = [RmmToolkit.TaskAccess]::SetBytes($key, 'SD', $b)
+    if ($e) { throw (New-Object ComponentModel.Win32Exception $e) }
 }
 
 function Remove-ToolRunValue {

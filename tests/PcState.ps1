@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-    Shared by RealTool.ps1 and RealScreenConnect.ps1: takes a list of everything a
+    Shared by RealTool.ps1 and FalseAlarms.ps1: takes a list of everything a
     program can leave on a PC, runs the toolkit, and compares the PC with an
     earlier list. Knows nothing about the toolkit's own signatures, so it shows
     what those miss. For THROW-AWAY machines only.
@@ -85,7 +85,8 @@ function Compare-WithBefore($Clean) {
         & icacls.exe $d /t /c 2>&1 | Select-Object -First 24 | ForEach-Object { Write-Host "    $_" }
         Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$d\*" -or @($_.Modules | Where-Object { $_.FileName -like "$d\*" }).Count } | ForEach-Object { Write-Host "    held by $($_.Name) PID $($_.Id) $($_.Path)" }
     }
-    foreach ($k in ($left | Where-Object { $_ -match '^(CLASS|REGKEY|EVTSRC|CREDPRV|COMPONE)\s+(.+)$' } | ForEach-Object { $Matches[2] } | Select-Object -First 15)) { & reg.exe query $k /s 2>&1 | Where-Object { $_ } | Select-Object -First 6 | ForEach-Object { Write-Host "    $_" } }
+    foreach ($f in ($left | Where-Object { $_ -match '^SYSFILE\s+(.+)$' } | ForEach-Object { $Matches[1] })) { $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; if ($i) { Write-Host "    $f $($i.Length) bytes, $($i.CreationTime), '$($i.VersionInfo.ProductName)' '$($i.VersionInfo.CompanyName)'" } }
+    foreach ($k in ($left | Where-Object { $_ -match '^(UNINST|CLASS|REGKEY|EVTSRC|CREDPRV|COMPONE)\s+(.+)$' } | ForEach-Object { $Matches[2] } | Select-Object -First 15)) { & reg.exe query $k /s 2>&1 | Where-Object { $_ } | Select-Object -First 6 | ForEach-Object { Write-Host "    $_" } }
     $lost = @($Clean | Where-Object { $_ -notmatch $noise -and -not $now.Contains($_) })
     $lost | ForEach-Object { Write-Host "  LOST $_" }
     Check ($lost.Count -eq 0) 'removal: nothing that was there before is missing'

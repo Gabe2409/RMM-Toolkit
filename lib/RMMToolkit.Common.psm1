@@ -769,9 +769,59 @@ function Get-StartupFolderEntries {
     }
 }
 
+function ConvertFrom-TaskActions {
+    # The command lines in a task's "Actions" registry value. This, not the XML file, is what Windows runs.
+    param([byte[]]$Bytes)
+    if (-not $Bytes -or $Bytes.Length -lt 8) { return }
+    $r = [IO.BinaryReader]::new([IO.MemoryStream]::new($Bytes))
+    $text = { [Text.Encoding]::Unicode.GetString($r.ReadBytes($r.ReadInt32())) }
+    try {
+        $version = $r.ReadUInt16()
+        [void](& $text)                                 # whose rights it runs with
+        while ($r.BaseStream.Position -lt $Bytes.Length -and $r.ReadUInt16() -eq 0x6666) {      # 0x6666 = starts a program; nothing else matters here
+            [void](& $text); $exe = & $text; $arguments = & $text; [void](& $text)
+            if ($version -ge 3) { [void]$r.ReadUInt16() }
+            "$exe $arguments".Trim()
+        }
+    } catch { Write-Verbose "Task actions not readable: $($_.Exception.Message)" } finally { $r.Dispose() }
+}
+
+function Get-CachedTasks {
+    <#
+        Tasks from the registry, where Windows keeps its own list. A task without
+        its "SD" value still runs, but Task Scheduler and schtasks no longer show
+        it (used by the Tarrask malware). Known = what Windows does list.
+    #>
+    param([hashtable]$Known = @{}, [bool]$ListWorks)
+    $cache = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache'
+    $todo = [System.Collections.Generic.Stack[string]]::new(); $todo.Push('')
+    while ($todo.Count) {
+        $folder = $todo.Pop()
+        foreach ($n in (Get-RegSubKeyNames HKLM "$cache\Tree$folder")) {
+            $full = "$folder\$n"; $todo.Push($full)
+            if ($Known.ContainsKey($full)) { continue }
+            $v = Get-RegValues HKLM "$cache\Tree$full"
+            if (-not $v -or -not $v['Id']) { continue }                      # a folder
+            $hidden = -not $v['SD']
+            if ($ListWorks -and -not $hidden) { continue }                  # belongs to someone else or needs more rights: normal
+            $x = Get-RegValues HKLM "$cache\Tasks\$($v['Id'])"
+            $actions = @(if ($x) { ConvertFrom-TaskActions $x['Actions'] })
+            $created = $null; if ($x -and $x['Date']) { try { $created = [datetime]$x['Date'] } catch { } }
+            [pscustomobject][ordered]@{
+                TaskPath = "$folder\"; TaskName = $n; State = $(if ($hidden) { 'Hidden' } else { 'Unknown' }); Author = $(if ($x) { [string]$x['Author'] })
+                RunAs = ''; Created = $created; Actions = $actions -join ' || '; IsMicrosoft = ($full -like '\Microsoft\*' -and -not $hidden)
+                NetworkTrigger = $false; WaitsForNetwork = $false; Hidden = $hidden
+            }
+        }
+    }
+}
+
 function Get-ScheduledTaskInventory {
-    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
-    foreach ($t in (Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+    $list = @(if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { Get-ScheduledTask -ErrorAction SilentlyContinue })
+    $known = @{}
+    foreach ($t in $list) { $known["$($t.TaskPath)$($t.TaskName)"] = $true }
+    Get-CachedTasks -Known $known -ListWorks ([bool]$list.Count)
+    foreach ($t in $list) {
         $actions = @($t.Actions | ForEach-Object {
             $exe = $_.PSObject.Properties['Execute']; $arg = $_.PSObject.Properties['Arguments']
             (('{0} {1}' -f ($(if ($exe) { $exe.Value }), $(if ($arg) { $arg.Value }))).Trim())
@@ -789,6 +839,7 @@ function Get-ScheduledTaskInventory {
             IsMicrosoft = ($t.TaskPath -like '\Microsoft\*')
             NetworkTrigger = @($t.Triggers | Where-Object { $_ -and $_.CimClass.CimClassName -eq 'MSFT_TaskEventTrigger' -and (Test-NetworkEventTrigger $_.Subscription) }).Count -gt 0
             WaitsForNetwork = [bool]$t.Settings.RunOnlyIfNetworkAvailable
+            Hidden = $false
         }
     }
 }
