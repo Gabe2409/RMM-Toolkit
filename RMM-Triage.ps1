@@ -51,10 +51,10 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-$modules = @('Common', 'Settings', 'Tools', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules = @('Common', 'Settings', 'Tools', 'Browser', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
 $modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
-$ToolkitVersion = '2.1.0'
+$ToolkitVersion = Get-ToolkitVersion
 $clock  = [Diagnostics.Stopwatch]::StartNew()
 $out    = Initialize-TriageOutput -Root $OutputRoot -Label 'triage' -ProgressFile $ProgressFile
 $rawDir = Join-Path $out 'raw'; New-Item -ItemType Directory -Path $rawDir -Force | Out-Null
@@ -104,6 +104,7 @@ $work['Events']      = {
     try { & $get @{ LogName = 'Security'; Id = 4720; StartTime = $Since } | ForEach-Object {
         [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Account created'; Id = 4720; User = [string]$_.Properties[4].Value; Message = [string]$_.Properties[0].Value; Values = @($_.Properties | ForEach-Object { [string]$_.Value }) } } } catch { }   # needs administrator
 }
+if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems } }
 if (-not $SkipFileSweep) {
     $work['Files'] = {
         param($Since, $Hiding, $Programs, $BrowserData, $Exclude)
@@ -113,7 +114,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Typed = 'typed commands' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Typed = 'typed commands'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -248,8 +249,12 @@ foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
                  elseif ($tool) { 'Low', "belongs to $($tool.name)" }
                  elseif (-not $facts -and (Test-UserWritablePath $path)) { 'Medium', 'its program is gone and was in a folder anyone can write to' }
                  elseif ($rating -and $rating.Severity -eq 'Medium') { 'Medium', $rating.Why } else { 'Info', '' }
+    $now = $services | Where-Object { $_.Name -eq $e.Values[0] -and $_.PathName -eq $image } | Select-Object -First 1
+    # What it did stays worth knowing, but it can't start again
+    if ($sev -eq 'High' -and -not $now) { $sev = 'Medium'; $why = 'ran a suspicious command, not there any more' }
+    elseif ($sev -in 'High', 'Medium' -and $now -and (Test-ServiceOff $now)) { $sev = 'Low'; $why += ', switched off now' }
     Add-Finding $sev 'New service' "Service added $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Values[0])$(if ($why) { " ($why)" })" "$image; runs as $($e.Values[4]); signature: $(if ($facts) { "$($facts.Status) $(Get-CommonName $facts.Signer)" } else { 'file not found' })" `
-        -Fix $(if ($sev -in 'High', 'Medium') { $services | Where-Object { $_.Name -eq $e.Values[0] -and $_.PathName -eq $image } | Select-Object -First 1 | ForEach-Object { New-ServiceFix $_ -On:($sev -eq 'High') } })
+        -Fix $(if ($sev -in 'High', 'Medium' -and $now) { New-ServiceFix $now -On:($sev -eq 'High') })
 }
 
 # ---------------------------------------------------------------------------
@@ -393,31 +398,17 @@ if ($opened) { Add-Finding 'Info' 'Snooping' "$($opened.Count) files and folders
 # 8. Browser (optional)
 # ---------------------------------------------------------------------------
 if ($IncludeBrowser) {
-    Write-ToolkitProgress 94 'Checking browsers'
-    $browser = [System.Collections.Generic.List[object]]::new()
-    foreach ($user in (Get-UserProfileFolders)) {
-        $u = ($user -split '\\')[-1]
-        foreach ($b in @(@('Chrome', 'Google\Chrome'), @('Edge', 'Microsoft\Edge'), @('Brave', 'BraveSoftware\Brave-Browser'))) {
-            $data = "$user\AppData\Local\$($b[1])\User Data"
-            foreach ($prof in (Get-ChildItem -LiteralPath $data -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' })) {
-                foreach ($ext in (Get-ChildItem -LiteralPath (Join-Path $prof.FullName 'Extensions') -Directory -ErrorAction SilentlyContinue)) {
-                    $mf = Get-ChildItem -LiteralPath $ext.FullName -Filter manifest.json -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1
-                    $name = if ($mf) { try { Get-Prop ([IO.File]::ReadAllText($mf.FullName) | ConvertFrom-Json) 'name' } catch { } }
-                    $browser.Add([pscustomobject]@{ User = $u; Kind = "$($b[0]) extension"; Name = $ext.Name; Detail = $name })
-                    if ($ext.CreationTime -ge $since) { Add-Finding 'Low' 'Browser' "$($b[0]) extension added recently for ${u}: $name" "$($ext.Name), added $($ext.CreationTime)" }
-                }
-                try {
-                    $o = [IO.File]::ReadAllText((Join-Path $prof.FullName 'Preferences')) | ConvertFrom-Json
-                    foreach ($p in 'profile', 'content_settings', 'exceptions', 'notifications') { $o = Get-Prop $o $p }
-                    foreach ($site in @(if ($o) { $o.PSObject.Properties | Where-Object { (Get-Prop $_.Value 'setting') -eq 1 } })) {
-                        $browser.Add([pscustomobject]@{ User = $u; Kind = "$($b[0]) notification allowed"; Name = $site.Name; Detail = $prof.Name })
-                        Add-Finding 'Low' 'Browser' "$($b[0]) lets this site send notifications: $(($site.Name -split ',')[0])" "User $u, $($prof.Name). Fake virus warnings often arrive this way; remove sites the customer does not know."
-                    }
-                } catch { }
-            }
-        }
+    $browser = @($d['Browser'] | Where-Object { $_ })
+    Save-Csv 'browser' ($browser | Select-Object User, Browser, Profile, Kind, Name, Id, Added, From, Active, Path)
+    foreach ($x in $browser) {
+        $who = "$($x.User)$(if ($x.Profile -and $x.Profile -ne 'Default') { ", $($x.Profile)" })"
+        if ($x.Kind -eq 'unreadable') { Add-Finding 'Low' 'Not checked' "Could not read the settings of $($x.Browser) ($who)" "$($x.Name): $($x.Why)"; continue }
+        if ($x.Kind -eq 'notifications') { Add-Finding $x.Severity 'Browser' "$($x.Browser) lets this site send notifications: $($x.Name) ($who)" $x.Why; continue }
+        $new = $x.Added -and $x.Added -ge $since -and -not $x.Quiet
+        if ($x.Severity -ne 'Medium' -and -not $new) { continue }
+        Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' "$($x.Browser) extension $(if ($x.Severity -eq 'Medium') { 'from outside the store' } else { 'added recently' }): $($x.Name) ($who)" `
+            "$($x.Id)$(if ($x.Added) { "; added $($x.Added.ToString('yyyy-MM-dd HH:mm'))" })$(if ($x.From) { "; from $($x.From)" })$(if ($x.Severity -eq 'Medium' -and $x.Path) { ": $($x.Path)" })$(if (-not $x.Active) { '; switched off' }). $(if ($x.Why) { "$($x.Why) " })Remove it on the browser's extensions page if the customer doesn't know it."
     }
-    Save-Csv 'browser' $browser.ToArray()
 }
 
 # ---------------------------------------------------------------------------

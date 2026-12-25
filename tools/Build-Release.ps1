@@ -5,14 +5,14 @@
     tests and development files, and a .sha256 file next to it.
 .DESCRIPTION
     Used by GitHub when a version is published and in every test run. The version
-    is the one in RMM-Triage.ps1. -Tag makes sure that a tag such as v2.1.0 fits it.
+    is the one in Get-ToolkitVersion. -Tag makes sure that a tag such as v2.1.0 fits it.
 #>
 param([string]$OutputFolder = (Join-Path $PSScriptRoot '..\release'), [string]$Tag = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if ((Get-Content -Raw (Join-Path $root 'RMM-Triage.ps1')) -notmatch "ToolkitVersion = '(\d+\.\d+\.\d+)'") { throw 'no version in RMM-Triage.ps1' }
+if ((Get-Content -Raw (Join-Path $root 'lib\RMMToolkit.Common.psm1')) -notmatch "function Get-ToolkitVersion { '(\d+\.\d+\.\d+)' }") { throw 'no version in RMMToolkit.Common.psm1' }
 $version = $Matches[1]
-if ($Tag -and $Tag -ne "v$version") { throw "the tag is $Tag, but RMM-Triage.ps1 says $version" }
+if ($Tag -and $Tag -ne "v$version") { throw "the tag is $Tag, but the toolkit says $version" }
 $text = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'CHANGELOG.md')
 if ($text -notmatch "(?ms)^## $([regex]::Escape($version))[^\n]*\n(.+?)(?=^## |\z)") { throw "CHANGELOG.md says nothing about $version" }
 $notes = $Matches[1].Trim()

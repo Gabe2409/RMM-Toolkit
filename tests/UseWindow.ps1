@@ -2,12 +2,13 @@
 # Clicks through the real window from outside, the way a person would (UI Automation)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
+    if ((Get-Content -Raw "$root\lib\RMMToolkit.Common.psm1") -match "function Get-ToolkitVersion { '([\d.]+)' }") { $version = $Matches[1] }
     $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
     try {
         $find = { param($from, $prop, $value, $scope) $from.FindFirst($scope, (New-Object Windows.Automation.PropertyCondition($prop, $value))) }
         $id = [Windows.Automation.AutomationElement]::AutomationIdProperty
         $win = $null
-        for ($i = 0; $i -lt 60 -and -not $win; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit - $env:COMPUTERNAME" 'Children' }
+        for ($i = 0; $i -lt 60 -and -not $win; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit $version - $env:COMPUTERNAME" 'Children' }
         if (-not $win) { throw 'the window did not open' }
         $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { $e.Current.Name } }
         $click = { param($name) $e = & $find $win $id $name 'Descendants'; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }

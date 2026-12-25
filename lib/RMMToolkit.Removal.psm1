@@ -822,7 +822,7 @@ function Invoke-FixAction {
         }
         'Exclusion' { $Back.State = @{ Kind = $d.Kind; Name = $d.Name }; & $Save; Remove-OneTrace ([pscustomobject]@{ Kind = 'Antivirus exclusion'; Name = $d.Name; Value = $d.Kind }) }
         'Defender' {
-            $Back.CanUndo = $false; $Back.State = @{ Registry = $before }; & $Save; & $registry
+            $Back.State = @{ Registry = $before }; & $Save; & $registry
             Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
             # It needs a moment; after it was switched off by policy, a restart
             for ($i = 0; $i -lt 20; $i++) { if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) { return }; Start-Sleep -Seconds 1 }
@@ -894,7 +894,7 @@ function Invoke-Fix {
     param([Parameter(Mandatory)]$Fix, [string]$Title = '')
     if (-not $Title) { $Title = $Fix.Target }
     if (-not (Approve-Step $Title $Fix.Text)) { return }
-    $back = [pscustomobject]@{ Id = $Fix.Id; Kind = $Fix.Kind; Title = $Title; Text = $Fix.Text; Time = (Get-Date).ToString('o'); CanUndo = $true; State = $null }
+    $back = [pscustomobject]@{ Id = $Fix.Id; Kind = $Fix.Kind; Title = $Title; Text = $Fix.Text; Time = (Get-Date).ToString('o'); CanUndo = -not $Fix.Final; State = $null }
     $script:Undo.Add($back)
     $asked = $script:ApproveAll; $script:ApproveAll = $true      # asked once already
     try {
@@ -973,11 +973,15 @@ function Undo-Fix {
             }
             'Account' { Enable-LocalUser -SID $s.Sid -ErrorAction Stop }
             'Wmi' {
-                $ns = 'root\subscription'; $hash = { param($o) $h = @{}; foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value }; $h }
-                $c = New-CimInstance -Namespace $ns -ClassName $s.Class -Property (& $hash $s.Consumer) -ErrorAction Stop
+                $ns = 'root\subscription'
+                # The saved file only knows "a number"; WMI wants exactly the type of number its class has
+                $hash = { param($o, $class)
+                    $types = @{}; foreach ($p in (Get-CimClass -Namespace $ns -ClassName $class -ErrorAction Stop).CimClassProperties) { $types[$p.Name] = [Microsoft.Management.Infrastructure.CimConverter]::GetDotNetType($p.CimType) }
+                    $h = @{}; foreach ($p in $o.PSObject.Properties) { if ($types[$p.Name] -and $null -ne $p.Value) { $h[$p.Name] = [Management.Automation.LanguagePrimitives]::ConvertTo($p.Value, $types[$p.Name]) } }; $h }
+                $c = New-CimInstance -Namespace $ns -ClassName $s.Class -Property (& $hash $s.Consumer $s.Class) -ErrorAction Stop
                 foreach ($f in $s.Filters) {
                     $x = @(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $f.Name })[0]
-                    if (-not $x) { $x = New-CimInstance -Namespace $ns -ClassName __EventFilter -Property (& $hash $f) -ErrorAction Stop }
+                    if (-not $x) { $x = New-CimInstance -Namespace $ns -ClassName __EventFilter -Property (& $hash $f '__EventFilter') -ErrorAction Stop }
                     [void](New-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -Property @{ Filter = [ref]$x; Consumer = [ref]$c } -ErrorAction Stop)
                 }
             }

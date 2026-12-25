@@ -106,8 +106,8 @@ if ($List) {
 # Split on commas too: powershell.exe -File passes "-Tool a,b" as one string
 $wanted = @($Tool | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
 if ($VerifyOnly -and -not $wanted) {
-    $last = Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and @(Get-Prop $_ 'Targets' | Where-Object { $_ -notlike 'sc:*' }).Count } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-    $wanted = @(Get-Prop $last 'Targets' | Where-Object { $_ -and $_ -notlike 'sc:*' })
+    $last = Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and @(Get-Prop $_ 'Targets' | Where-Object { $_ -and (Get-ResultGroup $_) -eq 'tools' }).Count } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
+    $wanted = @(Get-Prop $last 'Targets' | Where-Object { $_ -and (Get-ResultGroup $_) -eq 'tools' })
 }
 $vendors = @{}; foreach ($v in $cfg.Index.Vendors) { $vendors[$v.key] = $v }
 $targets = [System.Collections.Generic.List[string]]::new()

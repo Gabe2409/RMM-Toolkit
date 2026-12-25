@@ -5,9 +5,10 @@
 - **Fixes with undo.** The scan now finds, and `RMM-Fix.ps1` puts right, what visitors leave behind besides
   remote tools: startup entries, scheduled tasks, services, WMI startup, sign-in back doors, extra accounts,
   port forwarding, blocked Windows tools, bait downloads. Every fix is previewed first and can be undone,
-  except switching virus protection back on.
+  except switching virus protection back on and closing a back door on the sign-in screen.
 - **Changed settings.** Hosts file, proxy, DNS servers, forced browser extensions and start pages, firewall,
   SmartScreen, account control, antivirus exclusions.
+- **Browsers.** Firefox, Opera and Vivaldi too, all profiles, and extensions that didn't come from a store.
 - **What happened.** Commands pasted into the Run box, where a file was downloaded from, and a timeline that
   puts download, installation, sessions and opened files in order.
 - **Customer letter.** One printable page for the whole job, with your company name.

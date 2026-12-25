@@ -2,26 +2,35 @@
 
 Technician toolkit for Windows PCs hit by phishing that installs remote-access software: a fake
 invitation, a fake CAPTCHA, an installer, and someone has unattended access. It finds ScreenConnect
-and almost 70 other remote tools, shows who connected, and removes the ones you pick.
+and almost 70 other remote tools, shows how they got in and who connected, removes the ones you pick and
+puts changed settings right.
 
-The scan is read-only. Nothing is removed unless you tick it, preview it and confirm it.
+The scan is read-only. Nothing is changed unless you tick it, preview it and confirm it.
 
 ![The window after a scan (example data)](docs/window.png)
+
+**What happened** puts the traces in order: how they got in, what they installed, what they opened.
+
+![What happened, in order (example data)](docs/story.png)
 
 ## Field workflow
 
 Plug in the USB stick, double-click **`Launch.bat`** and accept the UAC prompt. The big button always
 holds the next step:
 
-1. **Scan.** Changes nothing. Lists every remote tool with the reason for its rating, where it connects
-   to and when it arrived. **Who connected** shows the recorded sessions.
-2. **Review and preview.** Tools that were hidden, renamed or arrived in a bunch start ticked. Everything
-   else starts unticked: ask the customer. The preview lists every step and changes nothing.
+1. **Scan.** Changes nothing. **Remote tools** lists each tool with the reason for its rating, where it
+   connects to and when it arrived. **Findings** has everything else, **What happened** puts it in order,
+   **Who connected** shows the recorded sessions.
+2. **Review and preview.** Tools that were hidden, renamed or arrived in a bunch start ticked, and so do
+   findings nobody wants, such as a back door on the sign-in screen. Everything else starts unticked: ask
+   the customer. The preview lists every step and changes nothing.
 3. **Disconnect.** Cable out, Wi-Fi off. Removal stays locked while an adapter still has a gateway (VPN
-   adapters such as ZeroTier count). The window notices by itself when the PC is offline.
-4. **Remove.** Asks once, saves evidence, then removes the ticked items.
+   adapters such as ZeroTier count). The window notices by itself when the PC is offline. If only settings
+   are ticked, this step is skipped.
+4. **Remove.** Asks once, saves evidence, then removes and fixes the ticked items.
 5. **Restart while still offline, then verify.** Open `Launch.bat` again; it remembers where you were.
    Scan once more before the PC goes back online.
+6. **Customer letter.** Prints what was found, what you did and what the customer should do now.
 
 The state lives in the output folder, so closing the window or restarting keeps your place.
 
@@ -38,6 +47,37 @@ A file is identified by its signature and product name first, and by its file na
 `client32.exe` is left alone. Anything that could not be read is listed as **Not checked**, so a broken
 PC never looks clean by accident.
 
+## What can be fixed
+
+Findings with a tick box can be put right. Ticked from the start:
+
+- startup entries, scheduled tasks, services and hidden WMI startup that run a suspicious command
+- a changed sign-in setting, or a program put in front of the sign-in screen's tools
+- Task Manager, the registry editor, the command prompt or Settings blocked
+- bait downloads and tools that hide programs
+- virus protection that is switched off
+
+Offered, but unticked, because there can be a good reason:
+
+- lines in the hosts file that block updates or send a website somewhere else
+- a proxy, a proxy script, unusual DNS servers, port forwarding
+- browser extensions and start pages forced by policy
+- firewall, SmartScreen or account control off, antivirus exclusions
+- local accounts, Remote Desktop and other ways in that are part of Windows
+
+On a PC that belongs to a company network, policies are only mentioned.
+
+Browser extensions are only reported: one that was loaded from a folder instead of the store stands out, and
+so do new ones. Remove them on the browser's own extensions page, or they come back with the next sync.
+
+**Fixes can be undone** with the **Undo fixes** button or `RMM-Fix.ps1 -Undo`. Files come back too: they are
+moved to the evidence folder, not deleted. The way back is stored where only administrators can write, and
+isn't used if somebody changed that. Two fixes stay: virus protection that was switched back on, and a
+back door on the sign-in screen.
+
+A fix never relies on the scan's report. It reads the PC again and only touches an item that is still
+exactly what you ticked.
+
 ## Files
 
 ```
@@ -48,14 +88,19 @@ RMM-Toolkit\
 |-- RMM-Triage.ps1              The scan. READ-ONLY.
 |-- ScreenConnect-Cleanup.ps1   Removes ScreenConnect clients.
 |-- RMM-Cleanup.ps1             Removes the other tools you name.
+|-- RMM-Fix.ps1                 Puts ticked findings right, and undoes it.
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
+|-- lib\RMMToolkit.Settings.psm1 Checks settings and pasted commands, says how to fix them. Read-only.
+|-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
+|-- lib\RMMToolkit.Report.psm1  The story, the customer letter, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 The only module that changes the PC.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
 |-- config\ioc-watchlist.json   Your trusted hosts and tools, known-bad hosts, bait words, hiding tools.
+|-- config\company.json         Your name and phone number for the customer letter.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
@@ -69,6 +114,10 @@ In `config\ioc-watchlist.json`:
 - `trustedTools`: tools you install on customer PCs, by key from `rmm-signatures.json`
   (for example `"ninjaone", "splashtop"`).
 - `knownBadHosts`: confirmed attacker addresses. Always High.
+- `knownDnsServers`, `protectedSites`: DNS servers that are normal, sites that must not be blocked.
+
+In `config\company.json`: your company name, phone, email and website for the customer letter, and where
+your customers report fraud (`reportTo`; the two that are in it are for the United States).
 
 ## Without the window
 
@@ -80,17 +129,22 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 
 .\ScreenConnect-Cleanup.ps1 -WhatIf                      # previews
 .\RMM-Cleanup.ps1 -Tool anydesk,atera -WhatIf
+.\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f -WhatIf               # ids are in findings.csv and in -List
 
 .\ScreenConnect-Cleanup.ps1 -ClientId 1a2b3c4d5e6f7a8b   # remove (offline); asks per step
 .\RMM-Cleanup.ps1 -Tool anydesk,atera
+.\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f
 
 .\ScreenConnect-Cleanup.ps1 -VerifyOnly                  # after the restart
 .\RMM-Cleanup.ps1 -VerifyOnly
+.\RMM-Fix.ps1 -VerifyOnly
+
+.\RMM-Fix.ps1 -Undo                                      # put the last fixes back as they were
 ```
 
 `-SkipFileSweep` makes the scan faster but misses downloads and hiding tools.
 
-| Exit code | Scan | Removal and verify |
+| Exit code | Scan | Removal, fixes, verify |
 |---|---|---|
 | 0 | nothing notable | done, nothing left |
 | 1 | medium findings | something is left |
@@ -99,8 +153,9 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 | 11 | | several ScreenConnect clients, name one |
 | 12 | | nothing to remove while other clients stay |
 | 13 | config file is broken | config file is broken |
-| 14 | | no removable tool named |
+| 14 | | no removable tool or valid fix named, or nothing to undo |
 | 15 | | Windows could not list its services or programs |
+| 16 | | stopped by an unexpected error |
 
 `-ExecutionPolicy Bypass` affects that one process only; machine policy is not changed. `Launch.bat` does
 the same and runs `Unblock-File` on the toolkit folder. A Group Policy execution policy overrides it; on
@@ -153,12 +208,15 @@ A ScreenConnect **server** on the PC is reported and never touched.
 ## Output (`C:\Users\Public\RMM-Triage\<PC>_<mode>_<timestamp>\`)
 
 - `incident-summary.txt`: the technician report
-- `customer-summary.txt`: the same in plain language, for the customer
+- `customer-letter.html`: one page in plain words for the customer. It covers the whole job: open it from the
+  window after the last scan and print it
+- `abuse-report.txt`: the attacker's servers, client IDs and installer hashes, ready to paste into the report
+  form of the tool's maker, who can close the account. Names no customer
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
 - `installed-programs.csv`, `recent-programs.csv` (new programs and scripts in user folders)
 - `recent-opened.csv`: files Windows recorded as opened, names only; the files are not read
 - `technician-log.txt`, `raw\*.json`: everything in detail
-- removals add `actions.csv`, `cleanup-summary.txt` and `evidence\`
+- removals and fixes add `actions.csv`, `cleanup-summary.txt` and `evidence\`; fixes keep the way back in `evidence\undo\`
 - `result.json`: what the window reads
 
 ## Extending
@@ -180,10 +238,16 @@ Server 2025 for real tools and everyday software. Only the first test is safe on
 |---|---|
 | `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
+| `tests\Fixes.ps1` | Plants 21 changed settings, back doors and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
 | `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, broken WMI. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
 | `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |
+
+### Publishing a version
+
+Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`, then push a tag such as
+`v2.1.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
 
 ## Working with endpoint protection
 
@@ -203,7 +267,11 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
   that fails, the scan says so.
 - Copies of a tool that were both renamed and stripped of signature and product name are only noticed as
   new unsigned programs.
-- Firefox is not checked.
+- Pasted commands: Windows keeps the Run box's history but not the time of each entry, only of the newest.
+  Commands pasted into the address bar of the browser leave no trace.
+- **What happened** is put together from what Windows and the tools recorded. If a download is named as the
+  way in, it is the likely one, not proof.
+- Firefox: extensions and policies are checked, sites that may send notifications are not.
 
 ## Credits
 

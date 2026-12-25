@@ -146,7 +146,7 @@ function Show-Findings($list) {
     foreach ($r in $script:shown) { foreach ($f in @($r.Findings)) {
         $x = Get-FindingFix $f; $id = if ($x) { [string]$x.Id } else { '' }
         $can = $id -and $script:ticks.ContainsKey($id) -and $script:scan -and $r.Time -eq $script:scan.Time -and $done -notcontains $id
-        $text = if ($can) { "Fix: $($x.Text)" } elseif ($id -and $done -contains $id) { 'Put right' } else { '' }
+        $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id) { 'Put right' } else { '' }
         [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'))
     } }
     foreach ($s in 'High', 'Medium', 'Low', 'Info') { $ui["Tgl$s"].Content = "$s $(@($tblFind.Rows | Where-Object { $_.Severity -eq $s }).Count)" }
@@ -158,7 +158,7 @@ function Show-Findings($list) {
         $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
         $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))"
     } else { $ui.TxtShown.Text = 'No results yet' }
-    $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right. Every fix can be undone. Ask the customer about the others.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
+    $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. Ask the customer about the others.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
     $ui.BtnBack.Visibility = if ($script:shown.Count -and -not $isScan -and $script:scan) { 'Visible' } else { 'Collapsed' }
     $script:loading = $false
     Update-Filter
@@ -330,7 +330,7 @@ function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
     }
     if ($tools) { Add-Job $kind $step "$title $($tools.Count) other tool$(if ($tools.Count -ne 1) { 's' })" $note 'RMM-Cleanup.ps1' "-Tool $($tools -join ',') $mode$trust" }
     # After the tools: a fix may touch what a tool would put back
-    if ($fixes) { Add-Job $kind $step "$(if ($Preview) { 'Preparing the preview of' } else { 'Putting right' }) $($fixes.Count) finding$(if ($fixes.Count -ne 1) { 's' })" $(if ($Preview) { $note } else { 'How it was is saved first, so every fix can be undone.' }) 'RMM-Fix.ps1' "-Id $($fixes -join ',') $mode" }
+    if ($fixes) { Add-Job $kind $step "$(if ($Preview) { 'Preparing the preview of' } else { 'Putting right' }) $($fixes.Count) finding$(if ($fixes.Count -ne 1) { 's' })" $(if ($Preview) { $note } else { 'How it was is saved first.' }) 'RMM-Fix.ps1' "-Id $($fixes -join ',') $mode" }
     Start-Next
 }
 
@@ -354,7 +354,7 @@ function Invoke-Step([string]$Action) {
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
-            $ask = if (-not $fixes) { 'Remove from this PC?', "Removing can't be undone." } elseif (-not $tools) { 'Put these right?', 'Fixes can be undone.' } else { 'Remove and put right on this PC?', "Fixes can be undone, removing tools can't." }
+            $ask = if (-not $fixes) { 'Remove from this PC?', "Removing can't be undone." } elseif (-not $tools) { 'Put these right?', 'Fixes can be undone, unless the list says no undo.' } else { 'Remove and put right on this PC?', "Fixes can be undone, unless the list says no undo. Removing tools can't." }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`nEvidence is saved first. $($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
             Add-RemovalJobs $keys $false
         }
@@ -363,7 +363,7 @@ function Invoke-Step([string]$Action) {
             # Clients left on purpose must not fail the check, so name the removed ones unless all had to go
             $ids = if ($keys -and $keys -notcontains 'sc:*') { @($keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }) -join ',' }
             if (-not $keys -or @($keys | Where-Object { $_ -like 'sc:*' })) { Add-Job 'Verify' 5 'Checking ScreenConnect' 'Changes nothing.' 'ScreenConnect-Cleanup.ps1' "-VerifyOnly$(if ($ids) { ' -ClientId ' + $ids })" }
-            $tools = @($keys | Where-Object { (Get-ResultGroup $_) -eq 'tools' }); $fixes = @($script:guide.Fixed)
+            $tools = @($keys | Where-Object { (Get-ResultGroup $_) -eq 'tools' }); $fixes = @($keys | Where-Object { $_ -like 'fix:*' })
             if ($tools) { Add-Job 'Verify' 5 'Checking the other tools' 'Changes nothing.' 'RMM-Cleanup.ps1' "-VerifyOnly -Tool $($tools -join ',') -IncludeTrusted" }
             if ($fixes) { Add-Job 'Verify' 5 'Checking the fixes' 'Changes nothing.' 'RMM-Fix.ps1' "-VerifyOnly -Id $($fixes -join ',')" }
             Start-Next
@@ -455,7 +455,7 @@ $win.Add_Closing({
 # Start
 # ---------------------------------------------------------------------------
 $isAdmin = Test-IsAdmin
-$win.Title = "RMM Toolkit - $env:COMPUTERNAME"
+$win.Title = "RMM Toolkit $(Get-ToolkitVersion) - $env:COMPUTERNAME"
 $ui.TxtPc.Text = "$env:COMPUTERNAME   $env:USERDOMAIN\$env:USERNAME"
 $ui.TxtAdmin.Text = if ($isAdmin) { 'Administrator' } else { 'Not administrator: start with Launch.bat' }
 if (-not $isAdmin) { $ui.PillAdmin.Background = & $brush '#C0262D' }

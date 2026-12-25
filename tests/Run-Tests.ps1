@@ -432,6 +432,9 @@ foreach ($p in 'C:\Users\Pat\Downloads\Invitation.exe', 'C:\Users\Public\HideUL_
 foreach ($p in 'C:\Windows\System32\cmd.exe', 'c:\windows', 'C:\Program Files\App\a.exe', 'C:\Program Files (x86)\App', 'C:\', 'C:\Users', 'C:\Users\Pat', 'C:\Users\Pat\', 'C:\Users\Pat\Downloads', 'C:\Users\Pat\AppData\Local', 'C:\ProgramData', 'C:\ProgramData\Microsoft', 'C:\Users\Pat\Downloads\..\..\..\Windows\a.exe', '\\server\share\a.exe', 'a.exe', '', 'C:\Users\Pat\*.exe', 'C:\$Recycle.Bin\a') { Assert-Equal ([bool](Test-FixFile $p)) $true "fix file, never: '$p'" }
 $svc = { param($name, $path) [pscustomobject]@{ Name = $name; PathName = $path } }
 Assert-Equal ([bool](New-ServiceFix (& $svc 'Helper' 'C:\ProgramData\h.exe'))) $true 'fix: a service of a stranger'
+$x = & $svc 'Helper' 'C:\ProgramData\h.exe'; $x | Add-Member StartMode 'Disabled'; $x | Add-Member State 'Stopped'
+Assert-Equal ([bool](New-ServiceFix $x)) $false 'fix: nothing to do for a service that is off already'
+$x.State = 'Running'; Assert-Equal ([bool](New-ServiceFix $x)) $true 'fix: disabled, but still running'
 Assert-Equal (New-AccountFix ([pscustomobject]@{ Name = 'Pat'; Enabled = $true; SID = 'S-1-5-21-1-2-3-1001' }) @('S-1-5-21-1-2-3-1001')) '' 'fix: never the account in use'
 Assert-Equal (New-AccountFix ([pscustomobject]@{ Name = 'Administrator'; Enabled = $true; SID = 'S-1-5-21-1-2-3-500' })) '' 'fix: never a built-in account'
 Assert-Equal ([bool](New-AccountFix ([pscustomobject]@{ Name = 'support'; Enabled = $true; SID = 'S-1-5-21-1-2-3-1005' }) @('S-1-5-21-1-2-3-1001'))) $true 'fix: another account'
@@ -489,5 +492,22 @@ Assert-Equal ([bool](Import-CompanyInfo -ConfigDir (Join-Path $root 'config')).r
 $r = New-AbuseReport -Clients @([pscustomobject]@{ CallbackHost = 'bad.example'; CallbackPort = '8041'; ClientId = 'abc'; SessionId = 's1'; SessionType = 'Access' }) -Downloads @([pscustomobject]@{ Tool = 'screenconnect'; Name = 'Inv.exe'; Sha256 = 'FF'; From = 'https://bad.example/i' })
 Assert-Equal ($r -match 'screenconnect\.com/report-abuse' -and $r -match 'bad\.example:8041' -and $r -match 'SHA256\s+: FF' -and $r -match 'registrar') $true 'abuse report: server, client, file, own domain'
 Assert-Equal (New-AbuseReport) '' 'abuse report: nothing to report'
+
+# 32. Browsers. The Chromium sample is a real record of an extension loaded from a folder.
+Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -Force -DisableNameChecking
+$sample = { param($f) ConvertFrom-JsonText ([IO.File]::ReadAllText((Join-Path $root "tests\samples\$f"))) }
+$o = & $sample 'chrome-preferences.json'
+$x = @(ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions' 'settings') | Sort-Object Severity)
+Assert-Equal (@($x | ForEach-Object { "$($_.Name)|$($_.From)|$($_.Severity)" }) -join ' / ') 'Google Translate|the store| / |a folder on this PC|Medium' 'browser: extensions, without the ones that are part of the browser'
+Assert-Equal "$($x[1].Path) $($x[1].Active) $($x[1].Added.ToUniversalTime().ToString('yyyy-MM-dd'))" 'C:\Users\Public\rmmtk-ext True 2026-12-25' 'browser: where it is and when it came'
+Assert-Equal (@(ConvertFrom-ChromiumNotifications (Get-Node $o 'profile' 'content_settings' 'exceptions' 'notifications')) | ForEach-Object { $_.Name }) 'https://alerts.example.test:443' 'browser: only sites that are allowed'
+$x = @(ConvertFrom-FirefoxExtensions (& $sample 'firefox-extensions.json'))
+Assert-Equal (@($x | ForEach-Object { "$($_.Name)|$($_.From)|$($_.Severity)" }) -join ' / ') 'uBlock Origin|the store| / PDF Helper|file:///C:/Users/Public/h.xpi|Medium' 'browser: Firefox, unsigned extension stands out'
+Assert-Equal "$(@(ConvertFrom-ChromiumExtensions $null).Count) $(@(ConvertFrom-ChromiumNotifications $null).Count) $(@(ConvertFrom-FirefoxExtensions $null).Count) $(Get-Node @{ a = 1 } 'a' 'b')" '0 0 0 ' 'browser: missing parts are fine'
+$reg = @{ 'HKLM\SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install' = @{ '1' = 'https://x.test/a.xpi' }; 'HKLM\SOFTWARE\Policies\Mozilla\Firefox\Homepage' = @{ URL = 'http://x.test'; Locked = 1 } }
+Assert-Equal (& $sum (Get-BrowserPolicyFindings -Read $read -Hive HKLM)) 'Medium: Firefox installs an extension by itself: https://x.test/a.xpi (all users) / Medium: Firefox has a fixed start page: http://x.test (all users)' 'policies: Firefox'
+$fin = & $res 'Triage' 60 'Red' $false @(); $fin | Add-Member Findings @([pscustomobject]@{ Fix = [pscustomobject]@{ Id = $fx; Final = $true } })
+$g = Get-ToolkitGuide -Results @($fin, $pFx, $rFx) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
+Assert-Equal "$(@($g.Fixed | Where-Object { $_ }).Count) $($g.Cleaned)" "0 $fx" 'guide: a final fix is done but not offered for undo'
 
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

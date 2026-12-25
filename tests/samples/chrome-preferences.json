@@ -1,0 +1,227 @@
+{
+ "": 1,
+ "extensions": {
+  "settings": {
+   "admccjkmockfdflocgggjfgdacdodkdf": {
+    "account_extension_type": 0,
+    "active_permissions": {
+     "api": [
+      "glicPrivate",
+      "glicPrivate.invoke"
+     ],
+     "explicit_host": [],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "commands": {},
+    "content_settings": [],
+    "creation_flags": 1,
+    "disable_reasons": [],
+    "first_install_time": "13442693423014008",
+    "from_webstore": false,
+    "has_started_service_worker": true,
+    "incognito_content_settings": [],
+    "incognito_preferences": {},
+    "last_loaded_browser_version": "159.0.8154.112",
+    "last_update_time": "13442693423014008",
+    "location": 5,
+    "manifest": {
+     "name": "Gemini in Chrome"
+    },
+    "path": "C:\\Program Files\\Google\\Chrome\\x",
+    "preferences": {},
+    "regular_only_preferences": {},
+    "service_worker_registration_info": {
+     "version": "1.2"
+    },
+    "was_installed_by_default": false,
+    "was_installed_by_oem": false
+   },
+   "mhjfbmdgcfjbbpaeojofohoefgiehjai": {
+    "account_extension_type": 0,
+    "active_permissions": {
+     "api": [
+      "contentSettings",
+      "fileSystem",
+      "fileSystem.write",
+      "metricsPrivate",
+      "tabs",
+      "resourcesPrivate",
+      "pdfViewerPrivate"
+     ],
+     "explicit_host": [
+      "chrome://resources/*"
+     ],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "commands": {},
+    "content_settings": [],
+    "creation_flags": 1,
+    "disable_reasons": [],
+    "first_install_time": "13442693423012126",
+    "from_webstore": false,
+    "incognito_content_settings": [],
+    "incognito_preferences": {},
+    "last_loaded_browser_version": "159.0.8154.112",
+    "last_update_time": "13442693423012126",
+    "location": 5,
+    "manifest": {
+     "name": "Chromium PDF Viewer"
+    },
+    "path": "C:\\Program Files\\Google\\Chrome\\x",
+    "preferences": {},
+    "regular_only_preferences": {},
+    "was_installed_by_default": false,
+    "was_installed_by_oem": false
+   },
+   "nhplpoegipmgikcinofoegkdgaocebcj": {
+    "account_extension_type": 0,
+    "active_permissions": {
+     "api": [
+      "cookies",
+      "tabs"
+     ],
+     "explicit_host": [
+      "<all_urls>"
+     ],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "commands": {},
+    "content_settings": [],
+    "creation_flags": 32806,
+    "disable_reasons": [],
+    "first_install_time": "13442693423100969",
+    "from_webstore": false,
+    "granted_permissions": {
+     "api": [
+      "cookies",
+      "tabs"
+     ],
+     "explicit_host": [
+      "<all_urls>"
+     ],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "incognito_content_settings": [],
+    "incognito_preferences": {},
+    "install_time_for_action_metric": "13442693423103615",
+    "last_update_time": "13442693423100969",
+    "location": 4,
+    "newAllowFileAccess": true,
+    "path": "C:\\Users\\Public\\rmmtk-ext",
+    "preferences": {},
+    "regular_only_preferences": {},
+    "was_installed_by_default": false,
+    "was_installed_by_oem": false,
+    "was_pinned_by_default": true,
+    "withholding_permissions": false
+   },
+   "nkeimhogjdpnpccoofpliimaahmaaome": {
+    "account_extension_type": 0,
+    "active_permissions": {
+     "api": [
+      "processes",
+      "webrtcLoggingPrivate",
+      "system.cpu",
+      "enterprise.hardwarePlatform"
+     ],
+     "explicit_host": [],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "commands": {},
+    "content_settings": [],
+    "creation_flags": 1,
+    "disable_reasons": [],
+    "first_install_time": "13442693423013688",
+    "from_webstore": false,
+    "has_started_service_worker": true,
+    "incognito_content_settings": [],
+    "incognito_preferences": {},
+    "last_loaded_browser_version": "159.0.8154.112",
+    "last_update_time": "13442693423013688",
+    "location": 5,
+    "manifest": {
+     "name": "Google Hangouts"
+    },
+    "path": "C:\\Program Files\\Google\\Chrome\\x",
+    "preferences": {},
+    "regular_only_preferences": {},
+    "service_worker_registration_info": {
+     "version": "1.4.5"
+    },
+    "serviceworkerevents": [
+     "runtime.onConnectExternal"
+    ],
+    "was_installed_by_default": false,
+    "was_installed_by_oem": false
+   },
+   "aapbdbdomjkkjkaonfhkkikfgjllcleb": {
+    "account_extension_type": 0,
+    "active_permissions": {
+     "api": [
+      "cookies",
+      "tabs"
+     ],
+     "explicit_host": [
+      "<all_urls>"
+     ],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "commands": {},
+    "content_settings": [],
+    "creation_flags": 32806,
+    "disable_reasons": [],
+    "first_install_time": "13442693423100969",
+    "from_webstore": true,
+    "granted_permissions": {
+     "api": [
+      "cookies",
+      "tabs"
+     ],
+     "explicit_host": [
+      "<all_urls>"
+     ],
+     "manifest_permissions": [],
+     "scriptable_host": []
+    },
+    "incognito_content_settings": [],
+    "incognito_preferences": {},
+    "install_time_for_action_metric": "13442693423103615",
+    "last_update_time": "13442693423100969",
+    "location": 1,
+    "newAllowFileAccess": true,
+    "path": "aapbdbdomjkkjkaonfhkkikfgjllcleb\\2.0.13_0",
+    "preferences": {},
+    "regular_only_preferences": {},
+    "was_installed_by_default": false,
+    "was_installed_by_oem": false,
+    "was_pinned_by_default": true,
+    "withholding_permissions": false,
+    "manifest": {
+     "name": "Google Translate",
+     "version": "2.0.13"
+    }
+   }
+  }
+ },
+ "profile": {
+  "content_settings": {
+   "exceptions": {
+    "notifications": {
+     "https://alerts.example.test:443,*": {
+      "last_modified": "13442693423100969",
+      "setting": 1
+     },
+     "https://no.example.test:443,*": {
+      "setting": 2
+     }
+    }
+   }
+  }
+ }
+}

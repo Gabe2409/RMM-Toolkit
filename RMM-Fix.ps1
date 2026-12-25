@@ -2,7 +2,8 @@
 <#
 .SYNOPSIS
     Puts right what the scan found besides remote tools: startup entries,
-    back doors, changed settings, bait downloads. Every fix can be undone.
+    back doors, changed settings, bait downloads. Fixes can be undone, except
+    virus protection switched back on and a sign-in back door closed.
 
 .DESCRIPTION
     Only the findings YOU name are touched, by the id the scan gave them.

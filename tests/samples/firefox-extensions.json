@@ -1,0 +1,51 @@
+{
+ "schemaVersion": 37,
+ "addons": [
+  {
+   "id": "uBlock0@raymondhill.net",
+   "type": "extension",
+   "location": "app-profile",
+   "defaultLocale": {
+    "name": "uBlock Origin"
+   },
+   "active": true,
+   "installDate": 1766000000000,
+   "signedState": 2,
+   "sourceURI": "https://addons.mozilla.org/firefox/downloads/file/1/x.xpi",
+   "foreignInstall": false,
+   "path": "C:\\x.xpi"
+  },
+  {
+   "id": "formautofill@mozilla.org",
+   "type": "extension",
+   "location": "app-builtin",
+   "defaultLocale": {
+    "name": "Form Autofill"
+   },
+   "active": true,
+   "installDate": null,
+   "signedState": null
+  },
+  {
+   "id": "helper@example.test",
+   "type": "extension",
+   "location": "app-profile",
+   "defaultLocale": {
+    "name": "PDF Helper"
+   },
+   "active": true,
+   "installDate": 1766000000000,
+   "signedState": 0,
+   "sourceURI": "file:///C:/Users/Public/h.xpi",
+   "foreignInstall": false
+  },
+  {
+   "id": "firefox-compact-dark@mozilla.org",
+   "type": "theme",
+   "location": "app-builtin",
+   "defaultLocale": {
+    "name": "Dark"
+   }
+  }
+ ]
+}

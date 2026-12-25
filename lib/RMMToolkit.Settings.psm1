@@ -193,7 +193,7 @@ function Get-DnsAdapters {
 # Policies: browsers told what to do, protections and tools switched off
 # ---------------------------------------------------------------------------
 
-$script:BrowserPolicies = [ordered]@{ 'Google\Chrome' = 'Chrome'; 'Microsoft\Edge' = 'Edge'; 'BraveSoftware\Brave' = 'Brave' }
+$script:BrowserPolicies = [ordered]@{ 'Google\Chrome' = 'Chrome'; 'Microsoft\Edge' = 'Edge'; 'BraveSoftware\Brave' = 'Brave'; 'Vivaldi' = 'Vivaldi' }
 $script:BrowserValues = [ordered]@{ HomepageLocation = 'start page'; NewTabPageLocation = 'new tab page'; DefaultSearchProviderSearchURL = 'search engine'; ProxyServer = 'proxy'; ProxyPacUrl = 'proxy script'; ProxySettings = 'proxy' }
 
 function Get-BrowserPolicyFindings {
@@ -202,9 +202,19 @@ function Get-BrowserPolicyFindings {
         forced by policy can't be removed by the user and sees every page.
     #>
     param([scriptblock]$Read, [string]$Hive, [string]$Prefix = '', [string]$User = 'all users', [bool]$Managed)
+    $sev = if ($Managed) { 'Info' } else { 'Medium' }
+    # Firefox has its own names for the same things
+    foreach ($x in @('Extensions\Install', '', 'installs an extension by itself'), @('Homepage', 'URL', 'has a fixed start page')) {
+        $key = "${Prefix}SOFTWARE\Policies\Mozilla\Firefox\$($x[0])"; $v = & $Read $Hive $key
+        if (-not $v -or $Managed) { continue }
+        foreach ($n in $v.Keys) {
+            if (-not $v[$n] -or ($x[1] -and $n -ne $x[1])) { continue }
+            New-SettingFinding $sev 'Browser' "Firefox $($x[2]): $($v[$n]) ($User)" 'Set as a policy, so the user cannot change it. Unusual on a home PC.' `
+                (New-Fix -Kind 'Registry' -Target "$Hive\$key\$n" -Value ([string]$v[$n]) -Text 'Remove the policy' -Data @{ Changes = @(@{ Hive = $Hive; Path = $key; Name = $n; To = $null }) })
+        }
+    }
     foreach ($b in $script:BrowserPolicies.Keys) {
         $key = "${Prefix}SOFTWARE\Policies\$b"; $name = $script:BrowserPolicies[$b]
-        $sev = if ($Managed) { 'Info' } else { 'Medium' }
         $v = & $Read $Hive "$key\ExtensionInstallForcelist"
         if ($v) {
             foreach ($n in $v.Keys) {
@@ -353,9 +363,12 @@ function Get-DownloadVerdict {
 
 function New-TaskFix { param($Task, [switch]$On) New-Fix -Kind 'Task' -Target "$($Task.TaskPath)$($Task.TaskName)" -Value $Task.Actions -Text 'Delete the scheduled task' -Data @{ Task = $Task } -On:$On }
 
+function Test-ServiceOff($Service) { (Get-Prop $Service 'StartMode') -eq 'Disabled' -and (Get-Prop $Service 'State') -ne 'Running' }
+
 function New-ServiceFix {
     # Stopped and disabled, not deleted: that can be undone completely. Windows' own are left out, unless they only start a command.
     param($Service, [switch]$On)
+    if (Test-ServiceOff $Service) { return $null }
     $path = Get-CommandTargetPath $Service.PathName
     if (($path -like "$env:SystemRoot\*" -or $path -notmatch '\\') -and -not (Get-Prop $Service 'Hidden') -and $path -notmatch '(^|\\)(cmd|powershell|pwsh|mshta|rundll32|regsvr32|wscript|cscript|msiexec|conhost)(\.exe)?$') { return $null }
     New-Fix -Kind 'Service' -Target $Service.Name -Value $Service.PathName -Text 'Stop the service and keep it from starting' -Data @{ Name = $Service.Name } -On:$On
@@ -366,7 +379,7 @@ function New-LogonFix {
     $k = Split-RegPath $Entry.Location
     $change = @{ Hive = $k.Hive; Path = $k.Path; Name = $(if ($Entry.Kind -eq 'IFEO') { 'Debugger' } else { $Entry.Name }); To = $null }
     if ($Entry.Kind -ne 'IFEO' -and $k.Hive -eq 'HKLM') { $change.To = if ($Entry.Name -eq 'Shell') { 'explorer.exe' } else { "$env:SystemRoot\system32\userinit.exe," }; $change.Type = 'String' }
-    New-Fix -Kind 'Registry' -Target "$($Entry.Location)\$($change.Name)" -Value $Entry.Value -Text $(if ($Entry.Kind -eq 'IFEO') { "Let $($Entry.Name) start normally again" } else { 'Put Windows'' own value back' }) -Data @{ Changes = @($change) } -On:$On
+    New-Fix -Kind 'Registry' -Target "$($Entry.Location)\$($change.Name)" -Value $Entry.Value -Text $(if ($Entry.Kind -eq 'IFEO') { "Let $($Entry.Name) start normally again" } else { 'Put Windows'' own value back' }) -Data @{ Changes = @($change) } -On:$On -Final:($Entry.Kind -eq 'IFEO')      # putting a back door back would only get the toolkit stopped by the antivirus
 }
 
 function New-WmiFix { param($Consumer, [switch]$On) New-Fix -Kind 'Wmi' -Target "$($Consumer.Class)\$($Consumer.Name)" -Value ([string]$Consumer.Command) -Text 'Remove the hidden startup' -Data @{ Class = $Consumer.Class; Name = $Consumer.Name } -On:$On }
@@ -376,7 +389,7 @@ function New-ExclusionFix { param([string]$Kind, [string]$Name) New-Fix -Kind 'E
 function New-DefenderFix {
     # Switched off by a policy value or by the setting itself
     $p = 'SOFTWARE\Policies\Microsoft\Windows Defender'
-    New-Fix -Kind 'Defender' -Target 'Real-time protection' -Text 'Switch virus protection back on' -On -Data @{ Changes = @(
+    New-Fix -Kind 'Defender' -Target 'Real-time protection' -Text 'Switch virus protection back on' -On -Final -Data @{ Changes = @(
         @{ Hive = 'HKLM'; Path = $p; Name = 'DisableAntiSpyware'; To = $null }, @{ Hive = 'HKLM'; Path = $p; Name = 'DisableAntiVirus'; To = $null },
         @{ Hive = 'HKLM'; Path = "$p\Real-Time Protection"; Name = 'DisableRealtimeMonitoring'; To = $null }) }
 }

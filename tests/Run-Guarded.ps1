@@ -1,7 +1,7 @@
 # Runs one of the big tests as its own process and only believes a clear "All checks passed".
 # An antivirus that ends the test halfway leaves exit code 0 behind, which must not count as passed.
 # Usage: .\tests\Run-Guarded.ps1 Fixes.ps1 [the test's own arguments]
-$test, $rest = $args
+$test = $args[0]; $rest = @($args | Select-Object -Skip 1)       # @(): a single text would be passed on letter by letter
 $last = ''
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $test) @rest | ForEach-Object { "$_"; if ("$_".Trim()) { $last = "$_" } }
 $code = $LASTEXITCODE

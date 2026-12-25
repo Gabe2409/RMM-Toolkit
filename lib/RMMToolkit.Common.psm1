@@ -101,14 +101,17 @@ function Get-FixId {
     try { return 'fix:' + ((-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)) } finally { $sha.Dispose() }
 }
 
+# The one place for the version. Building a release checks it against CHANGELOG.md.
+function Get-ToolkitVersion { '2.1.0' }
+
 function New-Fix {
     <#
         How a finding can be put right. Kind and Data say what RMM-Fix.ps1 does,
         Text says it to the technician. On = ticked from the start, for things
-        nobody wants to keep.
+        nobody wants to keep. Final = there is no undo, because nobody should want one.
     #>
-    param([Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Target, [string]$Value = '', [Parameter(Mandatory)][string]$Text, [hashtable]$Data = @{}, [switch]$On)
-    [pscustomobject]@{ Id = (Get-FixId $Kind $Target $Value); Kind = $Kind; Target = ($Target -replace '(S-1-[\d-]+)\.rmmtk', '$1'); Text = $Text; On = [bool]$On; Data = $Data }
+    param([Parameter(Mandatory)][string]$Kind, [Parameter(Mandatory)][string]$Target, [string]$Value = '', [Parameter(Mandatory)][string]$Text, [hashtable]$Data = @{}, [switch]$On, [switch]$Final)
+    [pscustomobject]@{ Id = (Get-FixId $Kind $Target $Value); Kind = $Kind; Target = ($Target -replace '(S-1-[\d-]+)\.rmmtk', '$1'); Text = $Text; On = [bool]$On; Final = [bool]$Final; Data = $Data }
 }
 
 function Split-RegPath {
@@ -1396,7 +1399,7 @@ function Write-ToolkitResult {
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
-                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On } } else { $null }) } })      # a missing else would be saved as {} by Windows PowerShell
+                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }) } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
         NextStep    = $NextStep
@@ -1459,12 +1462,13 @@ function Get-ToolkitGuide {
     #>
     param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
     $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
-        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' }) } }
-    $cleaned = @()
+        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' -and -not $final[$_] }) } }
+    $cleaned = @(); $final = @{}
     $latest = { param($list) @($list | Sort-Object { [datetime]$_.Time } -Descending)[0] }
     $scan = & $latest @($Results | Where-Object { $_.Tool -eq 'Triage' })
     if (-not $scan) { return & $say 1 'Neutral' 'Scan this PC' 'Looks for remote-access software and who used it. Changes nothing on this PC.' 'Scan' 'Start scan' }
     $since = [datetime]$scan.Time
+    foreach ($f in @(Get-Prop $scan 'Findings')) { $x = Get-FindingFix $f; if ($x -and (Get-Prop $x 'Final')) { $final[[string]$x.Id] = $true } }
     $removals = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and [datetime]$_.Time -gt $since })
     # Undone since? Then it counts as never fixed.
     $undone = @{}; foreach ($u in $Results) { if ($u.Tool -eq 'Undo') { foreach ($k in $u.Targets) { if (-not $undone[$k] -or $undone[$k] -lt [datetime]$u.Time) { $undone[$k] = [datetime]$u.Time } } } }
@@ -1481,7 +1485,7 @@ function Get-ToolkitGuide {
         $tone = $scan.Verdict
         if (-not $gate.Previewed) { return & $say 2 $tone $(if (-not $tools) { 'Settings to put right' } elseif ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "$($word[0]) ($count)" }
         if ($Online -and $tools) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' }) }
-        return & $say 4 'Red' "Ready to $($word[1]) $count" "$(if ($tools) { 'The PC is offline and the preview is done' } else { 'The preview is done' }) (see Findings for the steps). Evidence is saved first.$(if ($fixes) { ' Fixes can be undone.' })" 'Cleanup' "$($word[2]) $count"
+        return & $say 4 'Red' "Ready to $($word[1]) $count" "$(if ($tools) { 'The PC is offline and the preview is done' } else { 'The preview is done' }) (see Findings for the steps). Evidence is saved first." 'Cleanup' "$($word[2]) $count"
     }
     if ($removals) {
         $toolsGone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
