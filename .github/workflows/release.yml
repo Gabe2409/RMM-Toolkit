@@ -1,6 +1,6 @@
 name: release
 
-# Publishes a version: push a tag such as v2.1.0 that fits the version in RMM-Triage.ps1.
+# Publishes a version: push a tag such as v2.1.0 that fits the version in lib/RMMToolkit.Common.psm1.
 on:
   push:
     tags: ['v*']
@@ -12,6 +12,8 @@ jobs:
   release:
     runs-on: windows-latest
     timeout-minutes: 15
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: Unit tests
@@ -19,9 +21,9 @@ jobs:
         run: ./tests/Run-Tests.ps1
       - name: Build
         shell: pwsh
-        run: ./tools/Build-Release.ps1 -OutputFolder release -Tag '${{ github.ref_name }}'
+        run: ./tools/Build-Release.ps1 -OutputFolder release -Tag $env:TAG
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create '${{ github.ref_name }}' (Get-ChildItem release/*.zip, release/*.sha256).FullName --title 'RMM Toolkit ${{ github.ref_name }}' --notes-file release/notes.md --verify-tag
+        run: gh release create $env:TAG (Get-ChildItem release/*.zip, release/*.sha256).FullName --title "RMM Toolkit $env:TAG" --notes-file release/notes.md --verify-tag

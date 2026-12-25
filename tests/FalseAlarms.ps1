@@ -25,13 +25,23 @@ Start-Sleep 10
 # Browsers write their settings when they are used for the first time
 $opened = @{}
 if ($Packages -match 'chrome') {
-    $exe = @{ Chrome = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"; Edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; Brave = "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe"
-              Vivaldi = "$env:LOCALAPPDATA\Vivaldi\Application\vivaldi.exe"; Opera = "$env:LOCALAPPDATA\Programs\Opera\opera.exe"; Firefox = "$env:ProgramFiles\Mozilla Firefox\firefox.exe" }
-    foreach ($b in $exe.Keys) { if (Test-Path $exe[$b]) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) } }
+    $places = @{ Chrome = 'Google\Chrome\Application\chrome.exe'; Edge = 'Microsoft\Edge\Application\msedge.exe'; Brave = 'BraveSoftware\Brave-Browser\Application\brave.exe'
+                 Vivaldi = 'Vivaldi\Application\vivaldi.exe'; Opera = 'Opera\opera.exe'; Firefox = 'Mozilla Firefox\firefox.exe' }
+    $exe = @{}
+    foreach ($b in $places.Keys) { foreach ($at in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs") { if (-not $exe[$b] -and (Test-Path "$at\$($places[$b])")) { $exe[$b] = "$at\$($places[$b])" } } }
+    foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
     Start-Sleep 40
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x *> $null }; Start-Sleep 8
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x /F *> $null }; Start-Sleep 3
     Write-Host "Opened once: $($opened.Keys -join ', ')"
+    # Does each one keep its settings where the toolkit looks?
+    $look = & (Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking -PassThru) { $script:Browsers }
+    foreach ($b in $opened.Keys) {
+        $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
+        $f = @(foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue })
+        Check ($f.Count -gt 0) "$b keeps its settings where the toolkit looks ($(@($f | ForEach-Object { $_.FullName.Substring($env:USERPROFILE.Length) }) -join ', '))"
+    }
+    foreach ($b in 'Chrome', 'Edge', 'Brave', 'Vivaldi', 'Opera', 'Firefox') { if (-not $opened.Contains($b)) { Write-Host "  not opened: $b" } }
 }
 $before = Get-PcState
 
