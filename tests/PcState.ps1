@@ -52,6 +52,7 @@ function Get-PcState {
 # Things that change by themselves or belong to the package manager
 $noise = 'chocolatey|\\Temp\b|ChocolateyGui|\\winget|WinGet|Microsoft\.DesktopAppInstaller|\\Microsoft\\(EdgeUpdate|Windows Defender)|MicrosoftEdge|\\Package Cache|C:\\Windows\\(Prefetch|SoftwareDistribution|Logs|CbsTemp)|\\USOShared|perf[ch]\d{3}\.dat|PerfStringBackup|\\Installer$|GoogleUpdater|Windows Error Reporting' +
     '|Classes\\(\.all|AppX\w+|AppUserModelId|windowsdefender)$|(?-i:Mana|mana_bus|mana)(\.sys)?$|SOFTWARE\\volatile$|\\Mozilla$|Microsoft-Azure|SOFTWARE\\SendMenu|PeerDistRepub|C:\\Config\.Msi|AppData\\Local\\Programs(\\Common)?$|CERT .*Microsoft|\\SOFTWARE\\(WOW6432Node\\)?Caphyon' +
+    '|\\Uninstall\\\{0f419cc6-8ba2-43e7-94cb-71ee59abb08b\}$' +      # an empty marker without a name that NoMachine's installer leaves
     '|EventLog\\Application\\Service1$|SOFTWARE\\Apple Inc\.|wintun|WireGuard LLC'      # shared parts other programs use as well: left on purpose
 function Compare-State($Before, $After) { @($After | Where-Object { -not $Before.Contains($_) -and $_ -notmatch $noise } | Sort-Object) }
 

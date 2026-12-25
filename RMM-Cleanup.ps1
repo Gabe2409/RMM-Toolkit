@@ -81,11 +81,14 @@ if ($isAdmin) {
 $readErrors = [System.Collections.Generic.List[string]]::new()
 $script:Traces = @()          # what Windows remembers about programs, read together with the tools
 function Get-Tools {
+    $readErrors.Clear(); $clock = [Diagnostics.Stopwatch]::StartNew()
     $snap = Get-ToolSnapshot -LibPath $lib
+    $read = $clock.Elapsed.TotalSeconds
     $script:Traces = $snap.Traces
     foreach ($k in $snap.Errors.Keys) { Write-TriageLog "Could not read $($k): $($snap.Errors[$k])" -Level WARN; $readErrors.Add($k) }
     $found = @(Resolve-RemoteTools -Snapshot $snap -Index $cfg.Index -Catalog $cfg.Catalog -Folders @(Find-ToolFolders -Index $cfg.Index) -TrustedTools $cfg.Watchlist.trustedTools)
     foreach ($t in $found) { $t.Controller = Get-ToolController $t }
+    Write-TriageLog ('Read in {0:n1} s ({1}), identified in {2:n1} s' -f $read, (@($snap.Seconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '), ($clock.Elapsed.TotalSeconds - $read))
     $found
 }
 
@@ -151,6 +154,11 @@ if ($VerifyOnly) {
     exit ([int]$bad)
 }
 
+$needed = 'Services', 'Processes', 'Uninstall'
+if (@($readErrors | Where-Object { $needed -contains $_ }).Count -and -not $DryRun) {
+    Write-TriageLog 'Windows could not list its services or programs, so a removal would miss some of them. Nothing was changed. Reboot and try again.' -Level ERROR
+    exit 15
+}
 $todo = @($found | Where-Object { $targets -contains $_.Key })
 foreach ($k in $targets) { if (@($todo | Where-Object { $_.Key -eq $k }).Count -eq 0) { Write-TriageLog "$($vendors[$k].name): nothing found on this PC." -Level OK } }
 Write-TriageLog "Target: $names" -Level ACTION
@@ -232,7 +240,7 @@ if (-not $DryRun) { foreach ($code in @($tried.Keys)) { Remove-MsiRegistration -
 Write-ToolkitProgress 90 'Checking the result'
 $left = @(if (-not $DryRun) { Get-Left @(Get-Tools) $todo })
 $wait = @($left | Where-Object { Test-WaitsForRestart $_ })       # in use now, deleted while Windows starts
-$rem  = @($left | Where-Object { $wait -notcontains $_ })
+$rem  = @($left | Where-Object { $wait -notcontains $_ }) + @($readErrors | Where-Object { $needed -contains $_ } | ForEach-Object { "Could not check: $_" })
 $actions = @(Get-RemovalActions)
 $actions | Export-Csv (Join-Path $out 'actions.csv') -NoTypeInformation -Encoding UTF8
 foreach ($r in $rem) { Write-TriageLog "REMAINING: $r" -Level WARN }

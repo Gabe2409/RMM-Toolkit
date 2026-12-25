@@ -268,6 +268,8 @@ foreach ($e in $auto) {
     $facts = Get-FileFacts $path $since
     $rating = if ($facts) { Get-AutostartRating -Path $path -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
     $sev = if ($rating) { $rating.Severity } else { '' }; $why = if ($rating) { $rating.Why } else { '' }
+    $program = if ($sev -eq 'Medium') { Get-OwningProgram -Path $path -Uninstall $uninstall }
+    if ($program) { $sev = 'Low'; $why += ", part of the installed program $program" }
     $windowsTask = $e.Name -like '\Microsoft\*'
     if ($e.Trigger -eq 'network connect' -and $e.Kind -ne 'Service' -and -not $windowsTask) {
         if (-not $sev) { $sev = if ($facts -and $rating.Standard -and $facts.Status -in 'Valid', 'not checked') { 'Low' } else { 'Medium' } }

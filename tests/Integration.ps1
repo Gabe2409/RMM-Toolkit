@@ -131,6 +131,9 @@ New-NetFirewallRule -Name 'rmmtk-keep' -DisplayName 'Mesh Agent look-alike' -Dir
 & $reg "$lm\SOFTWARE\Open Source\Mesh Agent" @{ x = '1' }; & $reg "$lm\SOFTWARE\Open Source\Something Else" @{ x = '1' }
 $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Helper Tools"; New-Item -ItemType Directory $menu -Force | Out-Null
 $sh = New-Object -ComObject WScript.Shell; $l = $sh.CreateShortcut("$menu\Helper.lnk"); $l.TargetPath = $mesh; $l.Save()
+# Starts through a shortcut instead of naming the program
+$l = $sh.CreateShortcut("$env:ProgramData\rmmtk-start.lnk"); $l.TargetPath = $mesh; $l.Arguments = '-hidden'; $l.Save()
+New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'Notes' -Value "$env:ProgramData\rmmtk-start.lnk /min" -Force | Out-Null
 $defender = try { Add-MpPreference -ExclusionPath $meshDir -ErrorAction Stop; [bool]@((Get-MpPreference).ExclusionPath -contains $meshDir).Count } catch { $false }
 Write-Host "Defender exclusion planted: $defender"
 # ScreenConnect's own link handler and sign-in add-on
@@ -193,6 +196,7 @@ Check ([bool]$m -and $m.Severity -eq 'High' -and $m.Why -match 'hidden') 'scan: 
 Check ([bool]$m -and $m.Why -match 'hides its service' -and ($m.Items -join ' ') -match 'Mesh Agent Guard B') 'scan: finds the service that hides from the service list'
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'Service hides' }).Count -eq 1) "scan: no other service is called hidden ($(@($r.Findings | Where-Object { $_.Title -match 'Service hides' } | ForEach-Object { $_.Title }) -join '; '))"
 Check ([bool]$m -and $m.Why -match 'hides its scheduled task' -and ($m.Items -join ' ') -match 'Mesh Watch') 'scan: finds the scheduled task that hides'
+Check (($m.Items -join ' ') -match 'CurrentVersion\\Run\\Notes') 'scan: follows a startup entry through a shortcut'
 Check (@($r.Findings | Where-Object { $_.Title -match 'Scheduled task hides' }).Count -eq 1) 'scan: no other task is called hidden'
 if ($otherSid) {
     Check (($m.Items -join ' ') -match 'HelperOther') 'scan: startup entry of a user who is not signed in'
@@ -270,6 +274,7 @@ Check (@(Get-Process MeshGuard, MeshAgent -ErrorAction SilentlyContinue).Count -
 $left = @("$cls\meshlink", "$cls\.meshlink", "$cls\CLSID\$guid", "$cv\Authentication\Credential Providers\$guid", "$cv\App Paths\meshlink.exe", "$lm\SYSTEM\CurrentControlSet\Services\EventLog\Application\Mesh Agent", "$lm\SOFTWARE\Open Source\Mesh Agent" | Where-Object { Test-Path "Registry::$_" })
 Check ($left.Count -eq 0) "tools removal: link handler, component, sign-in add-on, app path, event source and settings gone ($($left -join ', '))"
 Check (-not (Get-NetFirewallRule -Name 'rmmtk-mesh' -ErrorAction SilentlyContinue) -and (Get-NetFirewallRule -Name 'rmmtk-keep' -ErrorAction SilentlyContinue)) 'tools removal: its firewall rule gone, the other kept'
+Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties['Notes']) 'tools removal: startup entry through a shortcut gone'
 Check (-not (Test-Path $menu)) 'tools removal: shortcut and its empty Start menu folder gone'
 Check ((Test-Path "Registry::$cls\CLSID\$guidKeep") -and (Test-Path "Registry::$lm\SOFTWARE\Open Source\Something Else")) 'tools removal: components and settings of other programs kept'
 if ($defender) { Check (@((Get-MpPreference).ExclusionPath) -notcontains $meshDir) 'tools removal: antivirus exclusion gone' }

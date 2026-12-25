@@ -191,7 +191,7 @@ function New-SignatureIndex {
             if (-not (Test-CleanupRegistryRule $rule)) { throw "rmm-signatures.json, $($v.name), regKeys: '$rule' is too broad or not allowed." }
         }
         foreach ($n in @(Get-Prop $v 'systemFiles' | Where-Object { $_ })) {
-            if ($n -notmatch '^[\w\-. ]+\.(dll|exe|sys)$') { throw "rmm-signatures.json, $($v.name), systemFiles: '$n' must be a plain file name." }
+            if ($n -notmatch '^[\w\-. ]*\.(dll|exe|sys|del)$') { throw "rmm-signatures.json, $($v.name), systemFiles: '$n' must be a plain file name." }
         }
     }
     [pscustomobject]@{ PSTypeName = 'RmmToolkit.Index'; Vendors = $vendors; Fields = $byField }
@@ -634,7 +634,7 @@ function Get-ServiceInventory {
         [pscustomobject]@{ Name = $s.Name; DisplayName = $s.DisplayName; State = $s.State; StartMode = $s.StartMode; StartName = $s.StartName; PathName = $s.PathName; ProcessId = $s.ProcessId; Description = $s.Description; Hidden = $false }
     }
     $known = @{}
-    if (-not $list) { foreach ($s in [ServiceProcess.ServiceController]::GetServices()) { $known[$s.ServiceName] = $s } }
+    if (-not $list) { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop; foreach ($s in [ServiceProcess.ServiceController]::GetServices()) { $known[$s.ServiceName] = $s } }
     if (-not $list -and -not $known.Count) { throw 'Windows does not list its services' }
     foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
         if ($seen.ContainsKey($n)) { continue }
@@ -642,7 +642,8 @@ function Get-ServiceInventory {
         if (-not $v -or -not $v['ImagePath'] -or ([int]$v['Type'] -band 0x30) -eq 0 -or ([int]$v['Type'] -band 0x40)) { continue }      # drivers, templates of per-user services
         $state = if ($known.ContainsKey($n)) { [string]$known[$n].Status } else {
             # Not on the list: refused (hidden) or simply unknown to Windows until the next restart?
-            try { [string](New-Object ServiceProcess.ServiceController $n).Status } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; if ((Get-Prop $e 'NativeErrorCode') -eq 5) { 'Hidden' } else { 'Not loaded' } }
+            & "$env:SystemRoot\System32\sc.exe" query $n *> $null
+            if ($LASTEXITCODE -eq 5) { 'Hidden' } else { 'Not loaded' }
         }
         $label = [string]$v['DisplayName']
         [pscustomobject]@{ Name = $n; DisplayName = $(if ($label) { $label } else { $n }); State = $state; StartMode = $(switch ([int]$v['Start']) { 2 { 'Auto' } 3 { 'Manual' } 4 { 'Disabled' } default { "$_" } })
@@ -891,23 +892,59 @@ function Get-LogonHijackEntries {
     }
 }
 
+$script:ShortcutCache = @{}
+function Get-ShortcutCommand([string]$Path) {
+    # What a .lnk file starts, as a command line; '' when it can't be read
+    if ($script:ShortcutCache.ContainsKey($Path)) { return $script:ShortcutCache[$Path] }
+    $r = ''
+    if ([IO.File]::Exists($Path)) {
+        try { $l = (New-Object -ComObject WScript.Shell).CreateShortcut($Path); if ($l.TargetPath) { $r = ('"{0}" {1}' -f $l.TargetPath, $l.Arguments).Trim() } } catch { $r = '' }
+    }
+    $script:ShortcutCache[$Path] = $r
+    return $r
+}
+
 function Get-CommandTargetPath {
-    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed.
+    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed, for a shortcut the program behind it.
     param([string]$Command)
     if (-not $Command) { return '' }
     $c = [Environment]::ExpandEnvironmentVariables($Command.Trim()) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
     $p = if ($c -match '^"([^"]+)"') { $Matches[1] }
-         elseif ($c -match '^(.+?\.(exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|msi|dll|sys))(?=[\s,]|$)') { $Matches[1] }
+         elseif ($c -match '^(.+?\.(exe|com|scr|bat|cmd|ps1|vbs|vbe|js|jse|hta|msi|dll|sys|lnk))(?=[\s,]|$)') { $Matches[1] }
          else {
              # No quotes and no .exe: "C:\Program Files\Tool\Tool "%1"". Windows tries the short reading first, then longer ones.
              $short = ($c -split '\s')[0]
              if ($short -match '^[A-Za-z]:\\' -and -not [IO.File]::Exists($short) -and -not [IO.File]::Exists("$short.exe") -and $c -match '^([A-Za-z]:\\.+?)(?=\s+["%/-]|\s*$)') { $Matches[1] } else { $short }
          }
+    if ($p -like '*.lnk') { $real = Get-ShortcutCommand $p; if ($real -and $real -notmatch '^"[^"]+\.lnk"') { return Get-CommandTargetPath $real } }
     if (($p -replace '.*\\', '') -match '^(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32)(\.exe)?$') {
         $rest = $c.Substring($c.IndexOf($p) + $p.Length)
-        if ($rest -match '([A-Za-z]:\\[^"|<>*?]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|dll|exe))(?=["\s,]|$)') { return $Matches[1] }
+        if ($rest -match '([A-Za-z]:\\[^"|<>*?]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|dll|exe|lnk))(?=["\s,]|$)') {
+            if ($Matches[1] -like '*.lnk') { return Get-CommandTargetPath ('"' + $Matches[1] + '"') }
+            return $Matches[1]
+        }
     }
     return $p
+}
+
+function Test-EmbeddedBrowserProfile([string]$Folder) {
+    # Spotify, Discord, Teams and many others contain a browser with its own (empty) password file. Such a folder also
+    # holds the browser's working data and lies in AppData, but not in Temp; a stolen copy is a loose file.
+    if ($Folder -notmatch '\\AppData\\(Local|LocalLow|Roaming)\\(?!Temp(\\|$))[^\\]+') { return $false }
+    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage') { if ([IO.Directory]::Exists((Join-Path $Folder $n))) { return $true } }
+    return $false
+}
+
+function Get-OwningProgram {
+    # The visible installed program whose folder a file is in, for files in Program Files (only administrators write there)
+    param([string]$Path, $Uninstall)
+    if ($Path -notmatch '^[A-Za-z]:\\Program Files( \(x86\))?\\') { return '' }
+    foreach ($u in $Uninstall) {
+        if (-not $u.DisplayName -or $u.SystemComponent) { continue }
+        $dir = ([string]$u.InstallLocation).Trim('" \')
+        if ($dir -match '^[A-Za-z]:\\Program Files( \(x86\))?\\[^\\]' -and $Path.StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)) { return [string]$u.DisplayName }
+    }
+    return ''
 }
 
 function Get-AutostartRating {
@@ -1165,7 +1202,7 @@ function Invoke-FileSweep {
                 if ($rxProg.IsMatch($name)) {
                     if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
                     if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
-                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name)) { $out.BrowserData.Add($e) }
+                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name) -and -not (Test-EmbeddedBrowserProfile $full)) { $out.BrowserData.Add($e) }
             }
         } catch { }   # folder not readable or gone meanwhile
     }

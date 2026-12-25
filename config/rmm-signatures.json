@@ -206,7 +206,7 @@
     { "name": "NoMachine", "key": "nomachine", "kind": "remote",
       "names": ["^NoMachine"], "services": ["^nxservice", "^nx(node|server|webplayer)$"], "processes": ["^nxservice", "^nx(node|server|runner|player|d)\\.", "^nomachine"],
       "paths": ["\\\\NoMachine\\\\"], "signers": ["^NoMachine"], "products": ["^NoMachine"], "folders": ["NoMachine"],
-      "regKeys": ["NoMachine"], "systemFiles": ["nxlsa.dll"] },
+      "regKeys": ["NoMachine"], "systemFiles": ["nxlsa.dll", ".del"] },
     { "name": "Jump Desktop Connect", "key": "jumpdesktop", "kind": "remote",
       "names": ["^Jump Desktop"], "services": ["^JumpConnect", "^Jump Desktop"], "processes": ["^JumpConnect", "^JumpService"],
       "paths": ["\\\\Jump Desktop"], "signers": ["^PhaseFive Systems"], "products": ["^Jump Desktop"],

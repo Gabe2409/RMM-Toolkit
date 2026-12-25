@@ -36,6 +36,7 @@ function New-ToolSnapshot {
     $h['Files']  = @($Files)                # loose programs in Downloads, Desktop, Temp... (full paths)
     $h['Traces'] = @($Collected.Data.Keys | Where-Object { $_ -like 'Trace*' } | ForEach-Object { $Collected.Data[$_] } | Where-Object { $_ })
     $h['Errors'] = $Collected.Errors
+    $h['Seconds'] = $Collected.Seconds
     [pscustomobject]$h
 }
 

@@ -290,6 +290,14 @@ Assert-Equal (Test-ToolFolderMatch -Path 'C:\Users\b\AppData\Local\RealVNC' -Rul
 Assert-Equal (Test-ToolFolderMatch -Path 'C:\Program Files\RealVNC' -Rules '%LOCALAPPDATA%\RealVNC' -Parents 'C:\Program Files', 'C:\Users\b\AppData\Local') $false 'folder: that rule does not reach Program Files'
 Assert-Equal (Get-CommandTargetPath 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop "%1"') 'C:\Program Files (x86)\UltraViewer\UltraViewer_Desktop' 'command: spaces, no quotes, no .exe'
 Assert-Equal (Get-CommandTargetPath 'C:\Tools\agent.exe -k run') 'C:\Tools\agent.exe' 'command: no quotes'
+Assert-Equal (Get-CommandTargetPath 'C:\Users\b\Start Menu\Webex.lnk /minimized') 'C:\Users\b\Start Menu\Webex.lnk' 'command: shortcut that is gone'
+if ($env:OS -eq 'Windows_NT') {
+    $lnk = Join-Path ([IO.Path]::GetTempPath()) 'rmmtk test.lnk'; $l = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $l.TargetPath = "$env:SystemRoot\System32\cmd.exe"; $l.Arguments = '/c start "" C:\Tools\agent.exe'; $l.Save()
+    Assert-Equal (Get-CommandTargetPath "$lnk /minimized") 'C:\Tools\agent.exe' 'command: shortcut to a command that starts a program'
+    Assert-Equal (Get-CommandTargetPath "cmd.exe /c `"$lnk`"") 'C:\Tools\agent.exe' 'command: command that starts a shortcut'
+    Remove-Item -LiteralPath $lnk
+}
 foreach ($odd in '""', '"C:\a|b<c>.exe" /x', "C:\x`ty.dll", '\\?\C:\a.exe', '%nosuchvariable%\x') { $e = ''; try { [void](Get-FileIdentity (Get-CommandTargetPath $odd)); [void](ConvertTo-ProgramPath $odd) } catch { $e = $_.Exception.Message }; Assert-Equal $e '' "odd path from the registry does no harm: $odd" }
 $hide = New-ToolRecord; $hide.HiddenService = $true; $hide.Installed = $true
 Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a service that hides makes it High'
@@ -301,6 +309,19 @@ Assert-Equal (@(ConvertFrom-TaskActions (& $blob 2 @(,@('C:\a.exe', '')))) -join
 foreach ($n in 0, 1, 7, 9, 30, ($b.Length - 3)) { Assert-Equal @(ConvertFrom-TaskActions ([byte[]]@($b | Select-Object -First $n))).Count ([int]($n -gt 100)) "hidden task: a value cut off after $n bytes does no harm" }
 $hide = New-ToolRecord; $hide.HiddenTask = $true; $hide.Installed = $true
 Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a scheduled task that hides makes it High'
+
+# 20e. Everyday software
+$t0 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-$([guid]::NewGuid().ToString('N'))"
+if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
+    $live = "$t0\AppData\Local\Player\Default"; [void](New-Item -ItemType Directory "$live\GPUCache" -Force); [void](New-Item -ItemType Directory "$t0\AppData\Local\Loot" -Force)
+    Assert-Equal (Test-EmbeddedBrowserProfile $live) $true 'password file of a browser inside another program: no alarm'
+    Assert-Equal (Test-EmbeddedBrowserProfile "$t0\AppData\Local\Loot") $false 'loose copy of a password file: alarm'
+    Remove-Item -LiteralPath $t0 -Recurse -Force
+}
+Assert-Equal (Test-EmbeddedBrowserProfile 'C:\Users\b\Downloads\Default') $false 'copied profile in Downloads: alarm'
+$inst = @([pscustomobject]@{ DisplayName = 'Codec Pack'; InstallLocation = '"C:\Program Files (x86)\Codec Pack\"'; SystemComponent = $false }, [pscustomobject]@{ DisplayName = 'Hidden'; InstallLocation = 'C:\Program Files\Hidden'; SystemComponent = $true }, [pscustomobject]@{ DisplayName = 'Too wide'; InstallLocation = 'C:\Program Files\'; SystemComponent = $false })
+Assert-Equal (Get-OwningProgram 'C:\Program Files (x86)\Codec Pack\Tools\t.exe' $inst) 'Codec Pack' 'startup: file of an installed program'
+foreach ($x in 'C:\Program Files (x86)\Codec Pack2\t.exe', 'C:\Program Files\Hidden\t.exe', 'C:\Program Files\x\t.exe', 'C:\Users\b\t.exe', '') { Assert-Equal (Get-OwningProgram $x $inst) '' "startup: no owner for '$x'" }
 
 # 20d. In use: goes at the restart
 $w = @('C:\Program Files\Tool', 'service:Tool Svc')
