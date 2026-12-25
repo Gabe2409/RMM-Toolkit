@@ -83,9 +83,14 @@ Check ($steps.Count -eq 0) 'preview would remove nothing at all'
 $prefs = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Preferences"
 if ($opened['Chrome'] -and (Test-Path $prefs)) {
     $utf = New-Object Text.UTF8Encoding $false; $site = 'https://pop.example.test:443,*'
-    $old = [IO.File]::ReadAllText($prefs)
-    $new = ([regex]'(?s)("exceptions":\{.*?"notifications":\{)(\}?)').Replace($old, { param($m) "$($m.Groups[1].Value)`"$site`":{`"last_modified`":`"13442693423014008`",`"setting`":1}$(if ($m.Groups[2].Value) { '}' } else { ',' })" }, 1)
-    [IO.File]::WriteAllText($prefs, $new, $utf)
+    $o = ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs)); $at = $o
+    foreach ($k in 'profile', 'content_settings', 'exceptions', 'notifications') {
+        if (-not $at.ContainsKey($k)) { Write-Host "  Chrome's settings have no '$k' yet, only: $($at.Keys -join ', ')"; $at[$k] = New-Object 'Collections.Generic.Dictionary[string,object]' }
+        $at = $at[$k]
+    }
+    $at[$site] = @{ last_modified = '13442693423014008'; setting = 1 }
+    $js = New-Object Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = [int]::MaxValue; $js.RecursionLimit = 1000
+    [IO.File]::WriteAllText($prefs, $js.Serialize($o), $utf)
     $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
     $f = @($t.Result.Findings | Where-Object { $_.Title -match 'Chrome lets this site send notifications: https://pop\.example\.test' })
     Check ($f.Count -eq 1 -and $f[0].Fix) 'Chrome: site with notifications found'
