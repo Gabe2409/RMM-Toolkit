@@ -159,10 +159,12 @@ foreach ($t in ($tasks | Where-Object { Get-Prop $_ 'Hidden' })) {
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 68 'Checking ScreenConnect'
 $scInstances = @(Get-ScreenConnectInstances -Services $services -Processes $processes)
+$warn = @()          # goes in front of the next step
 $attackOwn = @{}     # its tasks and startup entries, so that they aren't listed a second time
 foreach ($g in (Get-KnownAttackTraces -Watchlist $wl -Tasks $tasks -RunKeys $d['RunKeys'] -Processes $processes -Connections $d['Connections'] -Instances $scInstances -Events $d['Events'] | Group-Object Attack)) {
     $now = @($g.Group | Where-Object { $_.Kind -ne 'Event' })
     Add-Finding 'High' 'Known attack' "Traces of the $($g.Name) $(if ($now) { 'are on this PC' } else { 'in the event logs' })" "$($g.Group[0].Advice) Found: $(@($g.Group | ForEach-Object { $_.Text } | Select-Object -First 12) -join '; ')." -Past:(-not $now)
+    if ($now) { $warn += "This PC has the $($g.Name). $($g.Group[0].First)".Trim() }
     foreach ($x in $now) {
         $fix = switch ($x.Kind) { 'Task' { New-TaskFix $x.Origin -On } 'Run' { New-RunValueFix $x.Origin -On } 'Folder' { New-FileFix $x.Origin -On } }
         if (-not $fix) { continue }
@@ -170,7 +172,7 @@ foreach ($g in (Get-KnownAttackTraces -Watchlist $wl -Tasks $tasks -RunKeys $d['
         if ($x.Kind -eq 'Task') { $attackOwn["Scheduled task|$($x.Origin.TaskPath)$($x.Origin.TaskName)"] = $true } elseif ($x.Kind -eq 'Run') { $attackOwn["Startup entry|$($x.Origin.Name)"] = $true }
     }
 }
-foreach ($m in $d['Management']) { Add-Finding $m.Severity 'Device management' $m.Title $m.Detail }
+foreach ($m in $d['Management']) { Add-Finding $m.Severity 'Device management' $m.Title $m.Detail; if ($m.Severity -eq 'High') { $warn += 'An unknown server manages this PC: disconnect it first, see Findings.' } }
 $scIds = @($scInstances | ForEach-Object { $_.ClientId } | Where-Object { $_ })
 $scServer = @(Get-ScreenConnectServerFolders $services | Select-Object -Unique)
 $scFolders = @(Get-ScreenConnectFolders -ClientIds $scIds | Where-Object { $scServer -notcontains $_ })
@@ -511,6 +513,8 @@ $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($
         elseif ($medium) { 'Go through the findings with the customer. Tick what should be fixed.', '' }
         elseif ($told) { 'Nothing left to do on this PC. What happened earlier stays listed under Findings: make sure the customer has changed their passwords.', '' }
         else { 'Nothing to do. Keep the report on file.', '' }
+
+if ($warn) { $next = @(((@($warn | Select-Object -Unique) + $next[0]) -join ' '), $next[1]) }
 
 $abuse = New-AbuseReport -Clients @($badSc | ForEach-Object { $f = $_.InstallFolder; $_ | Select-Object *, @{ n = 'Arrived'; e = { if ($f -and [IO.Directory]::Exists($f)) { [IO.Directory]::GetCreationTime($f) } } } }) -Others $badTools -Downloads @($downloads | Where-Object { $_.Bad }) -Sessions $sessions
 if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -Encoding UTF8 }

@@ -243,7 +243,7 @@ function Get-ManagementFindings {
     param($Watchlist)
     foreach ($e in (Get-ManagementState -Watchlist $Watchlist)) {
         $who = if ($e.Account) { " ($($e.Account))" } else { '' }
-        $title = if ($e.Severity -eq 'High') { "A server nobody here has marked as known manages this PC: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" } else { "This PC is managed by a company or school: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" }
+        $title = if ($e.Severity -eq 'High') { "An unknown server manages this PC: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" } else { "This PC is managed by a company or school: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" }
         $text = "Whoever runs it can install programs, change settings and erase this PC, without any remote tool.$(if ($e.Added) { " Set up or renewed $($e.Added.ToString('yyyy-MM-dd HH:mm'))." }) "
         $text += if ($e.Severity -eq 'Info') { 'Expected on a company''s PC.' } else { 'Does the customer know it? If not: Settings > Accounts > Access work or school > choose the account > Disconnect, restart, scan again. If it is yours, put its address on your trusted list (Settings of the toolkit).' }
         [pscustomobject]@{ Severity = $e.Severity; Title = $title; Detail = $text; Added = $e.Added; Server = $e.Server }
@@ -265,7 +265,7 @@ function Get-KnownAttackTraces {
     param($Watchlist, $Tasks = @(), $RunKeys = @(), $Processes = @(), $Connections = @(), $Instances = @(), $Events = @(), [scriptblock]$Exists = { param($p) [IO.Directory]::Exists($p) })
     foreach ($a in @(Get-Prop $Watchlist 'knownAttacks')) {
         if (-not $a) { continue }
-        $give = { param($kind, $text, $origin) [pscustomobject]@{ Attack = $a.name; Advice = $a.advice; Kind = $kind; Text = $text; Origin = $origin } }
+        $give = { param($kind, $text, $origin) [pscustomobject]@{ Attack = $a.name; Advice = $a.advice; First = [string](Get-Prop $a 'first'); Kind = $kind; Text = $text; Origin = $origin } }
         $any = { param($text, $list) $text -and (Test-PatternMatch -Text ([string]$text) -Patterns @(Get-Prop $a $list | Where-Object { $_ })) }
         foreach ($t in $Tasks) { if (& $any $t.TaskName 'tasks') { & $give 'Task' "scheduled task $($t.TaskPath)$($t.TaskName)" $t } }
         foreach ($r in $RunKeys) { if (& $any $r.Name 'runValues') { & $give 'Run' "startup entry $($r.Name)" $r } }

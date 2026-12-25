@@ -61,6 +61,8 @@ $t.Result.Findings | Where-Object { $_.Severity -eq 'Low' } | Select-Object -Fir
 Check (@($t.Result.Tools).Count -eq 0) "nothing is called a remote tool $(@($t.Result.Tools | ForEach-Object { "$($_.Name) ($($_.Items -join '; '))" }) -join ' / ')"
 Check (@($t.Result.Instances).Count -eq 0) 'no ScreenConnect client'
 Check (@($t.Result.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0) 'no service or scheduled task is called hidden'
+$odd = @($t.Result.Findings | Where-Object { $_.Title -like 'Hidden start*' -or $_.Title -like 'Rules keep*' -or $_.Category -in 'Known attack', 'Device management' }); $odd | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Title) | $($_.Detail)" }
+Check (@($odd | Where-Object { $_.Severity -in 'High', 'Medium' }).Count -eq 0) "no everyday program stands out in a hidden startup place ($($odd.Count) mentioned)"
 Check (@($t.Result.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -ne 'Defender' }).Count -eq 0) 'no High finding'
 $ticked = @($t.Result.Findings | Where-Object { $_.Fix -and $_.Fix.On -and $_.Fix.Kind -ne 'Defender' })      # GitHub switches Defender off on its machines
 Check ($ticked.Count -eq 0) "nothing is ticked for fixing $(@($ticked | ForEach-Object { $_.Title }) -join ' / ')"

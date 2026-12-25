@@ -175,6 +175,7 @@ Check ($m.Count -eq 1 -and $m[0].Severity -eq 'High' -and $m[0].Title -match 'ab
 Remove-Item $enrolled -Recurse -Force
 $worm = @($t.Result.Findings | Where-Object { $_.Category -eq 'Known attack' -and $_.Title -like 'Traces of*' })
 Check ($worm.Count -eq 1 -and $worm[0].Title -match 'SCKit.*are on this PC' -and $worm[0].Detail -match 'Do not clean this PC through a ScreenConnect session') "scan: names the attack and says what to look out for ($($worm[0].Title))"
+Check ($t.Result.NextStep -match '^This PC has the SCKit worm.*not through a ScreenConnect session.*An unknown server manages this PC') "scan: the warnings come first ($($t.Result.NextStep))"
 Check (@($t.Result.Findings | Where-Object { $_.Title -match 'TrapWatch|RelayTrapLiteAlert' }).Count -eq 2) 'scan: lists each part of the attack once'
 $typed = @($t.Result.Findings | Where-Object { $_.Category -eq 'Typed command' })
 Check ($typed.Count -eq 1 -and $typed[0].Severity -eq 'High' -and $typed[0].Title -match 'Run box \d{4}-') "scan: pasted command found, with its time ($(@($typed | ForEach-Object { $_.Title }) -join ' / '))"
