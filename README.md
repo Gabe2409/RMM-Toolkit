@@ -180,6 +180,7 @@ GitHub Actions runs these on throw-away Windows machines. Only the first is safe
 | `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
 | `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, broken WMI. |
+| `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
 | `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |
 

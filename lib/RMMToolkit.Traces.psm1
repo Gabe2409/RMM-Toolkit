@@ -280,7 +280,12 @@ function Test-ToolOwnsTrace {
         'Printer'         { return (& $named $Trace.Detail @('names', 'products')) -or (& $named $Trace.Name @('names', 'products')) }
         'Safe Mode start' { return $Services -contains $Trace.Name -or (& $named $Trace.Name @('services')) }
         'Component'       { if ($Trace.Detail -like 'assembly:*') { $a = $Trace.Detail.Substring(9); foreach ($f in $Folders) { foreach ($x in 'dll', 'exe') { if (Test-Path -LiteralPath "$f\$a.$x" -PathType Leaf) { return $true } } }; return $false } }
-        'Event source'    { if ($Services -contains $Trace.Name -or (& $named $Trace.Name @('services', 'names'))) { return $true } }
+        'Event source'    {
+            if ($Services -contains $Trace.Name) { return $true }
+            # By its name alone only when its file is gone or is a part of Windows: the maker's other programs (a viewer) use similar names
+            $gone = -not $Trace.Path -or $Trace.Path -like "$env:SystemRoot\*" -or -not (Test-Path -LiteralPath $Trace.Path -PathType Leaf)
+            if ($gone -and (& $named $Trace.Name @('services', 'names'))) { return $true }
+        }
     }
     $p = $Trace.Path
     if (-not $p -or $p -notmatch '\\') { return $false }
@@ -370,7 +375,7 @@ function Get-SystemFileTraces {
     # A file Windows still loads at sign-in (LSA package) must stay until it is unregistered
     $lsa = Get-LsaAuthenticationPackages
     # (names as Windows stores them: "msv1_0", "tool.dll", or an empty pair of quotes)
-    $loaded = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ } | ForEach-Object { $_ -replace '^.*\\|\.dll$|"', '' })
+    $loaded = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ } | ForEach-Object { $_ -replace '^.*\\|\.dll$|"', '' } | Where-Object { $_ })
     $known = @(foreach ($n in @(Get-Prop $Vendor 'systemFiles' | Where-Object { $_ })) { foreach ($d in $places) { "$d\$n" } })
     foreach ($f in (@($Candidates) + $known | Where-Object { $_ } | Select-Object -Unique)) {
         if (-not [IO.File]::Exists($f) -or $places -notcontains [IO.Path]::GetDirectoryName($f) -or $loaded -contains [IO.Path]::GetFileNameWithoutExtension($f)) { continue }

@@ -80,9 +80,9 @@ if ($isAdmin) {
 }
 $readErrors = [System.Collections.Generic.List[string]]::new()
 $script:Traces = @()          # what Windows remembers about programs, read together with the tools
-function Get-Tools {
+function Get-Tools([switch]$Quick) {
     $readErrors.Clear(); $clock = [Diagnostics.Stopwatch]::StartNew()
-    $snap = Get-ToolSnapshot -LibPath $lib
+    $snap = Get-ToolSnapshot -LibPath $lib -Quick:$Quick
     $read = $clock.Elapsed.TotalSeconds
     $script:Traces = $snap.Traces
     foreach ($k in $snap.Errors.Keys) { Write-TriageLog "Could not read $($k): $($snap.Errors[$k])" -Level WARN; $readErrors.Add($k) }
@@ -206,7 +206,7 @@ foreach ($t in $todo) {
 Write-ToolkitProgress 75 'Removing leftovers'
 $parents = @(Get-ToolFolderParents)
 if (-not $DryRun) {   # some uninstallers and watchdogs start programs again or leave new files
-    $late = @(Get-Tools | Where-Object { $targets -contains $_.Key })
+    $late = @(Get-Tools -Quick | Where-Object { $targets -contains $_.Key })
     foreach ($t in $late) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
     $todo = @(foreach ($t in $todo) { Join-ToolRecord $t ($late | Where-Object { $_.Key -eq $t.Key } | Select-Object -First 1) }) + @($late | Where-Object { $k = $_.Key; @($todo | Where-Object { $_.Key -eq $k }).Count -eq 0 })
 }

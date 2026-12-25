@@ -58,3 +58,15 @@ jobs:
       - name: Files in use, odd paths, no rights, killed halfway, broken WMI
         shell: powershell
         run: ./tests/Awkward.ps1
+
+  # Scan, preview, go offline, remove and verify by clicking through the window
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: The whole job through the window, offline
+        shell: powershell
+        run: ./tests/Window.ps1

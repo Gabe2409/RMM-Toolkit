@@ -627,7 +627,7 @@ function Get-ServiceInventory {
         Without a working WMI the list comes from the registry alone.
     #>
     $root = 'SYSTEM\CurrentControlSet\Services'
-    $seen = @{}
+    $seen = @{}; $admin = Test-IsAdmin
     $list = try { @(Get-CimInstance Win32_Service -ErrorAction Stop) } catch { @() }
     foreach ($s in $list) {
         $seen[$s.Name] = $true
@@ -643,7 +643,7 @@ function Get-ServiceInventory {
         $state = if ($known.ContainsKey($n)) { [string]$known[$n].Status } else {
             # Not on the list: refused (hidden) or simply unknown to Windows until the next restart?
             & "$env:SystemRoot\System32\sc.exe" query $n *> $null
-            if ($LASTEXITCODE -eq 5) { 'Hidden' } else { 'Not loaded' }
+            if ($LASTEXITCODE -ne 5) { 'Not loaded' } elseif ($admin) { 'Hidden' } else { 'Unknown' }       # a normal user is refused by some of Windows' own
         }
         $label = [string]$v['DisplayName']
         [pscustomobject]@{ Name = $n; DisplayName = $(if ($label) { $label } else { $n }); State = $state; StartMode = $(switch ([int]$v['Start']) { 2 { 'Auto' } 3 { 'Manual' } 4 { 'Disabled' } default { "$_" } })

@@ -14,7 +14,7 @@ function New-Fake {
     Start-Process $exe -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
 }
 function Show-Steps($Run) { $Run.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not|Read in|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
-function Get-OurHives { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*.rmmtk*' } | ForEach-Object { $_.PSChildName }) }
+function Get-OurHives { @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk*' }) }
 
 # A second user, neither administrator nor signed in
 $cred = New-Object Management.Automation.PSCredential('rmmtk-other', (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword)

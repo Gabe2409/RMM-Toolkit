@@ -42,11 +42,12 @@ function New-ToolSnapshot {
 
 function Get-ToolSnapshot {
     # For the cleanup scripts: read everything now, with the traces (needs RMMToolkit.Traces.psm1). Loose files are looked for only in the usual places.
-    param([Parameter(Mandatory)][string]$LibPath)
+    # -Quick leaves out the file types and components, the slowest part: for a second look during a removal.
+    param([Parameter(Mandatory)][string]$LibPath, [switch]$Quick)
     $mods = @('Common', 'Tools', 'Traces' | ForEach-Object { Join-Path $LibPath "RMMToolkit.$_.psm1" })
     $work = Get-ToolSnapshotWork
     $work['Loose'] = { Get-LooseProgramPaths }
-    $more = Get-TraceWork; foreach ($k in $more.Keys) { $work[$k] = $more[$k] }
+    $more = Get-TraceWork; foreach ($k in $more.Keys) { if (-not $Quick -or $k -ne 'TraceClasses') { $work[$k] = $more[$k] } }
     $c = Invoke-ParallelCollect -Work $work -Modules $mods
     New-ToolSnapshot -Collected $c -Files @($c.Data['Loose'])
 }

@@ -30,22 +30,7 @@ function Invoke-Toolkit([string]$Script, [string]$Arguments) {
     [pscustomobject]@{ Exit = $code; Text = $text; Result = $r; Dir = $dir.FullName; Progress = @(Get-Content $progress -ErrorAction SilentlyContinue); Errors = @($text | Where-Object { $_ -match 'FullyQualifiedErrorId' }).Count }
 }
 
-# Clicks through the real window from outside, the way a person would (UI Automation)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
-    $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
-    try {
-        $find = { param($from, $prop, $value, $scope) $from.FindFirst($scope, (New-Object Windows.Automation.PropertyCondition($prop, $value))) }
-        $id = [Windows.Automation.AutomationElement]::AutomationIdProperty
-        $win = $null
-        for ($i = 0; $i -lt 60 -and -not $win; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit - $env:COMPUTERNAME" 'Children' }
-        if (-not $win) { throw 'the window did not open' }
-        $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { $e.Current.Name } }
-        $click = { param($name) $e = & $find $win $id $name 'Descendants'; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
-        $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
-        & $Steps
-    } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
-}
+. (Join-Path $PSScriptRoot 'UseWindow.ps1')
 
 # ---------------------------------------------------------------------------
 # Plant the fakes

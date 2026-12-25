@@ -323,6 +323,11 @@ $inst = @([pscustomobject]@{ DisplayName = 'Codec Pack'; InstallLocation = '"C:\
 Assert-Equal (Get-OwningProgram 'C:\Program Files (x86)\Codec Pack\Tools\t.exe' $inst) 'Codec Pack' 'startup: file of an installed program'
 foreach ($x in 'C:\Program Files (x86)\Codec Pack2\t.exe', 'C:\Program Files\Hidden\t.exe', 'C:\Program Files\x\t.exe', 'C:\Users\b\t.exe', '') { Assert-Equal (Get-OwningProgram $x $inst) '' "startup: no owner for '$x'" }
 
+$vnc = $cfg.Index.Vendors | Where-Object { $_.key -eq 'realvnc' }
+foreach ($x in @($PSCommandPath, $false, 'the program is still there, so the name proves nothing'), @('C:\Program Files\RealVNC\gone.dll', $true, 'the program is gone')) {
+    Assert-Equal (Test-ToolOwnsTrace -Trace ([pscustomobject]@{ Kind = 'Event source'; Name = 'VNC Server'; Path = $x[0]; Detail = '' }) -Vendor $vnc -Index $cfg.Index -Identity { $null }) $x[1] "event source by name: $($x[2])"
+}
+
 # 20d. In use: goes at the restart
 $w = @('C:\Program Files\Tool', 'service:Tool Svc')
 Assert-Equal (Test-WaitsForRestart 'Tool - Folder: C:\Program Files\Tool' $w) $true 'restart: the folder itself'

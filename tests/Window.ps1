@@ -1,0 +1,56 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    The whole job through the window, the way a technician does it: scan, preview,
+    go offline, remove, verify. Takes the PC off the internet for a minute or two.
+    For THROW-AWAY Windows machines only.
+#>
+. (Join-Path $PSScriptRoot 'PcState.ps1')
+. (Join-Path $PSScriptRoot 'UseWindow.ps1')
+$ping = "$env:SystemRoot\System32\PING.EXE"
+$copy = { param($dir, $name) New-Item -ItemType Directory $dir -Force | Out-Null; Copy-Item $ping "$dir\$name"; "$dir\$name" }
+$run = { param($exe) Start-Process $exe -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru }
+
+# Two that were never asked for: a ScreenConnect client, and a MeshAgent that hides from the installed programs. One the customer may want: TightVNC.
+$scDir = "${env:ProgramFiles(x86)}\ScreenConnect Client (0123456789abcdef)"; $sc = & $copy $scDir 'ScreenConnect.ClientService.exe'
+New-Service -Name 'ScreenConnect Client (0123456789abcdef)' -BinaryPathName "`"$sc`" `"?e=Access&y=Guest&h=relay.example.test&p=8041&s=11111111-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD`"" -StartupType Automatic | Out-Null
+$meshDir = "$env:ProgramFiles\Mesh Agent"; $mesh = & $copy $meshDir 'MeshAgent.exe'
+New-Service -Name 'Mesh Agent' -BinaryPathName "`"$mesh`"" -StartupType Automatic | Out-Null
+$un = New-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MeshFake' -Force
+New-ItemProperty $un.PSPath -Name DisplayName -Value 'Mesh Agent' | Out-Null; New-ItemProperty $un.PSPath -Name InstallLocation -Value $meshDir | Out-Null; New-ItemProperty $un.PSPath -Name SystemComponent -Value 1 -PropertyType DWord | Out-Null
+$vncDir = "$env:ProgramFiles\TightVNC"; $vnc = & $copy $vncDir 'tvnserver.exe'; New-Service -Name tvnserver -BinaryPathName "`"$vnc`" -service" | Out-Null
+$programs = @((& $run $sc), (& $run $mesh)); $keep = & $run $vnc
+
+# Off the internet = no gateway. A second process puts it back, whatever happens to this one.
+$routes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -notin '0.0.0.0', '::' } | Select-Object DestinationPrefix, NextHop, InterfaceIndex, RouteMetric)
+$back = ($routes | ForEach-Object { "New-NetRoute -DestinationPrefix '$($_.DestinationPrefix)' -NextHop '$($_.NextHop)' -InterfaceIndex $($_.InterfaceIndex) -RouteMetric $($_.RouteMetric) -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null" }) -join '; '
+$guard = Start-Process powershell.exe -ArgumentList "-NoProfile -Command `"Start-Sleep 300; $back`"" -PassThru -WindowStyle Hidden
+$ui = Join-Path $env:TEMP 'rmmtk-window'
+try {
+    Use-Window $ui {
+        [void](& $wait 'Scan this PC' 20); & $click 'BtnMain'
+        Check ((& $wait 'remote access found' 180) -match 'Unwanted') 'window: scan finds unwanted remote access'
+        Check ((& $text 'BtnMain') -eq 'Preview removal (2 items)') "window: ticks the two unwanted ones, not TightVNC ($(& $text 'BtnMain'))"
+        & $click 'BtnMain'
+        $title = & $wait 'Disconnect this PC' 90
+        Check ($title -match 'Disconnect this PC' -and (& $text 'BtnMain') -notmatch 'Remove') "window: no removal while online ($title)"
+        foreach ($r in $routes) { Remove-NetRoute -DestinationPrefix $r.DestinationPrefix -NextHop $r.NextHop -InterfaceIndex $r.InterfaceIndex -Confirm:$false }
+        $clock = [Diagnostics.Stopwatch]::StartNew(); $title = & $wait 'Ready to remove' 30
+        Check ($title -match 'Ready to remove 2 items') "window: notices by itself that the PC is offline ($title, $([int]$clock.Elapsed.TotalSeconds) s)"
+        & $click 'BtnMain'
+        Check (& $answer 2) 'window: asks before it removes'
+        Start-Sleep 2
+        Check ((& $text 'TxtTitle') -match 'Ready to remove' -and (Test-Path $sc) -and (Test-Path $mesh)) 'window: Cancel changes nothing'
+        & $click 'BtnMain'; [void](& $answer 1)
+        $title = & $wait 'Restart while|still there' 200
+        Check ($title -match 'Restart while') "window: removed, asks for a restart ($title)"
+        & $click 'BtnAlso'
+        $title = & $wait 'is gone|still there' 120
+        Check ($title -match 'is gone') "window: verified offline ($title)"
+    }
+} finally { & ([scriptblock]::Create($back)); if (-not $guard.HasExited) { $guard.Kill() } }
+foreach ($d in $scDir, $meshDir) { Check (-not (Test-Path $d)) "removed through the window: $d" }
+Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)', 'Mesh Agent' -ErrorAction SilentlyContinue) -and -not (Test-Path $un.PSPath) -and -not @($programs | Where-Object { -not $_.HasExited }).Count) 'removed through the window: services, programs and the hidden entry'
+Check ((Get-Service tvnserver -ErrorAction SilentlyContinue).StartType -eq 'Automatic' -and (Test-Path $vnc) -and -not $keep.HasExited) 'left alone: TightVNC, which was not ticked'
+Get-ChildItem $ui -Recurse -Filter technician-log.txt -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED' } | ForEach-Object { Write-Host "  $_" } }
+Complete-Test
