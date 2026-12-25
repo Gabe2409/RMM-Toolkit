@@ -87,24 +87,28 @@ function Show-Scan($r) {
     $isGone = { param($key) $gone -contains $key -or ($key -like 'sc:*' -and $gone -contains 'sc:*') }
     $tblTools.Clear(); $tblWho.Clear()
     $live = @{}; foreach ($c in @($r.Connections)) { if ($c.State -eq 'Established') { $live[[string](Get-Prop $c 'Tool')] = $true } }
+    $rows = [Collections.Generic.List[object]]::new()
     $row = {
         param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted)
         if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
-        [void]$tblTools.Rows.Add($on, $can, $key, $sev, $name, $why, $connects, $arrived, $items, $trusted)
+        if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }
+        $rows.Add([pscustomobject]@{ On = $on; Can = $can; Key = $key; Severity = $sev; Name = $name; Why = $why; Connects = $connects; Arrived = $arrived; Items = $items; Trusted = $trusted })
     }
     foreach ($i in @($r.Instances)) {
         $f = @($r.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and "$($_.Detail)" -like "Client $($i.Id);*" })[0]
         $why = if ($f -and $f.Title -match '\((.+)\)$') { $Matches[1] } else { '' }
         & $row "sc:$($i.Id)" $true (-not $i.Trusted) $(if ($f) { $f.Severity } else { 'High' }) "ScreenConnect client $($i.Id)" "$why$(if ($live.Count -and $live.Keys -match 'ScreenConnect') { '; connected right now' })" "$($i.CallbackHost):$($i.CallbackPort)" $(if ($f -and $f.Detail -match 'installed (\d{4}-\d\d-\d\d)') { $Matches[1] } else { 'unknown' }) $(if ($f) { $f.Detail } else { '' }) ([bool]$i.Trusted)
     }
-    $rank = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
-    foreach ($t in (@($r.Tools) | Sort-Object { $rank[[string]$_.Severity] }, Name)) {
+    foreach ($t in @($r.Tools)) {
         $can = [bool]$t.Removable
         # Pre-ticked only when something shows it was meant to go unnoticed. Everything else is the customer's call.
         $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -eq 'sc:*')
-        $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { "$($t.Live) live connection(s)" } else { 'not recorded' }
+        $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
         & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted)
     }
+    # Worst first; ScreenConnect before others of the same weight; removed ones last
+    $rank = @{ High = 0; Medium = 1; Low = 2; Info = 3; Gone = 4 }
+    foreach ($x in ($rows | Sort-Object { $rank[[string]$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)) { [void]$tblTools.Rows.Add($x.On, $x.Can, $x.Key, $x.Severity, $x.Name, $x.Why, $x.Connects, $x.Arrived, $x.Items, $x.Trusted) }
     foreach ($s in @($r.Sessions)) { [void]$tblWho.Rows.Add([string]$s.Start, [string]$s.Tool, $(if ($s.Who) { [string]$s.Who } else { 'not recorded' }), [string]$s.How) }
     $n = $tblTools.Rows.Count
     $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
@@ -156,9 +160,12 @@ function Update-Steps([int]$Now, [bool]$Finished) {
         $p = New-Object Windows.Controls.StackPanel; $p.Orientation = 'Horizontal'
         $dot = New-Object Windows.Controls.Border; $dot.Width = 28; $dot.Height = 28; $dot.CornerRadius = 14
         $dot.Background = & $brush $(if ($done) { '#1E8A44' } elseif ($here) { '#1F4FCC' } else { '#E3E8F2' })
-        $t = New-Object Windows.Controls.TextBlock; $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $t.FontWeight = 'SemiBold'
-        $t.Text = if ($done) { [string][char]0x2713 } else { "$i" }
-        $t.Foreground = & $brush $(if ($done -or $here) { '#FFFFFF' } else { '#5A6478' })
+        if ($done) {
+            $t = New-Object Windows.Shapes.Path; $t.Data = [Windows.Media.Geometry]::Parse('M0,5 L4,9 L12,0'); $t.Stroke = & $brush '#FFFFFF'; $t.StrokeThickness = 2.2
+        } else {
+            $t = New-Object Windows.Controls.TextBlock; $t.Text = "$i"; $t.FontWeight = 'SemiBold'; $t.Foreground = & $brush $(if ($here) { '#FFFFFF' } else { '#5A6478' })
+        }
+        $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'
         $dot.Child = $t; [void]$p.Children.Add($dot)
         $l = New-Object Windows.Controls.TextBlock; $l.Text = $name; $l.Margin = '10,0,0,0'; $l.VerticalAlignment = 'Center'; $l.FontWeight = if ($here) { 'SemiBold' } else { 'Normal' }
         $l.Foreground = & $brush $(if ($here) { '#1C2433' } else { '#5A6478' })
@@ -168,7 +175,7 @@ function Update-Steps([int]$Now, [bool]$Finished) {
 
 function Update-Window {
     # One place decides what every button and text says
-    $g = Get-ToolkitGuide -Results $script:results -Selected (Get-Ticked) -Online $script:online -BootTime (Get-BootTime)
+    $g = Get-ToolkitGuide -Results $script:results -Selected (Get-Ticked) -Online $(if (-not $script:offline) { $script:online }) -BootTime (Get-BootTime)
     $script:guide = $g
     $busy = [bool]$script:run
     $finished = $g.Step -eq 2 -and $g.Tone -eq 'Green' -and -not $busy
@@ -183,7 +190,7 @@ function Update-Window {
     $ui.BtnMain.Background = & $brush $(if ($busy) { '#5A6478' } elseif ($g.Action -eq 'Cleanup') { '#C0262D' } else { '#1F4FCC' })
     $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
     $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
-    $ui.BtnAlso.Content = if ($g.Also -eq 'Verify') { 'Verify without restart' } else { [string]$g.Also }
+    $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
     foreach ($b in 'BtnScan', 'BtnVerify') { $ui[$b].IsEnabled = -not $busy }
     $ui.BtnScan.Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnReport', 'BtnCustomer') { $ui[$b].IsEnabled = [bool]$script:scan }
@@ -201,7 +208,12 @@ function Update-All([switch]$Newest) {
     $same = $scan -and $script:scan -and $scan.Time -eq $script:scan.Time
     if ($scan) { Show-Scan $scan }
     if ($same) { foreach ($r in $tblTools.Rows) { if ($r.Severity -ne 'Gone' -and $ticked.ContainsKey([string]$r.Key)) { $r.On = $ticked[[string]$r.Key] } } }
-    if (-not $Newest) { Show-Findings @(@($script:results | Sort-Object { [datetime]$_.Time } -Descending)[0] | Where-Object { $_ }) }
+    if (-not $Newest) {
+        # Reopened: show the last thing that ran. ScreenConnect and the other tools are two results of one click.
+        $last = @($script:results | Sort-Object { [datetime]$_.Time } -Descending)
+        if ($last) { $last = @($last | Where-Object { $_.Tool -eq $last[0].Tool -and $_.DryRun -eq $last[0].DryRun -and ([datetime]$last[0].Time - [datetime]$_.Time).TotalMinutes -lt 30 }) }
+        $seen = @{}; Show-Findings @($last | Where-Object { $k = "$(@($_.Targets) -like 'sc:*')" -ne ''; -not $seen[$k]; $seen[$k] = $true } | Where-Object { $_ })
+    }
     Update-Window
 }
 
@@ -299,6 +311,7 @@ function Invoke-Step([string]$Action) {
         }
         'DryRun' { Add-RemovalJobs (Get-Ticked) $true }
         'Network' { Start-Process 'ms-settings:network' }
+        'Confirm' { if ((Show-Message "Windows can't tell whether this PC is online.`n`nIs the cable out and Wi-Fi off?" 'YesNo' 'Question') -eq 'Yes') { $script:offline = $true; Update-Window } }
         'Cleanup' {
             $keys = @(Get-Ticked | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Cleaned) }
             # '*' next to single clients only says that no other client stays; it is not something to remove by itself
@@ -347,8 +360,12 @@ $ui.BtnCopy.Add_Click({ Invoke-Safely {
 } })
 foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo') { $ui[$s].Add_Click({ Invoke-Safely { Update-Filter } }) }
 $ui.TxtSearch.Add_TextChanged({ Invoke-Safely { Update-Filter } })
+$ui.LstTools.Add_PreviewKeyDown({ param($s, $e)     # space ticks the row, wherever the focus is in it
+    if ($e.Key -ne 'Space' -or $e.OriginalSource -is [Windows.Controls.CheckBox] -or -not $s.SelectedItem) { return }
+    $r = $s.SelectedItem.Row; if ($r.CanTick) { $r.On = -not $r.On }; $e.Handled = $true
+})
 $tblTools.Add_ColumnChanged({ param($s, $e) if (-not $script:loading -and $e.Column.ColumnName -eq 'On') { $script:retick = $true } })   # the row isn't committed yet; handled on the next tick
-$script:retick = $false
+$script:retick = $false; $script:offline = $false     # offline = the technician says so, because Windows couldn't tell
 
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(250)
@@ -358,7 +375,7 @@ $timer.Add_Tick({ Invoke-Safely {
     if ($script:run) { if ($script:run.Process.HasExited) { Complete-Run } else { Read-Progress } }
     if ($script:tick % 12 -eq 0) {      # every 3 s: did the cable come out?
         $now = @(Get-OnlineAdapters)
-        if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $again = $true }
+        if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $script:offline = $false; $again = $true }
     }
     if ($again) { foreach ($r in $tblTools.Rows) { $r.EndEdit() }; Update-Window }
 } })

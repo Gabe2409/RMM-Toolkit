@@ -1198,6 +1198,7 @@ function Get-ToolkitGuide {
         Where are we, and what is the one sensible next click? Pure, so every
         situation the window can be in is unit tested.
         Selected = ticked rows ('sc:<id>', 'sc:*', tool key). Online = adapters still connected.
+        Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
         Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
     #>
     param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
@@ -1211,13 +1212,13 @@ function Get-ToolkitGuide {
     $removals = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and [datetime]$_.Time -gt $since })
     $cleaned = @($removals | ForEach-Object { Get-Prop $_ 'Targets' } | Select-Object -Unique)
     $gate = Get-ToolkitGate -Results $Results -OnlineAdapters $Online -Disconnected (-not $Online) -Selected $Selected
-    $pending = @($Selected | Where-Object { $cleaned -notcontains $_ })
+    $pending = @($Selected | Where-Object { $_ -and $cleaned -notcontains $_ })
     $count = "$($pending.Count) item$(if ($pending.Count -ne 1) { 's' })"
 
     if ($pending) {
         $tone = $scan.Verdict
-        if (-not $gate.Previewed) { return & $say 2 $tone $(if ($scan.Verdict -eq 'Red') { 'Someone can get into this PC' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "Preview removal ($count)" }
-        if ($Online) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' }
+        if (-not $gate.Previewed) { return & $say 2 $tone $(if ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "Preview removal ($count)" }
+        if ($Online) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' }) }
         return & $say 4 'Red' "Ready to remove $count" 'The PC is offline and the preview is done (see Findings for the steps). Evidence is saved first.' 'Cleanup' "Remove $count"
     }
     if ($removals) {

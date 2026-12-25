@@ -29,6 +29,23 @@ function Invoke-Toolkit([string]$Script, [string]$Arguments) {
     [pscustomobject]@{ Exit = $code; Text = $text; Result = $r; Dir = $dir.FullName; Progress = @(Get-Content $progress -ErrorAction SilentlyContinue); Errors = @($text | Where-Object { $_ -match 'FullyQualifiedErrorId' }).Count }
 }
 
+# Clicks through the real window from outside, the way a person would (UI Automation)
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
+    $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
+    try {
+        $find = { param($from, $prop, $value, $scope) $from.FindFirst($scope, (New-Object Windows.Automation.PropertyCondition($prop, $value))) }
+        $id = [Windows.Automation.AutomationElement]::AutomationIdProperty
+        $win = $null
+        for ($i = 0; $i -lt 60 -and -not $win; $i++) { Start-Sleep -Milliseconds 500; $win = & $find ([Windows.Automation.AutomationElement]::RootElement) ([Windows.Automation.AutomationElement]::NameProperty) "RMM Toolkit - $env:COMPUTERNAME" 'Children' }
+        if (-not $win) { throw 'the window did not open' }
+        $text  = { param($name) $e = & $find $win $id $name 'Descendants'; if ($e) { $e.Current.Name } }
+        $click = { param($name) $e = & $find $win $id $name 'Descendants'; $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
+        & $Steps
+    } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
+}
+
 # ---------------------------------------------------------------------------
 # Plant the fakes
 # ---------------------------------------------------------------------------
@@ -113,6 +130,21 @@ foreach ($tab in 'Tools', 'Find', 'Who', 'Log') {
     Check ((Test-Path $png) -and (Get-Item $png).Length -gt 20kb) "window: $tab tab draws"
 }
 
+# Scan button on a PC without results, then the preview of everything ticked
+Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
+    Check ((& $wait 'Scan this PC' 10) -match 'Scan this PC') 'window: starts at the scan step'
+    & $click 'BtnMain'; Start-Sleep 2
+    Check ((& $text 'TxtTitle') -eq 'Scanning' -and (& $text 'TxtBusy') -match '\(\d+ s\)') 'window: shows progress while scanning'
+    Check ((& $wait 'remote access found' 120) -match 'Unwanted') 'window: scan leads to the review step'
+}
+Use-Window $outRoot {
+    Check ((& $text 'BtnMain') -eq 'Preview removal (4 items)') "window: ticks both ScreenConnect clients, MeshAgent and AnyDesk ($(& $text 'BtnMain'))"
+    & $click 'BtnMain'
+    $title = & $wait 'Disconnect this PC' 60
+    Check ($title -match 'Disconnect this PC') "window: preview of all four, then asks to go offline ($title)"
+}
+Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
+
 $c1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId 0123456789abcdef -Force'
 $c1.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c1.Exit -eq 0 -and $c1.Errors -eq 0) 'SC removal: clean result'
@@ -133,6 +165,13 @@ Check ((Test-Path "$keep\a.txt") -and (Test-Path "$linked\b.txt")) 'tools remova
 Check (($c2.Text -join ' ') -match 'folder anyone can change') 'tools removal: untrusted uninstaller not run'
 Check (@(Get-ChildItem "$($c2.Dir)\evidence" -Filter '*.reg').Count -ge 1 -and (Test-Path "$($c2.Dir)\evidence\program-folders.zip")) 'tools removal: evidence saved'
 
+Use-Window $outRoot {
+    $title = & $wait 'Restart while' 10
+    Check ($title -match 'Restart while') "window: asks for a restart after the removal ($title)"
+    & $click 'BtnAlso'
+    $title = & $wait 'is gone' 60
+    Check ($title -match 'is gone') "window: verify confirms everything is gone ($title)"
+}
 $v1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
 Check ($v1.Errors -eq 0) 'SC verify: no PowerShell errors'
 $v2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-VerifyOnly'

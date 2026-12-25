@@ -168,4 +168,109 @@ Assert-Equal (Test-PatternMatch 'chrome.exe --app-id=abcdef' @($wl.screenBlocker
 Assert-Equal (Test-PatternMatch 'Bank of X statement.pdf' @($wl.sensitiveFileNames)) $true 'sensitive: bank statement'
 Assert-Equal (Test-PatternMatch 'vacation photos' @($wl.sensitiveFileNames)) $false 'sensitive: ordinary name'
 
+
+# ===========================================================================
+# Version 2: other remote tools, removal rules, guided steps
+# ===========================================================================
+foreach ($m in 'Tools', 'Removal') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+$cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
+$recent = (Get-Date).AddDays(-1); $long = (Get-Date).AddDays(-900)
+function New-Id($Signer, $Product, $Created) { [pscustomobject]@{ Path = ''; Created = $Created; Size = 1; Product = $Product; Description = $Product; OriginalName = ''; Company = ''; Signer = $Signer } }
+
+# 16. Signatures: real names of each tool are recognised, everyday software is not
+$is = { param($field, $text) $v = Find-RmmVendor -Signatures $cfg.Index -Text @($text) -Field $field; if ($v) { $v.key } }
+Assert-Equal (& $is services 'TeamViewer') 'teamviewer' 'signature: TeamViewer service'
+Assert-Equal (& $is services 'AteraAgent') 'atera' 'signature: Atera service'
+Assert-Equal (& $is services 'Mesh Agent') 'meshagent' 'signature: MeshAgent service'
+foreach ($x in 'Spooler', 'WinDefend', 'gupdate', 'AdobeARMservice', 'Steam Client Service', 'LanmanServer', 'NVDisplay.ContainerLocalSystem') { Assert-Equal (& $is services $x) '' "signature: $x is not a remote tool" }
+foreach ($x in 'Google Chrome', 'Microsoft Teams', 'Adobe Acrobat (64-bit)', 'Zoom Workplace', 'Dropbox', '7-Zip 24.08 (x64)', 'Windows Driver Package - Intel', 'HP Support Assistant', 'Logitech Options') { Assert-Equal (& $is names $x) '' "signature: $x is not a remote tool" }
+Assert-Equal (@($cfg.Signatures.vendors | Group-Object key | Where-Object Count -gt 1).Count) 0 'signature: keys are unique'
+
+# 17. What a file is, even under another name
+$ids = @{ 'C:\Users\b\Downloads\Invitation.exe' = New-Id 'AnyDesk Software GmbH' 'AnyDesk' $recent; 'C:\Program Files\App\client32.exe' = New-Id 'Foo Inc' 'Foo' $long }
+$look = { param($p) $ids[$p] }
+$v = Get-ProgramVendor -Path 'C:\Users\b\Downloads\Invitation.exe' -Index $cfg.Index -Identity $look
+Assert-Equal "$($v.Vendor.key) $($v.Renamed)" 'anydesk True' 'identity: renamed AnyDesk is recognised by its signature'
+Assert-Equal ([bool](Get-ProgramVendor -Path 'C:\Program Files\App\client32.exe' -Index $cfg.Index -Identity $look)) $false 'identity: same file name from another maker is not a hit'
+$snap = [pscustomobject]@{
+    Services = @([pscustomobject]@{ Name = 'TeamViewer'; DisplayName = 'TeamViewer'; PathName = '"C:\Program Files\TeamViewer\TeamViewer_Service.exe"'; State = 'Running'; StartMode = 'Auto'; ProcessId = 9 })
+    Processes = @([pscustomobject]@{ ProcessId = 5; Name = 'Invitation.exe'; ExecutablePath = 'C:\Users\b\Downloads\Invitation.exe'; CommandLine = '' }, [pscustomobject]@{ ProcessId = 6; Name = 'client32.exe'; ExecutablePath = 'C:\Program Files\App\client32.exe'; CommandLine = '' })
+    Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Files = @()
+    Connections = @([pscustomobject]@{ OwningProcess = 5; RemoteAddress = '1.2.3.4'; RemotePort = 443; State = 'Established' }) }
+$tools = @(Resolve-RemoteTools -Snapshot $snap -Index $cfg.Index -Catalog $cfg.Catalog -Identity $look -TrustedTools @('teamviewer'))
+Assert-Equal ((@($tools | ForEach-Object { $_.Key }) | Sort-Object) -join ',') 'anydesk,teamviewer' 'tools: exactly the two real ones'
+$ad = $tools | Where-Object Key -eq 'anydesk'; $tv = $tools | Where-Object Key -eq 'teamviewer'
+Assert-Equal "$($ad.Running) $($ad.Renamed) $($ad.Connections.Count)" 'True True 1' 'tools: running, renamed, connection attached'
+$w = @{ Since = (Get-Date).AddDays(-14) }
+Assert-Equal (Get-ToolRating $ad @w).Severity 'High' 'rating: renamed tool is High'
+Assert-Equal (Get-ToolRating $tv @w).Severity 'Info' 'rating: a tool on your trusted list is Info'
+$tv.Trusted = $false
+Assert-Equal (Get-ToolRating $tv @w).Severity 'Medium' 'rating: a plain running tool is a question, not an alarm'
+
+# 18. Downloads
+$dl = { param($n, $signed, $tool, $ren) (Get-DownloadRating -Name $n -Signed $signed -ToolName $tool -Renamed $ren -LureNames @($cfg.Watchlist.lureFileNames)).Severity }
+Assert-Equal (& $dl 'Party_Invitation.exe' $true 'AnyDesk' $true) 'High' 'download: a remote tool dressed up as an invitation'
+Assert-Equal ((& $dl 'ChromeSetup.exe' $true '' $false) -in 'High', 'Medium') $false 'download: ordinary signed installer is quiet'
+Assert-Equal ((& $dl 'support-update.exe' $true '' $false) -in 'High', 'Medium') $false 'download: everyday words alone are quiet'
+
+# 19. Folder safety: only the tool's own folder, directly inside a known place
+$par = 'C:\Program Files', 'C:\ProgramData', 'C:\Users\b\AppData\Local'
+$ok = { param($p) Test-ToolFolderMatch -Path $p -Rules @('AnyDesk', 'AnyDesk-*') -Parents $par -WinDir 'C:\Windows' }
+Assert-Equal (& $ok 'C:\ProgramData\AnyDesk') $true 'folder: own folder may go'
+foreach ($x in 'C:\ProgramData', 'C:\Program Files', 'C:\', 'C:\Users\b', 'C:\Users\b\Documents\AnyDesk', 'C:\ProgramData\AnyDesk\..\Microsoft', 'C:\Program Files\AnyDeskTools', 'C:\Windows\AnyDesk', 'C:\Program Files\*') { Assert-Equal (& $ok $x) $false "folder: $x stays" }
+foreach ($x in '*', 'a*', '..\x', 'C:\x', 'Microsoft', '') { Assert-Equal ([bool](Test-CleanupFolderRule $x)) $false "folder rule '$x' is refused" }
+foreach ($v in $cfg.Signatures.vendors) { foreach ($x in @(Get-Prop $v 'folders')) { if ($x -and -not (Test-CleanupFolderRule $x)) { Assert-Equal $x '' "folder rule of $($v.name)" } } }
+
+# 20. Uninstallers: Windows Installer, protected folder, or by hand
+$plan = { param($u, $q) Get-UninstallPlan -Entry ([pscustomobject]@{ DisplayName = 'x'; KeyName = 'x'; UninstallString = $u; QuietUninstall = $q; InstallLocation = ''; WindowsInstaller = $false; Publisher = '' }) -SilentArgs '/S' }
+Assert-Equal (& $plan 'MsiExec.exe /I{11111111-2222-3333-4444-555555555555}' '').Method 'Msi' 'uninstall: Windows Installer product'
+Assert-Equal (& $plan 'C:\Users\b\AppData\Local\Temp\evil.exe /S' '').Method 'Manual' 'uninstall: program in a user folder is never run'
+Assert-Equal (& $plan 'cmd.exe /c del C:\' '').Method 'Manual' 'uninstall: a command shell is never run'
+
+# 21. Session logs
+$s = @(ConvertFrom-AnyDeskTrace -Text "Incoming    2026-12-06, 02:47    Passwd    123456789    123456789`r`n" -Source 'x')
+Assert-Equal "$($s.Count) $($s[0].Start.ToString('yyyy-MM-dd HH:mm')) $($s[0].How)" '1 2026-12-06 02:47 unattended, with a password' 'sessions: AnyDesk'
+$s = @(ConvertFrom-RustDeskLog -Text '[2026-12-06 03:10:11.123 +00:00] INFO [src/server/connection.rs:1] Connection opened from 203.0.113.9:4000.' -Source 'x')
+Assert-Equal "$($s.Count) $($s[0].Who)" '1 203.0.113.9:4000' 'sessions: RustDesk'
+Assert-Equal (@(ConvertFrom-ScreenConnectEvent -Time (Get-Date) -Message 'Bob Disconnected' -Source 'x').Count) 0 'sessions: ScreenConnect disconnect is not a session'
+Assert-Equal (ConvertFrom-ToolConfig -Key meshagent -Text "MeshName=x`r`nMeshServer=wss://evil.test:443/agent.ashx") 'wss://evil.test:443/agent.ashx' 'controller: MeshAgent server'
+
+# 22. ScreenConnect without the name, and without a service
+$svc = @([pscustomobject]@{ Name = 'Support Helper (fedcba9876543210)'; DisplayName = 'x'; State = 'Running'; StartMode = 'Auto'; StartName = 'LocalSystem'; ProcessId = 1
+    PathName = '"C:\Program Files (x86)\Support Helper (fedcba9876543210)\Helper.ClientService.exe" "?e=Access&y=Guest&h=bad.test&p=8041&s=99999999-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD&c=&t="' })
+$i = @(Get-ScreenConnectInstances -Services $svc -Processes @())
+Assert-Equal "$($i.Count) $($i[0].CallbackHost) $($i[0].Rebranded)" '1 bad.test True' 'screenconnect: rebranded client'
+$proc = @([pscustomobject]@{ Name = 'ScreenConnect.WindowsClient.exe'; ProcessId = 3; ExecutablePath = 'C:\Users\b\AppData\Local\Apps\2.0\x\ScreenConnect.WindowsClient.exe'; CommandLine = '"C:\Users\b\AppData\Local\Apps\2.0\x\ScreenConnect.WindowsClient.exe" "?e=Support&y=Guest&h=one.test&p=8041&s=11111111-2222-3333-4444-555555555555&k=BgIAAACkAABSU0ExAAgAAAEAAQD"' })
+$i = @(Get-ScreenConnectInstances -Services @() -Processes $proc)
+Assert-Equal "$($i.Count) $($i[0].CallbackHost) $($i[0].Source)" '1 one.test Process' 'screenconnect: support session without a service'
+$clean = [pscustomobject]@{ Instances = @(); OtherServices = @(); Processes = @(); Uninstall = @(); Msi = @(); Tasks = @(); RunKeys = @(); Startup = @(); Folders = @(); SystemDlls = @(); LsaScreenConnect = @() }
+Assert-Equal (@(if ($true) { Write-VerificationReport $clean 'test' $null 6> $null }).Count) 0 'verify: a clean PC has nothing left, however it is asked'
+
+# 23. Reading side by side: one failure or one slow reader does not spoil the rest
+$r = Invoke-ParallelCollect -Work ([ordered]@{ Good = { 1, 2 }; Bad = { throw 'nope' }; Slow = { Start-Sleep 30 } }) -TimeoutSeconds 3
+Assert-Equal "$(@($r.Data['Good']).Count) $($r.Errors['Bad'] -match 'nope') $([bool]$r.Errors['Slow'])" '2 True True' 'parallel: result, error and timeout are kept apart'
+
+# 24. The guided steps
+$at = { param($min) (Get-Date).AddMinutes(-$min).ToString('o') }
+$res = { param($tool, $min, $verdict, $dry, $targets) [pscustomobject]@{ Tool = $tool; Time = (& $at $min); Verdict = $verdict; DryRun = $dry; Targets = $targets; NextStep = 'n' } }
+$scan = & $res 'Triage' 60 'Red' $false @(); $pSc = & $res 'Cleanup' 50 'Amber' $true @('sc:a'); $pAd = & $res 'Cleanup' 49 'Amber' $true @('anydesk')
+$rSc = & $res 'Cleanup' 40 'Green' $false @('sc:a'); $rAd = & $res 'Cleanup' 39 'Green' $false @('anydesk')
+$vSc = & $res 'Verify' 10 'Green' $false @('sc:*'); $vAd = & $res 'Verify' 9 'Green' $false @('anydesk'); $vBad = & $res 'Verify' 9 'Red' $false @('anydesk')
+$go = { param($results, $selected, $online, $boot = [datetime]::MinValue) $g = Get-ToolkitGuide -Results $results -Selected $selected -Online $online -BootTime $boot; "$($g.Step) $($g.Action)" }
+$both = 'sc:a', 'anydesk'
+Assert-Equal (& $go @() $null 'Wi-Fi') '1 Scan' 'guide: fresh PC'
+Assert-Equal (& $go @($scan) $null 'Wi-Fi') '2 Summary' 'guide: nothing ticked'
+Assert-Equal (& $go @($scan) $both 'Wi-Fi') '2 DryRun' 'guide: preview first'
+Assert-Equal (& $go @($scan, $pSc) $both $null) '2 DryRun' 'guide: a newly ticked item needs a new preview'
+Assert-Equal (& $go @($scan, $pSc, $pAd) $both 'Wi-Fi') '3 Network' 'guide: online blocks the removal'
+Assert-Equal (& $go @($scan, $pSc, $pAd) $both $null) '4 Cleanup' 'guide: previewed and offline'
+Assert-Equal (Get-ToolkitGuide -Results @($scan, $pSc, $pAd) -Selected $both -Online 'unknown (x)').Also 'Confirm' 'guide: network unknown, the technician decides'
+Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null) '5 Restart' 'guide: restart after the removal'
+Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: verify after the restart'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: both parts need their check'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vAd) $null $null) '5 Scan' 'guide: all clean, scan once more'
+Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null) '4 Cleanup' 'guide: something came back'
+$newScan = & $res 'Triage' 1 'Green' $false @()
+Assert-Equal (& $go @($scan, $rSc, $vSc, $newScan) $null 'Wi-Fi') '2 Summary' 'guide: a new scan starts over'
+
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
