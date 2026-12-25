@@ -619,7 +619,17 @@ Remove-Item -LiteralPath $jr -Recurse -Force; $env:COMPUTERNAME = $pc
 function global:Get-MpComputerStatus { [CmdletBinding()] param() [pscustomobject]@{ AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $false } }
 function global:Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = 'C:\bad'; ExclusionExtension = $null } }
 $s = Get-DefenderStatus
-Assert-Equal "$($s.Available) $($s.AMRunningMode) $($s.RealTimeProtectionEnabled) $($s.ExclusionPath -join ',') $($null -eq $s.IsTamperProtected) $(Get-Prop $s 'Error')" 'True Normal False C:\bad True ' 'defender: an older version is read as far as it goes'
+Assert-Equal "$($s.Available) $($s.AMRunningMode) $($s.RealTimeProtectionEnabled) $($s.ExclusionPath -contains 'C:\bad') $($null -eq $s.IsTamperProtected) $($s.Error)" 'True Normal False True True ' 'defender: an older version is read as far as it goes'
+function global:Get-MpComputerStatus { [CmdletBinding()] param() throw 'busy' }
+$s = Get-DefenderStatus
+Assert-Equal "$($s.Available) $($s.ExclusionPath -contains 'C:\bad') $($s.Error)" 'False True busy' 'defender: exclusions are known even if the rest is not'
+# It doesn't answer while it updates itself: the registry has the exclusions too
+$x = @{ 'SYSTEM\CurrentControlSet\Services\WinDefend' = @{ Start = 2 }; 'SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths' = @{ 'C:\Bad' = 0; 'C:\other' = 0 } }
+$ask = { param($p) $a = Get-DefenderExclusions $p -Read { param($k) $x[$k] }; "$($a.InCharge) $($a.ExclusionPath -join ',') $(@($a.ExclusionProcess).Count)" }
+Assert-Equal (& $ask $null) 'True C:\Bad,C:\other 0' 'defender: no answer, exclusions from the registry'
+Assert-Equal (& $ask ([pscustomobject]@{ ExclusionPath = 'c:\OTHER', 'C:\new'; ExclusionProcess = 'N/A: Must be administrator' })).ToLower() 'true c:\bad,c:\new,c:\other 0' 'defender: both together, each once'
+$x['SYSTEM\CurrentControlSet\Services\WinDefend'] = @{ Start = 3 }
+Assert-Equal (& $ask $null) 'False  0' 'defender: another antivirus is in charge, its old exclusions do nothing'
 Remove-Item Function:\Get-MpComputerStatus, Function:\Get-MpPreference
 
 # 37. The window on .NET 4.7.2: this attribute on a TextBox stops the whole layout from loading there; in a style it is fine

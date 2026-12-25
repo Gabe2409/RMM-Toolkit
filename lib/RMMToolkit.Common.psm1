@@ -1122,12 +1122,36 @@ function Get-LocalAdminInventory {
     [pscustomobject]@{ Administrators = $members; LocalUsers = $users }
 }
 
+function Get-DefenderExclusions {
+    <#
+        What Defender is told to ignore: ExclusionPath, ExclusionProcess, ExclusionExtension.
+        Defender gives no answer for some seconds while it updates or restarts itself,
+        so its settings in the registry count as well (only administrators can read
+        them). Not when another antivirus is in charge: old exclusions do nothing then.
+    #>
+    param($Preference, [scriptblock]$Read = { param($k) Get-RegValues HKLM $k })
+    $service = & $Read 'SYSTEM\CurrentControlSet\Services\WinDefend'; $on = $service -and $service['Start'] -eq 2
+    $keys = [ordered]@{ ExclusionPath = 'Paths'; ExclusionProcess = 'Processes'; ExclusionExtension = 'Extensions' }; $o = [ordered]@{ InCharge = [bool]$on }
+    foreach ($k in $keys.Keys) {
+        $list = @(Get-Prop $Preference $k)
+        if ($on) { $v = & $Read "SOFTWARE\Microsoft\Windows Defender\Exclusions\$($keys[$k])"; if ($v) { $list += @($v.Keys) } }
+        $o[$k] = @($list | Where-Object { $_ -and $_ -notlike 'N/A*' } | Sort-Object -Unique)
+    }
+    [pscustomobject]$o
+}
+
 function Get-DefenderStatus {
-    $o = [ordered]@{ Available = $false }
+    # Busy = Defender is in charge but did not answer; what it is told to ignore is known even then
+    $o = [ordered]@{ Available = $false; Busy = $false; Error = ''; ExclusionPath = @(); ExclusionProcess = @(); ExclusionExtension = @() }
     if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) { return [pscustomobject]$o }
-    try {
-        $s = Get-MpComputerStatus -ErrorAction Stop
-        $p = Get-MpPreference -ErrorAction Stop
+    $s = $null; $p = $null; $ex = Get-DefenderExclusions
+    for ($try = 1; ; $try++) {
+        try { $p = Get-MpPreference -ErrorAction Stop; $s = Get-MpComputerStatus -ErrorAction Stop; break }
+        catch { if ($try -ge 3 -or -not $ex.InCharge) { $o.Error = $_.Exception.Message; $o.Busy = $ex.InCharge; break }; Start-Sleep -Seconds 2 }
+    }
+    if ($p) { $ex = Get-DefenderExclusions $p }
+    foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { $o[$k] = @($ex.$k) }
+    if ($s) {
         $o.Available                 = $true
         # 'Normal' = Defender is the active AV; 'Passive'/'EDR Block Mode' = another AV is primary.
         # Get-Prop, because older versions of Defender lack some of these (this one, and IsTamperProtected).
@@ -1141,11 +1165,8 @@ function Get-DefenderStatus {
         $o.SignatureAge              = Get-Prop $s 'AntivirusSignatureAge'
         $o.SignatureLastUpdated      = Get-Prop $s 'AntivirusSignatureLastUpdated'
         $o.DisableRealtimeMonitoring = Get-Prop $p 'DisableRealtimeMonitoring'
-        $o.ExclusionPath             = @(Get-Prop $p 'ExclusionPath')
-        $o.ExclusionProcess          = @(Get-Prop $p 'ExclusionProcess')
-        $o.ExclusionExtension        = @(Get-Prop $p 'ExclusionExtension')
         $o.PUAProtection             = Get-Prop $p 'PUAProtection'
-    } catch { $o.Error = $_.Exception.Message }
+    }
     [pscustomobject]$o
 }
 

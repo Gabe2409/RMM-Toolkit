@@ -442,9 +442,9 @@ function Get-FixCandidates {
     foreach ($x in $d['Settings']) { & $give $x.Fix $x.Title }
     foreach ($x in $d['Browser']) { & $give $(if ($x.Kind -eq 'notifications') { New-NotifyFix $x } else { New-ExtensionFix $x }) "$($x.Browser) $(if ($x.Kind -eq 'notifications') { 'notifications from' } else { 'extension' }) $($x.Name) ($($x.User))" }
     $def = @($d['Defender'])[0]
-    if ($def -and $def.Available) {
-        foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($n in (Get-Prop $def $k)) { if ($n -and $n -notmatch '^N/A') { & $give (New-ExclusionFix $k $n) "Defender is told to ignore: $n" } } }
-        if (-not $def.RealTimeProtectionEnabled) { & $give (New-DefenderFix) 'Virus protection (Defender real-time) is off' }
+    if ($def) {
+        foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($n in $def.$k) { & $give (New-ExclusionFix $k $n) "Defender is told to ignore: $n" } }
+        if ($def.Available -and -not $def.RealTimeProtectionEnabled) { & $give (New-DefenderFix) 'Virus protection (Defender real-time) is off' }
     }
     $inUse = Get-SidsInUse
     foreach ($a in $d['Accounts']) { foreach ($u in $a.LocalUsers) { & $give (New-AccountFix $u $inUse) "Account '$($u.Name)'" } }

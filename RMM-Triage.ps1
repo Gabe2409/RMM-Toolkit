@@ -340,8 +340,9 @@ if ($def -and $def.Available) {
         else { Add-Finding 'Info' 'Defender' "Defender is not the active antivirus (mode: $($def.AMRunningMode))" 'Another antivirus is likely in charge. Check that it is installed and running.' }
     }
     if ($def.IsTamperProtected -eq $false) { Add-Finding 'Low' 'Defender' 'Tamper Protection is off' }
-    foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in @($def.$k)) { if ($ex -and $ex -notmatch '^N/A') { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
+} elseif ($def -and $def.Busy) { Add-Finding 'Low' 'Not checked' 'Microsoft Defender did not answer' "It may be updating itself. Scan again in a few minutes, or look in Windows Security whether virus protection is on. $($def.Error)"
 } else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
+if ($def) { foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in $def.$k) { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
 foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) -Past }
 foreach ($x in $d['Settings']) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix }
 foreach ($x in $d['Typed']) {

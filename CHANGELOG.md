@@ -15,6 +15,7 @@
 - Programs that hide the screen, switch off Defender or read saved passwords are recognised by name.
 - Fixed: extensions in Opera and Opera GX were not checked.
 - Fixed: the window did not open on Windows 10 1809 and Server 2019 without .NET 4.8.
+- Fixed: files that Defender is told to ignore were missed in the seconds in which Defender updates itself.
 - Fixed on Windows 10: with an older version of Defender, the list of files it is told to ignore was not checked.
 - Fixed: when a service kept a signed-out user's registry open, the PC had to be restarted before that user could sign in.
 - Windows' own accounts, made while Windows is installed, are no longer reported as new accounts.
