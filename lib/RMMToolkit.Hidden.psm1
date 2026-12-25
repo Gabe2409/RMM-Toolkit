@@ -197,7 +197,7 @@ function Get-ManagementRating {
     $intune = $Server -match '(^|\.)(manage\.microsoft\.(com|us|cn)|microsoftonline\.(com|us)|windows\.net|partner\.outlook\.cn)$'
     $sev = if ($Trusted) { 'Info' }
            elseif ($Joined) { if ($intune -and -not $New) { 'Info' } elseif ($intune -or -not $New) { 'Low' } else { 'Medium' } }
-           elseif (-not $intune) { 'High' } elseif ($New) { 'Medium' } else { 'Low' }
+           elseif (-not $intune -and $New) { 'High' } elseif (-not $intune -or $New) { 'Medium' } else { 'Low' }
     [pscustomobject]@{ Severity = $sev; Company = ($sev -in 'Info', 'Low'); Microsoft = [bool]$intune }
 }
 
@@ -243,7 +243,7 @@ function Get-ManagementFindings {
     param($Watchlist)
     foreach ($e in (Get-ManagementState -Watchlist $Watchlist)) {
         $who = if ($e.Account) { " ($($e.Account))" } else { '' }
-        $title = if ($e.Severity -eq 'High') { "An unknown server manages this PC: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" } else { "This PC is managed by a company or school: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" }
+        $title = if (-not $e.Microsoft -and $e.Severity -in 'High', 'Medium') { "An unknown server manages this PC: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" } else { "This PC is managed by a company or school: $(if ($e.Server) { $e.Server } else { $e.Provider })$who" }
         $text = "Whoever runs it can install programs, change settings and erase this PC, without any remote tool.$(if ($e.Added) { " Set up or renewed $($e.Added.ToString('yyyy-MM-dd HH:mm'))." }) "
         $text += if ($e.Severity -eq 'Info') { 'Expected on a company''s PC.' } else { 'Does the customer know it? If not: Settings > Accounts > Access work or school > choose the account > Disconnect, restart, scan again. If it is yours, put its address on your trusted list (Settings of the toolkit).' }
         [pscustomobject]@{ Severity = $e.Severity; Title = $title; Detail = $text; Added = $e.Added; Server = $e.Server }
@@ -258,6 +258,14 @@ function Get-KnownClient {
     param($Watchlist, [string]$ClientId)
     foreach ($a in @(Get-Prop $Watchlist 'knownAttacks')) { if ($a -and $ClientId -and @(Get-Prop $a 'clientIds') -contains $ClientId.ToLower()) { return $a.name } }
     return ''
+}
+
+function Test-OldVersion {
+    # Pure: is this version older than the safe one? Something that isn't a version number never is.
+    param([string]$Version, [string]$Safe)
+    $a = $null; $b = $null
+    if (-not [version]::TryParse(($Version -replace '[^\d.].*$', ''), [ref]$a) -or -not [version]::TryParse($Safe, [ref]$b)) { return $false }
+    return $a -lt $b
 }
 
 function Get-KnownAttackTraces {

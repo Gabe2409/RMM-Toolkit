@@ -6,13 +6,14 @@
   The scan recognises it by its client IDs, servers, task, startup entry, folder and event log lines, ticks its
   parts for removal and warns you not to work on the PC through a ScreenConnect session.
 - **Device management by a stranger.** A PC enrolled at a management server can be controlled without any remote
-  tool. The scan lists who manages the PC. An unknown server is rated High and no longer makes the
+  tool. The scan lists who manages the PC. An unknown server is rated High when it is new, and no longer makes the
   toolkit treat changed settings as "set by the company".
 - **Hidden ways to start.** More than 30 less known places from which Windows starts something by itself, among them
   sign-in scripts, the command prompt's autorun, PowerShell profiles, print monitors and the DLLs of services.
   Most can be fixed, with undo. What Windows needs to start or to sign in is only reported.
 - **Blocked cleaning tools.** Rules that keep Windows' own tools or an antivirus from starting.
-- Your own ScreenConnect client is mentioned when somebody switched off its automatic start.
+- Your own ScreenConnect client is mentioned when somebody switched off its automatic start, or when it is an old
+  version with the hole the worm uses (CVE-2026-84869, closed in 26.6.5).
 
 ## 2.2.0
 

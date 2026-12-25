@@ -123,6 +123,9 @@
 
   "expectedLsaAuthenticationPackages": ["msv1_0"],
 
+  "_safeVersionsComment": "Your own remote tool, when its client is older than this: it has a hole that attackers use. ScreenConnect: CVE-2026-84869, https://www.connectwise.com/company/trust/security-bulletins/2026-09-08-screenconnect-bulletin",
+  "safeVersions": { "screenconnect": "26.6.5" },
+
   "_knownAttacksComment": "Attacks with a name. first = one sentence for the top of the window. clientIds and folders are compared exactly, everything else is a pattern: hosts = addresses, tasks and runValues = names of scheduled tasks and startup entries, processes = running programs, commands = the command line of a ScreenConnect client, events = lines from the event logs. Sources: Huntress, ConnectWise, Beazley and Field Effect, November 2026.",
   "knownAttacks": [
     {

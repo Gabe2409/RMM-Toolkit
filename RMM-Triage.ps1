@@ -193,6 +193,10 @@ foreach ($i in $scInstances) {
     Add-Finding $sev 'ScreenConnect' "ScreenConnect connects to $($i.CallbackHost):$($i.CallbackPort) ($why)" `
         "Client $(Get-InstanceKey $i); $(if ($i.ServiceName) { "service '$($i.ServiceName)' [$($i.State)]" } else { "no service, $($i.State)" }); type $($i.SessionType)$(if ($arrived) { "; installed $($arrived.ToString('yyyy-MM-dd HH:mm'))" })" 'ScreenConnect'
     if ($trusted -and $i.ServiceName -and $i.StartMode -in 'Manual', 'Disabled') { Add-Finding 'Low' 'ScreenConnect' "Your own ScreenConnect client no longer starts by itself: $($i.ServiceName) [$($i.StartMode)]" 'Attackers do this to lock the support company out. Once the PC is clean, set it back to Automatic in services.msc.' }
+    if ($trusted -and $i.Executable -and [IO.File]::Exists($i.Executable)) {
+        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($i.Executable); $safe = [string](Get-Prop (Get-Prop $wl 'safeVersions') 'screenconnect')
+        if ("$($v.CompanyName) $($v.ProductName)" -match 'ScreenConnect|ConnectWise' -and (Test-OldVersion $v.FileVersion $safe)) { Add-Finding 'Medium' 'ScreenConnect' "Your own ScreenConnect client is version $($v.FileVersion): it has a known hole that attackers use" "Safe from version $safe (CVE-2026-84869). Update it here, at your other customers and on the computers you work from: the SCKit worm goes through this hole." }
+    }
 }
 foreach ($f in $scFolders) {
     # Match by client ID: one instance also keeps data folders outside its install folder

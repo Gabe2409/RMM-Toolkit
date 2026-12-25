@@ -263,6 +263,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
   as "setup" or "update".
 - **Another known attack:** add a block to `knownAttacks` in `config\ioc-watchlist.json`: client IDs, addresses,
   names of tasks, startup entries, folders and programs, and the advice to show.
+- **ScreenConnect version that counts as safe** for your own clients: `safeVersions` in the same file.
 - **New check:** add a read-only function to a module and a line to `$work` in `RMM-Triage.ps1`, so it
   is read alongside the others.
 

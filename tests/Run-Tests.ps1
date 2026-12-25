@@ -689,7 +689,8 @@ $x = { param($server, $new, $joined, $trusted) $r = Get-ManagementRating -Server
 Assert-Equal (& $x 'abc-api.example.test' $true $false $false) 'High False' 'management: a server nobody knows, on a home PC'
 Assert-Equal (& $x 'enrollment.manage.microsoft.com' $false $false $false) 'Low True' 'management: a school or company for a long time'
 Assert-Equal (& $x 'enrollment.manage.microsoft.com' $true $false $false) 'Medium False' 'management: joined this month, so ask'
-Assert-Equal (& $x 'manage.microsoft.com.evil.example' $false $false $false) 'High False' 'management: a lookalike address'
+Assert-Equal (& $x 'abc-api.example.test' $false $false $false) 'Medium False' 'management: there for a long time, may be the employer'
+Assert-Equal (& $x 'manage.microsoft.com.evil.example' $true $false $false) 'High False' 'management: a lookalike address'
 Assert-Equal (& $x 'enrollment.manage.microsoft.com' $false $true $false) 'Info True' 'management: a company''s own PC'
 Assert-Equal (& $x 'abc.example.test' $true $true $false) 'Medium False' 'management: a new unknown server on a company PC'
 Assert-Equal (& $x 'mdm.mymsp.example' $true $false $true) 'Info True' 'management: on the own trusted list'
@@ -704,6 +705,7 @@ $m = @(Get-ManagementState -Watchlist $w -Enrollments $m -Joined $false)
 Assert-Equal (($m | ForEach-Object { "$($_.Severity) $($_.Company)" }) -join ', ') 'High False, Medium False' 'management: rated one by one'
 
 # 40. Attacks with a name
+Assert-Equal ((@('26.6.4.9700', '26.6.5.9742', '26.10.1.1', '9.0', '', 'unknown', '25.4.1 (x)') | ForEach-Object { Test-OldVersion $_ $w.safeVersions.screenconnect }) -join ' ') 'True False False True False False True' 'own client: older than the safe version'
 $worm = @($w.knownAttacks)[0]
 Assert-Equal "$($worm.name -match 'SCKit') $((Get-KnownClient $w '2588EF5C15954B10') -eq $worm.name) $(Get-KnownClient $w '0123456789abcdef')" 'True True ' 'known attack: by client ID'
 $clean = @(Get-KnownAttackTraces -Watchlist $w -Tasks ([pscustomobject]@{ TaskName = 'TrapWatcher'; TaskPath = '\' }) -RunKeys ([pscustomobject]@{ Name = 'OneDrive' }) -Processes ([pscustomobject]@{ Name = 'relay.exe'; ProcessId = 1 }) -Connections ([pscustomobject]@{ RemoteAddress = '185.99.255.128' }) -Instances ([pscustomobject]@{ ClientId = '0123456789abcdef'; CallbackHost = 'relay.example.test'; ImagePath = 'x?e=Access&c=Office' }) -Events ([pscustomobject]@{ Source = 'Service added'; Time = $now; Message = 'ScreenConnect Client (0123456789abcdef)' }) -Exists { $false })
