@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-    Shared by RealTool.ps1 and FalseAlarms.ps1: takes a list of everything a
+    Shared by RealTool.ps1, FalseAlarms.ps1 and Awkward.ps1: takes a list of everything a
     program can leave on a PC, runs the toolkit, and compares the PC with an
     earlier list. Knows nothing about the toolkit's own signatures, so it shows
     what those miss. For THROW-AWAY machines only.

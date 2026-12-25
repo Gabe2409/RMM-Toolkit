@@ -306,31 +306,5 @@ Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-O
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
-# A file that stays in use: finished at the restart, and said so
-$uvDir = "$pf\TightVNC"; $uv = & $fake $uvDir 'tvnserver.exe'; 'x' | Set-Content "$uvDir\held.dat"
-$held = [IO.File]::Open("$uvDir\held.dat", 'Open', 'Read', 'None')
-$h1 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
-$h1.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING' } | ForEach-Object { Write-Host "  $_" }
-$queue = @((Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').GetValue('PendingFileRenameOperations')) -join "`n"
-Check ($h1.Exit -eq 0 -and $h1.Result.Verdict -eq 'Amber' -and $h1.Result.NextStep -match 'while Windows restarts') "file in use: says that the restart finishes it (exit $($h1.Exit), $($h1.Result.Verdict))"
-Check ($queue -match 'TightVNC\\held\.dat' -and $queue -match '(?m)TightVNC\r?$') 'file in use: Windows was told to delete file and folder'
-$held.Dispose()
-$h2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
-Check ($h2.Exit -eq 0 -and -not (Test-Path $uvDir)) 'file in use: gone once nothing holds it'
-
-# Windows Management Instrumentation broken: the scan still works, without inventing or missing anything
-$uv = & $fake $uvDir 'tvnserver.exe'; New-Service -Name tvnserver -BinaryPathName "`"$uv`" -service" | Out-Null; $p4 = & $start $uv
-& sc.exe config winmgmt start= disabled | Out-Null; Stop-Service winmgmt -Force -ErrorAction SilentlyContinue; Get-Process WmiPrvSE -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Write-Host "WMI is $((Get-Service winmgmt).Status)"
-$w = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
-$w.Text | Where-Object { $_ -match 'Not checked|Remote tool|hides|Read in' } | ForEach-Object { Write-Host "  $_" }
-$wt = $w.Result.Tools | Where-Object Key -eq 'tightvnc'
-Check ([bool]$wt -and $wt.Running -and ($wt.Items -join ' ') -match 'Service: tvnserver') 'without WMI: the tool, its service and its program are found'
-Check (@($w.Result.Findings | Where-Object { $_.Title -match 'Service hides' }).Count -eq 0) 'without WMI: no service is wrongly called hidden'
-$w2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'
-$w2.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not' } | ForEach-Object { Write-Host "  $_" }
-Check (-not (Test-Path $uvDir) -and -not (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver') -and $p4.HasExited) 'without WMI: removal works'
-& sc.exe config winmgmt start= auto | Out-Null; Start-Service winmgmt -ErrorAction SilentlyContinue
-
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }
 if ($script:fail) { Write-Host "`n$($script:fail) check(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll checks passed" -ForegroundColor Green; exit 0 }

@@ -572,6 +572,8 @@ function Remove-ToolFolder {
             Add-Action 'Folder' $Path 'Removed'; Remove-EmptyParent $Path $Stop
             return
         } catch { $err = $_.Exception.Message }
+        # Paths beyond 260 characters and names ending in a dot are out of reach for PowerShell 5.1, not for rd. It doesn't follow links either.
+        if ((Test-Path -LiteralPath $Path) -and $Path -notmatch '["%]') { & "$env:SystemRoot\System32\cmd.exe" /d /c "rd /s /q `"\\?\$Path`"" *> $null }
         if (-not (Test-Path -LiteralPath $Path)) { Add-Action 'Folder' $Path 'Removed'; Remove-EmptyParent $Path $Stop; return }
         foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$Path\", [StringComparison]::OrdinalIgnoreCase) })) { Stop-ToolProcess -Id $p.Id -Name $p.Name -Path $p.Path }
         if ($try -eq 2) { Repair-FolderAccess $Path }

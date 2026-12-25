@@ -46,3 +46,15 @@ jobs:
           name: window
           path: shots
           if-no-files-found: ignore
+
+  # The same on a PC that doesn't cooperate: files in use, no rights, killed halfway, broken WMI
+  awkward:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Files in use, odd paths, no rights, killed halfway, broken WMI
+        shell: powershell
+        run: ./tests/Awkward.ps1
