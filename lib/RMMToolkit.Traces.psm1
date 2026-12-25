@@ -100,13 +100,35 @@ function Get-ClassTraces {
                 if (-not $list) { continue }
                 foreach ($id in $list.GetSubKeyNames()) {
                     $file = & $default $list "$id\InprocServer32"
-                    if ($file -match '(^|\\)mscoree\.dll$') { $file = & $default $list "$id\InprocServer32" 'CodeBase' }
+                    if ($file -match '(^|\\)mscoree\.dll$') {
+                        # A .NET class: its file is in CodeBase. Without one Windows only knows the assembly's name.
+                        $file = & $default $list "$id\InprocServer32" 'CodeBase'
+                        if (-not $file) {
+                            $asm = ((& $default $list "$id\InprocServer32" 'Assembly') -split ',')[0].Trim()
+                            if ($asm -and $asm -notmatch '^(System|Microsoft|mscorlib|Windows|Presentation|UIAutomation|EnvDTE)') { $own[$id] = $true; New-Trace 'Component' $id '' "$($r.Full)\$c\$id" '' "assembly:$asm" }
+                            continue
+                        }
+                    }
                     if (-not $file) { $file = & $default $list "$id\LocalServer32" }
                     if (-not $file -or $file -notmatch '[\\/]') { continue }
                     $p = ConvertTo-ProgramPath $file
                     if (-not $p -or $p.StartsWith($windows, [StringComparison]::OrdinalIgnoreCase)) { continue }
                     $own[$id] = $true
                     New-Trace 'Component' $id $p "$($r.Full)\$c\$id"
+                }
+                $list.Dispose()
+            }
+            foreach ($c in 'TypeLib', 'WOW6432Node\TypeLib') {
+                $list = $root.OpenSubKey($c)
+                if (-not $list) { continue }
+                foreach ($id in $list.GetSubKeyNames()) {
+                    $lib = $list.OpenSubKey($id); if (-not $lib) { continue }
+                    $file = foreach ($ver in $lib.GetSubKeyNames()) { foreach ($w in 'win32', 'win64') { & $default $lib "$ver\0\$w" } }
+                    $lib.Dispose()
+                    $file = @($file | Where-Object { $_ })[0]
+                    if (-not $file) { continue }
+                    $p = [Environment]::ExpandEnvironmentVariables($file) -replace '(\.\w+)\\\d+$', '$1'      # "x.dll\2" = the second library inside x.dll
+                    if ($p -match '^[A-Za-z]:\\' -and -not $p.StartsWith($windows, [StringComparison]::OrdinalIgnoreCase)) { New-Trace 'Component' $id $p "$($r.Full)\$c\$id" '' 'typelib' }
                 }
                 $list.Dispose()
             }
@@ -228,7 +250,7 @@ function Test-TraceKeyRemovable {
     if ($Key -match "${lm}SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\(Network|Minimal)\\[^\\{]+$") { return $true }
     if ($Key -match '^(HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes|HKEY_USERS\\S-1-[\d-]+_Classes)\\(.+)$') {
         $rest = $Matches[2]
-        if ($rest -match "^(WOW6432Node\\)?CLSID\\$guid$") { return $true }
+        if ($rest -match "^(WOW6432Node\\)?(CLSID|TypeLib|Interface)\\$guid$") { return $true }
         if ($rest -match '^Applications\\[^\\]+\.exe$') { return $true }
         if ($rest -match '\\') { return $false }
         # Names Windows and every browser rely on stay, whoever they point to
@@ -257,6 +279,7 @@ function Test-ToolOwnsTrace {
         'Driver package'  { return (& $named $Trace.Name @('signers', 'names', 'products')) }
         'Printer'         { return (& $named $Trace.Detail @('names', 'products')) -or (& $named $Trace.Name @('names', 'products')) }
         'Safe Mode start' { return $Services -contains $Trace.Name -or (& $named $Trace.Name @('services')) }
+        'Component'       { if ($Trace.Detail -like 'assembly:*') { $a = $Trace.Detail.Substring(9); foreach ($f in $Folders) { foreach ($x in 'dll', 'exe') { if (Test-Path -LiteralPath "$f\$a.$x" -PathType Leaf) { return $true } } }; return $false } }
         'Event source'    { if ($Services -contains $Trace.Name -or (& $named $Trace.Name @('services', 'names'))) { return $true } }
     }
     $p = $Trace.Path
@@ -316,8 +339,28 @@ function Get-ToolTraces {
     $own = @(Select-Traces -Traces $Traces -Owns { param($t) Test-ToolOwnsTrace -Trace $t -Vendor $Vendor -Index $Index -Folders $folders -Files $files -Codes $codes -Services $services -Only $only })
     $extra = @($own | Where-Object { $_.Kind -in 'Sign-in add-on', 'Driver' } | ForEach-Object { $_.Path })
     $own
+    Get-InterfaceTraces @($own | Where-Object { $_.Detail -eq 'typelib' })
     Get-SystemFileTraces -Vendor $Vendor -Index $Index -Candidates $extra
     Get-SettingsTraces -Rules @(Get-Prop $Vendor 'regKeys')
+}
+
+function Get-InterfaceTraces($TypeLibs) {
+    # The interfaces described by these type libraries. There are tens of thousands on a PC, so only read when a tool registered some.
+    $ids = @{}; foreach ($t in $TypeLibs) { $ids[$t.Name] = $true }
+    if (-not $ids.Count) { return }
+    foreach ($r in @($TypeLibs | ForEach-Object { $_.Key -replace '\\(WOW6432Node\\)?TypeLib\\[^\\]+$', '' } | Select-Object -Unique)) {
+        $hive = if ($r -like 'HKEY_USERS\*') { 'HKU' } else { 'HKLM' }; $path = $r -replace '^[^\\]+\\', ''
+        foreach ($c in 'Interface', 'WOW6432Node\Interface') {
+            $list = (Get-RegistryHive $hive).OpenSubKey("$path\$c")
+            if (-not $list) { continue }
+            foreach ($i in $list.GetSubKeyNames()) {
+                $k = $list.OpenSubKey("$i\TypeLib"); if (-not $k) { continue }
+                $id = [string]$k.GetValue(''); $k.Dispose()
+                if ($id -and $ids.ContainsKey($id)) { New-Trace 'Component' $i '' "$r\$c\$i" '' 'interface' }
+            }
+            $list.Dispose()
+        }
+    }
 }
 
 function Get-SystemFileTraces {
@@ -326,7 +369,8 @@ function Get-SystemFileTraces {
     $places = "$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64", "$env:SystemRoot\System32\drivers"
     # A file Windows still loads at sign-in (LSA package) must stay until it is unregistered
     $lsa = Get-LsaAuthenticationPackages
-    $loaded = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+    # (names as Windows stores them: "msv1_0", "tool.dll", or an empty pair of quotes)
+    $loaded = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ } | ForEach-Object { $_ -replace '^.*\\|\.dll$|"', '' })
     $known = @(foreach ($n in @(Get-Prop $Vendor 'systemFiles' | Where-Object { $_ })) { foreach ($d in $places) { "$d\$n" } })
     foreach ($f in (@($Candidates) + $known | Where-Object { $_ } | Select-Object -Unique)) {
         if (-not [IO.File]::Exists($f) -or $places -notcontains [IO.Path]::GetDirectoryName($f) -or $loaded -contains [IO.Path]::GetFileNameWithoutExtension($f)) { continue }

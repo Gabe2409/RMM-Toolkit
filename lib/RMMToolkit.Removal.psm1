@@ -75,6 +75,43 @@ function Save-RegistryEvidence {
     return $file
 }
 
+function Get-FolderTree([string]$Dir) {
+    <#
+        Everything below a folder, outermost first. Links are listed but never
+        entered: what they point to is somebody else's. A folder that can't be
+        read is listed without its content.
+    #>
+    $todo = [System.Collections.Generic.Queue[string]]::new(); $todo.Enqueue($Dir)
+    while ($todo.Count) {
+        $d = $todo.Dequeue()
+        try { $items = @([IO.DirectoryInfo]::new($d).GetFileSystemInfos()) } catch { continue }
+        foreach ($i in $items) {
+            $isDir = [bool]($i.Attributes -band [IO.FileAttributes]::Directory); $isLink = [bool]($i.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            [pscustomobject]@{ Path = $i.FullName; IsFolder = $isDir; IsLink = $isLink; Item = $i }
+            if ($isDir -and -not $isLink) { $todo.Enqueue($i.FullName) }
+        }
+    }
+}
+
+function Save-Zip([string]$ZipPath, [string[]]$Files) {
+    # Also reads files that are in use. Returns how many files could not be read.
+    Add-Type -AssemblyName System.IO.Compression
+    $missed = 0
+    $out = [IO.File]::Open($ZipPath, 'Create')
+    $zip = New-Object IO.Compression.ZipArchive($out, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($f in $Files) {
+            $in = $null; $to = $null
+            try {
+                $in = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete')
+                $to = $zip.CreateEntry(($f -replace '^([A-Za-z]):\\', '$1\' -replace '\\', '/'), [IO.Compression.CompressionLevel]::Fastest).Open()
+                $in.CopyTo($to)
+            } catch { $missed++ } finally { if ($to) { $to.Dispose() }; if ($in) { $in.Dispose() } }
+        }
+    } finally { $zip.Dispose(); $out.Dispose() }
+    return $missed
+}
+
 function Save-FolderEvidence {
     # Hash and signer of every file, copies of settings and logs, and (size-limited) a zip of the folders
     param([string[]]$Folders, [switch]$SkipArchive, [long]$MaxZipBytes = 300MB)
@@ -82,7 +119,7 @@ function Save-FolderEvidence {
     $keep = Join-Path $script:Evidence 'settings-and-logs'
     foreach ($f in ($Folders | Where-Object { $_ })) {
         if (-not (Test-Path -LiteralPath $f)) { continue }
-        foreach ($i in (Get-ChildItem -LiteralPath $f -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        foreach ($i in @(Get-FolderTree $f | Where-Object { -not $_.IsFolder -and -not $_.IsLink } | ForEach-Object { $_.Item })) {
             $size += $i.Length
             $id = if ($i.Extension -in '.exe', '.dll', '.msi', '.sys') { Get-FileIdentity $i.FullName }
             $rows.Add([pscustomobject]@{ Path = $i.FullName; Size = $i.Length; Created = $i.CreationTime; Modified = $i.LastWriteTime; SHA256 = Get-FileHashSafe $i.FullName; Signer = $(if ($id) { $id.Signer }); Product = $(if ($id) { $id.Product }) })
@@ -99,8 +136,8 @@ function Save-FolderEvidence {
     if ($script:DryRun) { return }     # nothing is deleted in a dry run, so there's nothing to rescue yet
     try {
         $zip = Join-Path $script:Evidence 'program-folders.zip'
-        Compress-Archive -Path @($Folders | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) -DestinationPath $zip -CompressionLevel Fastest -Force -ErrorAction Stop
-        Add-Action 'Evidence' 'program folders zipped' "OK ($([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB)"
+        $missed = Save-Zip $zip @($rows | ForEach-Object { $_.Path })
+        Add-Action 'Evidence' 'program folders zipped' "OK ($([math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)) MB$(if ($missed) { ", $missed files could not be read" }))"
     } catch { Add-Action 'Evidence' 'program folders zipped' "skipped ($($_.Exception.Message)); hashes are recorded" }
 }
 
@@ -300,6 +337,7 @@ function Remove-MsiRegistration {
         foreach ($p in 'SOFTWARE\Classes\Installer\UpgradeCodes', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes') {
             foreach ($u in (Get-RegSubKeyNames HKLM $p)) { $v = Get-RegValues HKLM "$p\$u"; if ($v -and $v.ContainsKey($reg.PackedGuid)) { Remove-ItemProperty -LiteralPath "HKLM:\$p\$u" -Name $reg.PackedGuid -ErrorAction Stop } }
         }
+        foreach ($w in '', 'WOW6432Node\') { $k = "HKEY_LOCAL_MACHINE\SOFTWARE\$($w)Microsoft\Windows\CurrentVersion\Uninstall\$ProductCode"; if (Test-Path -LiteralPath "Registry::$k") { Remove-RegistryTree $k } }
         Add-Action 'Uninstall' "$Name $ProductCode" 'Removed from the Windows Installer list'
     } catch { Add-Action 'Uninstall' "$Name $ProductCode" "Windows Installer list FAILED: $($_.Exception.Message)" }
 }
@@ -356,10 +394,26 @@ function Remove-ToolRunValue {
     } catch { Add-Action 'RunKey' $full "FAILED: $($_.Exception.Message)" }
 }
 
+function Import-RestartType {
+    if ('RmmToolkit.Restart' -as [type]) { return }
+    Add-Type -Namespace RmmToolkit -Name Restart -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, int flags);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+[DllImport("ntdll.dll")] static extern uint RtlGetLastNtStatus();
+// 0 = can be opened, otherwise Windows' own reason. 0xC0000056 = deleted already, gone once the last program lets go of it
+public static uint OpenStatus(string path) {
+    IntPtr h = CreateFileW(path, 0x10000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return RtlGetLastNtStatus();
+    CloseHandle(h); return 0;
+}
+'@
+}
+
 function Register-DeleteAtRestart {
     # Windows itself deletes these early in the next start, before anything can lock them again. Folders must come after their files.
     param([string[]]$Paths)
-    if (-not ('RmmToolkit.Restart' -as [type])) { Add-Type -Namespace RmmToolkit -Name Restart -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, int flags);' }
+    Import-RestartType
     foreach ($p in $Paths) { if (-not [RmmToolkit.Restart]::MoveFileExW($p, $null, 4)) { throw (New-Object ComponentModel.Win32Exception) } }
 }
 
@@ -388,6 +442,18 @@ function Remove-InnerLinks([string]$Dir) {
     }
 }
 
+function Repair-FolderAccess([string]$Dir) {
+    # Take back a folder whose permissions were locked down. Folder by folder instead of icacls /t, which walks through links.
+    $icacls = "$env:SystemRoot\System32\icacls.exe"
+    $todo = [System.Collections.Generic.Queue[string]]::new(); $todo.Enqueue($Dir)
+    while ($todo.Count) {
+        $d = $todo.Dequeue()
+        foreach ($t in $d, "$d\*") { & $icacls $t /setowner '*S-1-5-32-544' /c /l /q *> $null; & $icacls $t /reset /c /l /q *> $null }
+        try { $subs = @([IO.DirectoryInfo]::new($d).GetDirectories()) } catch { continue }
+        foreach ($s in $subs) { if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $todo.Enqueue($s.FullName) } }
+    }
+}
+
 function Remove-ToolFolder {
     <#
         -Allowed is the caller's safety rule, checked again right here. Links are removed as links, never followed.
@@ -410,18 +476,22 @@ function Remove-ToolFolder {
         } catch { $err = $_.Exception.Message }
         if (-not (Test-Path -LiteralPath $Path)) { Add-Action 'Folder' $Path 'Removed'; Remove-EmptyParent $Path $Stop; return }
         foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$Path\", [StringComparison]::OrdinalIgnoreCase) })) { Stop-ToolProcess -Id $p.Id -Name $p.Name -Path $p.Path }
-        if ($try -eq 2) {
-            & "$env:SystemRoot\System32\icacls.exe" $Path /setowner '*S-1-5-32-544' /t /c /l /q *> $null
-            & "$env:SystemRoot\System32\icacls.exe" $Path /reset /t /c /l /q *> $null
-        }
+        if ($try -eq 2) { Repair-FolderAccess $Path }
         Start-Sleep -Milliseconds (700 * $try)
     }
     try {
-        $files = @([IO.Directory]::GetFiles($Path, '*', 'AllDirectories')); $dirs = @([IO.Directory]::GetDirectories($Path, '*', 'AllDirectories') | Sort-Object Length -Descending)
-        Register-DeleteAtRestart (@($files) + @($dirs) + $Path)
+        $left = @(Get-FolderTree $Path)
+        $files = @($left | Where-Object { -not $_.IsFolder -or $_.IsLink } | ForEach-Object { $_.Path }); $dirs = @($left | Where-Object { $_.IsFolder -and -not $_.IsLink } | ForEach-Object { $_.Path })
+        [array]::Reverse($dirs)      # innermost first
+        Import-RestartType
+        $open = @($files | Where-Object { [RmmToolkit.Restart]::OpenStatus($_) -ne 0xC0000056L })      # the others are deleted already and wait for a program to let go
+        Register-DeleteAtRestart (@($open) + @($dirs) + $Path)
         $script:AtRestart.Add($Path)
         Add-Action 'Folder' $Path "Removed at the restart ($($files.Count) files in use now)"
-    } catch { Add-Action 'Folder' $Path "FAILED: $err" }
+    } catch {
+        $what = @($files | Select-Object -First 3 | ForEach-Object { '{0} (0x{1:X8})' -f (Split-Path -Leaf $_), [RmmToolkit.Restart]::OpenStatus($_) }) -join ', '
+        Add-Action 'Folder' $Path "FAILED: $err / at the restart: $($_.Exception.Message) $what"
+    }
 }
 
 function Remove-EmptyParent([string]$Path, [string[]]$Stop) {
@@ -454,6 +524,12 @@ function Remove-OneTrace {
         default {
             if (-not (Test-TraceKeyRemovable -Key $Trace.Key -Settings $Settings)) { throw 'left alone (outside the safety rules)' }
             Remove-RegistryTree $Trace.Key
+            # "Maker\Tool" is gone: take the maker's key along if that was the last thing below it
+            if ($Trace.Kind -eq 'Settings' -and $Trace.Name -match '^([^\\]+)\\' -and (Test-CleanupRegistryRule $Matches[1])) {
+                $up = $Trace.Key.Substring(0, $Trace.Key.Length - $Trace.Name.Length + $Matches[1].Length)
+                $h, $p = $up -split '\\', 2
+                if (-not @(Get-RegSubKeyNames $(if ($h -eq 'HKEY_USERS') { 'HKU' } else { 'HKLM' }) $p).Count) { Remove-RegistryTree $up }
+            }
         }
     }
 }

@@ -151,16 +151,16 @@ function Test-CleanupFolderRule {
     # A folder rule names what cleanup may delete, so it must be specific: no wildcard-only names, no way out of the parent
     param([string]$Rule)
     $leaf = ($Rule -split '\\')[-1]
-    return ($Rule -match '^(%WINDIR%\\)?[^\\/:%*?"<>|]+(\\[^\\/:%*?"<>|]+)*(-?\*)?$') -and
+    return ($Rule -match '^(%(WINDIR|LOCALAPPDATA)%\\)?[^\\/:%*?"<>|]+(\\[^\\/:%*?"<>|]+)*(-?\*)?$') -and
            ($Rule -notmatch '(^|\\)\.{1,2}(\\|$)') -and ($leaf.TrimEnd('*').Length -ge 4) -and
-           ($Rule -notmatch '^(%WINDIR%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$')
+           ($Rule -notmatch '^(%(WINDIR|LOCALAPPDATA)%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$')
 }
 
 function Test-CleanupRegistryRule {
     # A settings rule names a key that cleanup may delete below SOFTWARE, so it must be the vendor's own
     param([string]$Rule)
     return ($Rule -match '^[^\\*?/]{3,}(\\[^\\*?/]{2,})*$') -and
-           ($Rule -notmatch '^(Microsoft.*|Windows.*|Classes|Policies|WOW6432Node|RegisteredApplications|Clients|Google|Citrix|Intel|ODBC|OpenSSH|Oracle|JavaSoft|Mozilla|Adobe|Apple.*|Open Source|Wow.*)$') -and
+           ($Rule -notmatch '^(Microsoft.*|Windows.*|Classes|Policies|WOW6432Node|RegisteredApplications|Clients|Google|Citrix|Intel|ODBC|OpenSSH|Oracle|JavaSoft|Mozilla|Adobe|Apple.*|Open Source|VB and VBA Program Settings|Wow.*)$') -and
            ($Rule -notmatch '^(Microsoft|Classes|Policies|WOW6432Node|Clients)\\')
 }
 

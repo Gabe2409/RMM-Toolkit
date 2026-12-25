@@ -278,7 +278,9 @@ function Test-ToolFolderMatch {
     foreach ($r in $Rules) {
         if (-not $r -or -not (Test-CleanupFolderRule $r)) { continue }
         if ($r -match '^%WINDIR%\\(.+)$') { if ($Path -ieq "$WinDir\$($Matches[1])") { return $true }; continue }
-        foreach ($p in $Parents) {
+        $in = $Parents
+        if ($r -match '^%LOCALAPPDATA%\\(.+)$') { $r = $Matches[1]; $in = @($Parents | Where-Object { $_ -match '\\AppData\\Local$' }) }
+        foreach ($p in $in) {
             $pre = $p.TrimEnd('\') + '\'
             if (-not $Path.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { continue }
             $rest = $Path.Substring($pre.Length)
@@ -300,8 +302,10 @@ function Find-ToolFolders {
     foreach ($v in $Index.Vendors) {
         foreach ($r in @(Get-Prop $v 'folders' | Where-Object { $_ })) {
             if ($r -match '^%WINDIR%\\(.+)$') { $d = "$env:SystemRoot\$($Matches[1])"; if ([IO.Directory]::Exists($d)) { [pscustomobject]@{ Key = $v.key; Path = $d } }; continue }
+            $in = $Parents
+            if ($r -match '^%LOCALAPPDATA%\\(.+)$') { $r = $Matches[1]; $in = @($Parents | Where-Object { $_ -match '\\AppData\\Local$' }) }
             $ix = $r.LastIndexOf('\'); $sub = if ($ix -gt 0) { $r.Substring(0, $ix) } else { '' }; $leaf = $r.Substring($ix + 1)
-            foreach ($p in $Parents) {
+            foreach ($p in $in) {
                 $dir = if ($sub) { "$p\$sub" } else { $p }
                 foreach ($n in (& $list $dir)) { if ($n -like $leaf) { [pscustomobject]@{ Key = $v.key; Path = "$dir\$n" } } }
             }

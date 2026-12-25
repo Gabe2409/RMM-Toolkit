@@ -4,7 +4,7 @@ name: real tools
 # with how it was before. Only when something that matters for it changes: these jobs download a lot.
 on:
   push:
-    paths: ['lib/**', 'config/rmm-signatures.json', 'RMM-Cleanup.ps1', 'tests/RealTool.ps1', '.github/workflows/real-tools.yml']
+    paths: ['lib/**', 'config/rmm-signatures.json', 'RMM-Cleanup.ps1', 'ScreenConnect-Cleanup.ps1', 'tests/Real*.ps1', 'tests/PcState.ps1', '.github/workflows/real-tools.yml']
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
           - { key: ultraviewer,   source: 'winget:DucFabulous.UltraViewer|choco:ultraviewer' }
           - { key: anyviewer,     source: 'winget:AOMEI.AnyViewer|choco:anyviewer' }
           - { key: hoptodesk,     source: 'winget:HopToDesk.HopToDesk|choco:hoptodesk' }
-          - { key: radmin,        source: 'winget:Famatech.RadminServer|choco:radmin.server' }
+          - { key: radmin,        source: 'winget:Famatech.Radmin.Server|choco:radmin-server' }
           - { key: remoteutilities, source: 'winget:RemoteUtilities.Host|choco:remote-utilities-host' }
           - { key: getscreen,     source: 'winget:Getscreen.me.Getscreen.me|choco:getscreen' }
           - { key: tailscale,     source: 'choco:tailscale|winget:Tailscale.Tailscale' }
@@ -54,3 +54,16 @@ jobs:
       - name: Install, find, remove, compare
         shell: powershell
         run: ./tests/RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}
+
+  screenconnect:
+    name: screenconnect
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Own server, a client from it, find, remove, compare
+        shell: powershell
+        run: ./tests/RealScreenConnect.ps1
