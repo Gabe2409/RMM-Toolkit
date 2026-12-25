@@ -21,9 +21,31 @@ foreach ($p in ($Packages -split ',' | ForEach-Object { $_.Trim() } | Where-Obje
 }
 Write-Host "Installed $($ok.Count): $($ok -join ', ')"
 Start-Sleep 10
+
+# Browsers write their settings when they are used for the first time
+$opened = @{}
+if ($Packages -match 'chrome') {
+    $places = @{ Chrome = 'Google\Chrome\Application\chrome.exe'; Edge = 'Microsoft\Edge\Application\msedge.exe'; Brave = 'BraveSoftware\Brave-Browser\Application\brave.exe'
+                 Vivaldi = 'Vivaldi\Application\vivaldi.exe'; Opera = 'Opera\opera.exe'; Firefox = 'Mozilla Firefox\firefox.exe' }
+    $exe = @{}
+    foreach ($b in $places.Keys) { foreach ($at in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs") { if (-not $exe[$b] -and (Test-Path "$at\$($places[$b])")) { $exe[$b] = "$at\$($places[$b])" } } }
+    foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
+    Start-Sleep 40
+    foreach ($x in $opened.Values) { & taskkill.exe /IM $x *> $null }; Start-Sleep 8
+    foreach ($x in $opened.Values) { & taskkill.exe /IM $x /F *> $null }; Start-Sleep 3
+    Write-Host "Opened once: $($opened.Keys -join ', ')"
+    # Does each one keep its settings where the toolkit looks?
+    $look = & (Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking -PassThru) { $script:Browsers }
+    foreach ($b in $opened.Keys) {
+        $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
+        $f = @(foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue })
+        Check ($f.Count -gt 0) "$b keeps its settings where the toolkit looks ($(@($f | ForEach-Object { $_.FullName.Substring($env:USERPROFILE.Length) }) -join ', '))"
+    }
+    foreach ($b in 'Chrome', 'Edge', 'Brave', 'Vivaldi', 'Opera', 'Firefox') { if (-not $opened.Contains($b)) { Write-Host "  not opened: $b" } }
+}
 $before = Get-PcState
 
-$t = Invoke-Toolkit 'RMM-Triage.ps1' ''
+$t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser'
 $t.Text | Where-Object { $_ -match 'Read in|Looked through|Done in|FullyQualifiedErrorId' } | ForEach-Object { Write-Host "  $_" }
 $t.Result.Findings | Where-Object { $_.Severity -in 'High', 'Medium' } | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $("$($_.Detail)".Substring(0, [Math]::Min(200, "$($_.Detail)".Length)))" }
 Write-Host "  Low: $(@($t.Result.Findings | Where-Object Severity -eq 'Low').Count), Info: $(@($t.Result.Findings | Where-Object Severity -eq 'Info').Count)"
@@ -32,7 +54,17 @@ Check (@($t.Result.Tools).Count -eq 0) "nothing is called a remote tool $(@($t.R
 Check (@($t.Result.Instances).Count -eq 0) 'no ScreenConnect client'
 Check (@($t.Result.Findings | Where-Object { $_.Title -match 'hides from the Windows' }).Count -eq 0) 'no service or scheduled task is called hidden'
 Check (@($t.Result.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -ne 'Defender' }).Count -eq 0) 'no High finding'
+$ticked = @($t.Result.Findings | Where-Object { $_.Fix -and $_.Fix.On -and $_.Fix.Kind -ne 'Defender' })      # GitHub switches Defender off on its machines
+Check ($ticked.Count -eq 0) "nothing is ticked for fixing $(@($ticked | ForEach-Object { $_.Title }) -join ' / ')"
+$t.Result.Findings | Where-Object { $_.Fix } | ForEach-Object { Write-Host "  could be fixed: $($_.Title)" }
 Check ($t.Errors -eq 0) 'no PowerShell errors'
+if ($opened.Count) {
+    $web = @(Import-Csv (Join-Path $t.Dir 'browser.csv') -ErrorAction SilentlyContinue)
+    $web | ForEach-Object { Write-Host "  $($_.Browser) [$($_.Profile)] $($_.Kind): $($_.Name) | from $($_.From), added $($_.Added), active $($_.Active)" }
+    Check (@($web | Where-Object Kind -eq 'extension').Count -gt 0) "extensions that come with the browsers are listed ($(@($web | ForEach-Object Browser | Select-Object -Unique) -join ', '))"
+    Check (@($web | Where-Object Kind -eq 'unreadable').Count -eq 0) 'every profile could be read'
+    Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' }).Count -eq 0) "nothing in a new browser stands out $(@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' } | ForEach-Object { $_.Title }) -join ' / ')"
+}
 
 # Every tool the toolkit can remove, previewed on a PC that has none of them
 $keys = @((Get-Content -Raw (Join-Path $root 'config\rmm-signatures.json') | ConvertFrom-Json).vendors | Where-Object { $_.key -ne 'screenconnect' } | ForEach-Object { $_.key }) -join ','

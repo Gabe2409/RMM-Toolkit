@@ -106,8 +106,8 @@ if ($List) {
 # Split on commas too: powershell.exe -File passes "-Tool a,b" as one string
 $wanted = @($Tool | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
 if ($VerifyOnly -and -not $wanted) {
-    $last = Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and @(Get-Prop $_ 'Targets' | Where-Object { $_ -notlike 'sc:*' }).Count } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-    $wanted = @(Get-Prop $last 'Targets' | Where-Object { $_ -and $_ -notlike 'sc:*' })
+    $last = Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and @(Get-Prop $_ 'Targets' | Where-Object { $_ -and (Get-ResultGroup $_) -eq 'tools' }).Count } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
+    $wanted = @(Get-Prop $last 'Targets' | Where-Object { $_ -and (Get-ResultGroup $_) -eq 'tools' })
 }
 $vendors = @{}; foreach ($v in $cfg.Index.Vendors) { $vendors[$v.key] = $v }
 $targets = [System.Collections.Generic.List[string]]::new()
@@ -265,4 +265,8 @@ Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($D
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code
+} catch {
+    # Without this, PowerShell would leave with exit code 0 as if all was well
+    Write-TriageLog "Stopped by an unexpected error: $($_.Exception.Message) ($(@($_.InvocationInfo.ScriptName -split '[\\/]')[-1]) line $($_.InvocationInfo.ScriptLineNumber)). What was done until then is listed above. Run it again." -Level ERROR
+    exit 16
 } finally { if ($isAdmin -and -not (Dismount-UserHives)) { Write-TriageLog 'The registry of a user who is not signed in is still open. Restart this PC before that user signs in.' -Level WARN } }

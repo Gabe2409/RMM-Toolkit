@@ -1,0 +1,11 @@
+{
+  "_comment": "Printed on the customer letter. Leave a field empty to skip it. reportTo: where your customers report fraud; the two below are for the United States.",
+  "name": "",
+  "phone": "",
+  "email": "",
+  "website": "",
+  "reportTo": [
+    "FBI Internet Crime Complaint Center: www.ic3.gov",
+    "Federal Trade Commission: reportfraud.ftc.gov, and identitytheft.gov if someone uses your identity"
+  ]
+}

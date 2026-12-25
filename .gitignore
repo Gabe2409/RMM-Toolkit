@@ -6,3 +6,4 @@ tasks/
 *_triage_*/
 *_sc-cleanup_*/
 *_sc-verify_*/
+release/

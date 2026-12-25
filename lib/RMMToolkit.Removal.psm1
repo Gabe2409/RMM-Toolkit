@@ -2,12 +2,13 @@
 <#
     RMMToolkit.Removal.psm1
     -----------------------
-    The only module that changes the system. Used by ScreenConnect-Cleanup.ps1
-    and RMM-Cleanup.ps1. Every function:
+    The only module that changes the system. Used by ScreenConnect-Cleanup.ps1,
+    RMM-Cleanup.ps1 and RMM-Fix.ps1. Every function:
       - does nothing but log "WHATIF" in a dry run
       - asks first, unless -Force was given
       - records what it did for actions.csv
-    Needs RMMToolkit.Common.psm1, .Tools.psm1 and .Traces.psm1 to be imported first.
+    Needs RMMToolkit.Common.psm1, .Tools.psm1 and .Traces.psm1 to be imported first. The fixes
+    at the end also need .Settings.psm1.
 #>
 
 Set-StrictMode -Version 2.0
@@ -24,6 +25,7 @@ function Initialize-Removal {
     $script:DryRun = $DryRun; $script:ApproveAll = $Force; $script:Evidence = $EvidenceFolder
     $script:Actions = [System.Collections.Generic.List[object]]::new(); $script:RegCount = 0
     $script:AtRestart = [System.Collections.Generic.List[string]]::new()
+    $script:Undo = [System.Collections.Generic.List[object]]::new(); $script:UndoDir = ''
     New-Item -ItemType Directory -Path $EvidenceFolder -Force | Out-Null
 }
 
@@ -38,7 +40,7 @@ function Approve-Step([string]$Target, [string]$Operation) {
 function Add-Action([string]$Step, [string]$Target, [string]$Result, [switch]$Quiet) {
     $script:Actions.Add([pscustomobject]@{ Time = Get-Date; Step = $Step; Target = $Target; Result = $Result })
     if ($Quiet) { return }
-    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
+    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
     Write-TriageLog "$Step | $Target | $Result" -Level $lvl
 }
 
@@ -309,7 +311,8 @@ function Get-UninstallPlan {
 
 function New-ProtectedFolder {
     # A fresh folder only administrators and Windows can write to
-    $d = "$env:SystemRoot\Temp\rmmtk-$([guid]::NewGuid().ToString('N'))"
+    param([string]$Path = '')
+    $d = if ($Path) { $Path } else { "$env:SystemRoot\Temp\rmmtk-$([guid]::NewGuid().ToString('N'))" }
     New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
@@ -683,6 +686,310 @@ function Remove-UninstallEntry {
     if ($Entry.RegistryPath -notmatch '\\CurrentVersion\\Uninstall\\[^\\]+$') { return }
     if (-not (Approve-Step $Entry.DisplayName 'Remove its line from the installed-programs list')) { return }
     try { Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop; Add-Action 'Entry' $Entry.DisplayName 'Removed' } catch { Add-Action 'Entry' $Entry.DisplayName "FAILED: $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------------------
+# Fixes: findings other than remote tools, each with a way back
+# ---------------------------------------------------------------------------
+
+$script:Undo = [System.Collections.Generic.List[object]]::new()
+$script:UndoDir = ''
+
+function Get-UndoFolder {
+    # Only administrators may write here: what is in it gets put back with full rights later
+    if (-not $script:UndoDir) { $script:UndoDir = New-ProtectedFolder -Path (Join-Path $script:Evidence 'undo') }
+    return $script:UndoDir
+}
+
+function Save-UndoList {
+    $f = Join-Path (Get-UndoFolder) 'undo.json'
+    ConvertTo-Json -InputObject $script:Undo.ToArray() -Depth 6 | Set-Content -LiteralPath "$f.tmp" -Encoding UTF8
+    Move-Item -LiteralPath "$f.tmp" -Destination $f -Force
+}
+
+function Open-FixKey {
+    # A user may be signed in now and not have been then, or the other way round
+    param([string]$Hive, [string]$Path, [switch]$Write, [switch]$Create)
+    if ($Hive -eq 'HKU') {
+        $sid, $rest = $Path -split '\\', 2; $sid = $sid -replace '\.rmmtk$', ''
+        $there = @((Get-RegistryHive HKU).GetSubKeyNames())
+        $Path = "$(if ($there -contains $sid) { $sid } elseif ($there -contains "$sid.rmmtk") { "$sid.rmmtk" } else { throw "this user's registry is not open: $(Get-SidUser $sid)" })\$rest"
+    }
+    if ($Create) { return (Get-RegistryHive $Hive).CreateSubKey($Path) }
+    return (Get-RegistryHive $Hive).OpenSubKey($Path, [bool]$Write)
+}
+
+function Read-RegState($Change) {
+    # The value as it is now, in a form that survives JSON
+    $s = [ordered]@{ Hive = $Change.Hive; Path = ($Change.Path -replace '^(S-1-[\d-]+)\.rmmtk', '$1'); Name = $Change.Name; Existed = $false; Type = ''; Value = $null }
+    $k = Open-FixKey $Change.Hive $Change.Path
+    if ($k) {
+        try {
+            if (@($k.GetValueNames()) -contains $Change.Name) {
+                $s.Existed = $true; $s.Type = [string]$k.GetValueKind($Change.Name)
+                $v = $k.GetValue($Change.Name, $null, 'DoNotExpandEnvironmentNames')
+                $s.Value = if ($s.Type -in 'Binary', 'None') { [Convert]::ToBase64String([byte[]]$v) } elseif ($s.Type -eq 'MultiString') { @($v) } else { $v }
+            }
+        } finally { $k.Dispose() }
+    }
+    return [pscustomobject]$s
+}
+
+function ConvertTo-RegValue($Type, $Value) {
+    switch ($Type) {
+        'DWord'       { return [int]$Value }
+        'QWord'       { return [long]$Value }
+        'Binary'      { return ,[byte[]]$(if ($Value -is [string]) { [Convert]::FromBase64String($Value) } else { $Value }) }
+        'None'        { return ,[byte[]][Convert]::FromBase64String([string]$Value) }
+        'MultiString' { return ,[string[]]@($Value) }
+        default       { return [string]$Value }
+    }
+}
+
+function Set-RegChange($Change) {
+    $to = $Change['To']; $type = $Change['Type']
+    if ($Change.ContainsKey('ClearBit')) {
+        $k = Open-FixKey $Change.Hive $Change.Path; if (-not $k) { return }
+        try { $to = $k.GetValue($Change.Name) } finally { $k.Dispose() }
+        if ($to -isnot [byte[]] -or $to.Length -lt 9) { return }
+        $to[8] = [byte](($to[8] -band (-bnot $Change.ClearBit)) -bor 1); $type = 'Binary'
+    }
+    if ($null -eq $to) {
+        $k = Open-FixKey $Change.Hive $Change.Path -Write
+        if ($k) { try { $k.DeleteValue($Change.Name, $false) } finally { $k.Dispose() } }
+        return
+    }
+    $k = Open-FixKey $Change.Hive $Change.Path -Create
+    try { $k.SetValue($Change.Name, (ConvertTo-RegValue $type $to), $type) } finally { $k.Dispose() }
+}
+
+function Restore-RegState($State) {
+    if ($State.Existed) {
+        $k = Open-FixKey $State.Hive $State.Path -Create
+        try { $k.SetValue($State.Name, (ConvertTo-RegValue $State.Type $State.Value), $State.Type) } finally { $k.Dispose() }
+    } else {
+        $k = Open-FixKey $State.Hive $State.Path -Write
+        if ($k) { try { $k.DeleteValue($State.Name, $false) } finally { $k.Dispose() } }
+    }
+}
+
+function Move-ToUndo([string]$Path) {
+    # Copied into the protected folder first (so it takes on that folder's permissions), then deleted here
+    $dir = Get-UndoFolder; $n = @([IO.Directory]::GetFileSystemEntries($dir)).Count
+    $dest = Join-Path $dir "$n.removed"
+    $isDir = [IO.Directory]::Exists($Path)
+    $state = [ordered]@{ Path = $Path; Folder = $isDir; File = "$n.removed"; Sha = ''; Hidden = [bool]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::Hidden)
+                        Created = [IO.File]::GetCreationTimeUtc($Path).ToString('o'); Modified = [IO.File]::GetLastWriteTimeUtc($Path).ToString('o') }
+    if ($isDir) {
+        Remove-InnerLinks $Path
+        Copy-Item -LiteralPath $Path -Destination $dest -Recurse -Force -ErrorAction Stop
+    } else {
+        [IO.File]::Copy($Path, $dest); $state.Sha = Get-FileHashSafe $dest
+    }
+    return [pscustomobject]$state
+}
+
+function Invoke-FixAction {
+    # Does it. Whatever is needed to go back is put into $Back.State before anything changes.
+    param([Parameter(Mandatory)]$Fix, [Parameter(Mandatory)]$Back, [Parameter(Mandatory)][scriptblock]$Save)
+    $d = $Fix.Data
+    $registry = { foreach ($c in @($d['Changes'])) { if ($c) { Set-RegChange $c } } }
+    $before = @(foreach ($c in @($d['Changes'])) { if ($c) { Read-RegState $c } })
+    switch ($Fix.Kind) {
+        'Registry' { $Back.State = @{ Registry = $before }; & $Save; & $registry }
+        'File' {
+            $why = Test-FixFile $d.Path; if ($why) { throw "left alone: $why" }
+            $Back.State = Move-ToUndo $d.Path; & $Save
+            try { if ($Back.State.Folder) { Remove-Item -LiteralPath $d.Path -Recurse -Force -ErrorAction Stop } else { [IO.File]::SetAttributes($d.Path, 'Normal'); [IO.File]::Delete($d.Path) } }
+            catch {      # in use: Windows deletes it while it starts
+                $all = @(if ($Back.State.Folder) { @(Get-FolderTree $d.Path | Sort-Object Length -Descending) + $d.Path } else { $d.Path })
+                Register-DeleteAtRestart @($all | Select-Object -Unique); $script:AtRestart.Add($d.Path); return 'Goes at the restart (in use now)'
+            }
+        }
+        'Task' {
+            $t = $d.Task; $xml = Export-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue
+            $Back.State = @{ Name = $t.TaskName; Path = $t.TaskPath; Xml = [string]$xml }; $Back.CanUndo = [bool]$xml; & $Save
+            Remove-ToolTask $t
+            $last = @(Get-RemovalActions | Where-Object { $_.Step -eq 'Task' -and $_.Target -eq "$($t.TaskPath)$($t.TaskName)" })[-1]
+            if ($last -and $last.Result -notmatch '^Removed') { throw $last.Result }
+        }
+        'Service' {
+            $v = Get-RegValues HKLM "SYSTEM\CurrentControlSet\Services\$($d.Name)"; if (-not $v) { return }
+            $s = Get-Service -Name $d.Name -ErrorAction SilentlyContinue
+            $Back.State = @{ Name = $d.Name; Start = [int]$v['Start']; Delayed = [int]$v['DelayedAutostart']; Running = [bool]($s -and $s.Status -eq 'Running') }; & $Save
+            Stop-ToolServices $d.Name
+            $v = Get-RegValues HKLM "SYSTEM\CurrentControlSet\Services\$($d.Name)"; if ($v -and $v['Start'] -ne 4) { throw 'the service could not be disabled' }
+        }
+        'Exclusion' { $Back.State = @{ Kind = $d.Kind; Name = $d.Name }; & $Save; Remove-OneTrace ([pscustomobject]@{ Kind = 'Antivirus exclusion'; Name = $d.Name; Value = $d.Kind }) }
+        'Defender' {
+            $Back.State = @{ Registry = $before }; & $Save; & $registry
+            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            # It needs a moment; after it was switched off by policy, a restart
+            for ($i = 0; $i -lt 20; $i++) { if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) { return }; Start-Sleep -Seconds 1 }
+            $script:AtRestart.Add('Defender'); return 'Comes on with the restart; if not, open Windows Security'
+        }
+        'Firewall' { $Back.State = @{ Profile = $d.Profile; Registry = $before }; & $Save; & $registry; Set-NetFirewallProfile -Name $d.Profile -Enabled True -ErrorAction Stop }
+        'Dns' {
+            $Back.State = @{ Guid = $d.Guid; Family = $d.Family; Servers = @($d.Servers) }; & $Save
+            Set-DnsList $d.Guid $d.Family @($d.To)
+        }
+        'Hosts' {
+            $Back.State = @{ Path = $d.Path; Lines = @($d.Lines) }; & $Save
+            [IO.File]::Copy($d.Path, (Join-Path (Get-UndoFolder) 'hosts-before.txt'), $true)
+            Edit-Hosts $d.Path { param($lines) $lines | Where-Object { $d.Lines -notcontains $_ } }
+        }
+        'PortProxy' {
+            $Back.State = @{ Family = $d.Family; Listen = $d.Listen; Connect = $d.Connect }; & $Save
+            $a, $p = $d.Listen -split '/'; $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy delete $d.Family listenport=$p listenaddress=$a 2>&1; if ($LASTEXITCODE) { throw "$r" }
+        }
+        'Account' {
+            if ((Get-SidsInUse) -contains $d.Sid) { throw 'left alone: this account is signed in or is running the toolkit' }
+            $admins = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.SID)" })
+            if ($admins -contains $d.Sid -and -not @(Get-LocalUser | Where-Object { $_.Enabled -and "$($_.SID)" -ne $d.Sid -and $admins -contains "$($_.SID)" }).Count) { throw 'left alone: it is the only administrator account that works' }
+            $Back.State = @{ Sid = $d.Sid; Name = $d.Name }; & $Save
+            Disable-LocalUser -SID $d.Sid -ErrorAction Stop
+        }
+        'Wmi' {
+            $ns = 'root\subscription'; $plain = { param($i) $h = @{}; foreach ($p in $i.CimInstanceProperties) { if ($null -ne $p.Value -and $p.Name -ne 'CreatorSID') { $h[$p.Name] = $p.Value } }; $h }
+            $c = @(Get-CimInstance -Namespace $ns -ClassName $d.Class -ErrorAction Stop | Where-Object { $_.Name -eq $d.Name })[0]; if (-not $c) { return }
+            $bind = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction Stop | Where-Object { "$($_.Consumer.CimClass.CimClassName)" -eq $d.Class -and $_.Consumer.Name -eq $d.Name })
+            $names = @($bind | ForEach-Object { $_.Filter.Name } | Select-Object -Unique)
+            $filters = @(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction Stop | Where-Object { $names -contains $_.Name })
+            $Back.State = @{ Class = $d.Class; Consumer = (& $plain $c); Filters = @($filters | ForEach-Object { & $plain $_ }) }; & $Save
+            $bind | Remove-CimInstance -ErrorAction Stop; $c | Remove-CimInstance -ErrorAction Stop
+            $others = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue | ForEach-Object { $_.Filter.Name })
+            $filters | Where-Object { $others -notcontains $_.Name } | Remove-CimInstance -ErrorAction Stop
+        }
+        default { throw "unknown kind of fix: $($Fix.Kind)" }
+    }
+}
+
+function Set-DnsList([string]$Guid, [string]$Family, [string[]]$Servers) {
+    $a = @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq $Guid })[0]
+    if ($a) {
+        # Resetting always covers both families, so keep the other one's servers
+        $other = @(Get-DnsAdapters | Where-Object { $_.Guid -eq $Guid -and $_.Family -ne $Family } | ForEach-Object { $_.Servers })
+        Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
+        $all = @(@($Servers) + $other | Where-Object { $_ })
+        if ($all) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $all -ErrorAction Stop }
+    } else {
+        $k = (Get-RegistryHive HKLM).OpenSubKey("SYSTEM\CurrentControlSet\Services\$(if ($Family -eq 'IPv6') { 'Tcpip6' } else { 'Tcpip' })\Parameters\Interfaces\$Guid", $true)
+        if (-not $k) { throw 'the network adapter is not there any more' }
+        try { $k.SetValue('NameServer', ($Servers -join ',')) } finally { $k.Dispose() }
+    }
+    & "$env:SystemRoot\System32\ipconfig.exe" /flushdns *> $null
+}
+
+function Edit-Hosts([string]$Path, [scriptblock]$Change) {
+    # Byte for byte the same apart from the lines meant
+    $enc = [Text.Encoding]::GetEncoding(28591)
+    $old = [IO.File]::GetAttributes($Path)
+    $lines = @(& $Change ([IO.File]::ReadAllLines($Path, $enc)))
+    try { [IO.File]::SetAttributes($Path, 'Normal'); [IO.File]::WriteAllLines($Path, [string[]]$lines, $enc) } finally { [IO.File]::SetAttributes($Path, $old) }
+    & "$env:SystemRoot\System32\ipconfig.exe" /flushdns *> $null
+}
+
+function Invoke-Fix {
+    # One finding put right. Title = what the scan called it.
+    param([Parameter(Mandatory)]$Fix, [string]$Title = '')
+    if (-not $Title) { $Title = $Fix.Target }
+    if (-not (Approve-Step $Title $Fix.Text)) { return }
+    $back = [pscustomobject]@{ Id = $Fix.Id; Kind = $Fix.Kind; Title = $Title; Text = $Fix.Text; Time = (Get-Date).ToString('o'); CanUndo = -not $Fix.Final; State = $null }
+    $script:Undo.Add($back)
+    $asked = $script:ApproveAll; $script:ApproveAll = $true      # asked once already
+    try {
+        $note = Invoke-FixAction -Fix $Fix -Back $back -Save { Save-UndoList }
+        Add-Action 'Fix' $Title "Done: $($Fix.Text)$(if ($note) { ". $note" })$(if (-not $back.CanUndo) { ' (stays, no undo)' })"
+    } catch {
+        # Stopped halfway? Then the way back has to stay. The other kinds are either done or not.
+        $half = $back.State -and $back.CanUndo -and $Fix.Kind -in 'Registry', 'Firewall', 'Dns', 'Hosts', 'Service'
+        if (-not $half) { [void]$script:Undo.Remove($back); if ($script:UndoDir) { Save-UndoList } }
+        Add-Action 'Fix' $Title $(if ($_.Exception.Message -like 'left alone*') { $_.Exception.Message } else { "FAILED: $($_.Exception.Message)$(if ($half) { ' (Undo fixes puts it back as it was)' })" })
+    } finally { $script:ApproveAll = $asked }
+}
+
+function Test-AdminOnly([string]$Path) {
+    # Was this written by an administrator, and can nobody else change it?
+    $admins = 'S-1-5-32-544', 'S-1-5-18'
+    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $false }
+    if ($admins -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
+    $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
+    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -eq 'Allow' -and $admins -notcontains $r.IdentityReference.Value -and ($r.FileSystemRights -band $write)) { return $false }
+    }
+    return $true
+}
+
+function Read-UndoList([string]$Folder) {
+    # Returns nothing when somebody else could have touched it
+    $f = Join-Path $Folder 'undo.json'
+    if (-not [IO.File]::Exists($f)) { return }
+    if (-not (Test-AdminOnly $Folder) -or -not (Test-AdminOnly $f)) { Write-TriageLog "Not used, its permissions were changed: $f" -Level ERROR; return }
+    foreach ($x in (Get-Content -Raw -LiteralPath $f -Encoding UTF8 | ConvertFrom-Json)) { if ($x) { $x | Add-Member -NotePropertyName Folder -NotePropertyValue $Folder -Force; $x } }
+}
+
+function Set-Undone($Record) {
+    # So that the next undo doesn't put it back a second time
+    $f = Join-Path $Record.Folder 'undo.json'
+    if (-not (Test-AdminOnly $f)) { return }
+    $all = @(Get-Content -Raw -LiteralPath $f -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ })
+    foreach ($x in $all) { if ($x.Id -eq $Record.Id -and $x.Time -eq $Record.Time) { $x | Add-Member -NotePropertyName Undone -NotePropertyValue $true -Force } }
+    ConvertTo-Json -InputObject $all -Depth 6 | Set-Content -LiteralPath $f -Encoding UTF8
+}
+
+function Undo-Fix {
+    # Puts one fix back the way it was before
+    param([Parameter(Mandatory)]$Record)
+    if (-not $Record.CanUndo) { Add-Action 'Undo' $Record.Title 'left alone: this one stays'; return $false }
+    if (-not (Approve-Step $Record.Title 'Put back as it was')) { return $false }
+    $s = $Record.State; $note = ''
+    try {
+        foreach ($r in @(Get-Prop $s 'Registry')) { if ($r) { Restore-RegState $r } }
+        switch ($Record.Kind) {
+            'File' {
+                $from = Join-Path $Record.Folder $s.File
+                if (Test-Path -LiteralPath $s.Path) { throw 'there is something with that name again' }
+                $why = Test-FixFile $s.Path; if ($why) { throw $why }       # a folder on the way may have been swapped for a link meanwhile
+                if ($s.Sha -and (Get-FileHashSafe $from) -ne $s.Sha) { throw 'the saved copy was changed' }
+                $dir = [IO.Path]::GetDirectoryName($s.Path); if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+                Copy-Item -LiteralPath $from -Destination $s.Path -Recurse -Force -ErrorAction Stop
+                if (-not $s.Folder) {
+                    $utc = { param($t) if ($t -is [datetime]) { $t.ToUniversalTime() } else { [datetime]::Parse($t, [Globalization.CultureInfo]::InvariantCulture, 'RoundtripKind') } }
+                    [IO.File]::SetCreationTimeUtc($s.Path, (& $utc $s.Created)); [IO.File]::SetLastWriteTimeUtc($s.Path, (& $utc $s.Modified))
+                }
+                if ($s.Hidden) { [IO.File]::SetAttributes($s.Path, 'Hidden') }
+            }
+            'Task' { [void](Register-ScheduledTask -Xml $s.Xml -TaskName $s.Name -TaskPath $s.Path -ErrorAction Stop) }
+            'Service' {
+                $mode = @{ 2 = 'auto'; 3 = 'demand'; 4 = 'disabled' }[[int]$s.Start]; if ($s.Start -eq 2 -and $s.Delayed) { $mode = 'delayed-auto' }
+                $r = & "$env:SystemRoot\System32\sc.exe" config $s.Name start= $mode 2>&1; if ($LASTEXITCODE) { throw "$r" }
+                if ($s.Running) { try { Start-Service -Name $s.Name -ErrorAction Stop } catch { $note = '; it starts with the next restart' } }
+            }
+            'Exclusion' { $a = @{ $s.Kind = $s.Name }; Add-MpPreference @a -ErrorAction Stop }
+            'Firewall' { if (-not @($s.Registry | Where-Object { $_ -and $_.Existed }).Count) { Set-NetFirewallProfile -Name $s.Profile -Enabled False -ErrorAction Stop } }
+            'Dns' { Set-DnsList $s.Guid $s.Family @($s.Servers) }
+            'Hosts' { Edit-Hosts $s.Path { param($lines) @($lines) + @($s.Lines | Where-Object { $lines -notcontains $_ }) } }
+            'PortProxy' {
+                $a, $p = $s.Listen -split '/'; $ca, $cp = $s.Connect -split '/'
+                $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy add $s.Family listenport=$p listenaddress=$a connectport=$cp connectaddress=$ca 2>&1; if ($LASTEXITCODE) { throw "$r" }
+            }
+            'Account' { Enable-LocalUser -SID $s.Sid -ErrorAction Stop }
+            'Wmi' {
+                $ns = 'root\subscription'
+                # The saved file only knows "a number"; WMI wants exactly the type of number its class has
+                $hash = { param($o, $class)
+                    $types = @{}; foreach ($p in (Get-CimClass -Namespace $ns -ClassName $class -ErrorAction Stop).CimClassProperties) { $types[$p.Name] = [Microsoft.Management.Infrastructure.CimConverter]::GetDotNetType($p.CimType) }
+                    $h = @{}; foreach ($p in $o.PSObject.Properties) { if ($types[$p.Name] -and $null -ne $p.Value) { $h[$p.Name] = [Management.Automation.LanguagePrimitives]::ConvertTo($p.Value, $types[$p.Name]) } }; $h }
+                $c = New-CimInstance -Namespace $ns -ClassName $s.Class -Property (& $hash $s.Consumer $s.Class) -ErrorAction Stop
+                foreach ($f in $s.Filters) {
+                    $x = @(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $f.Name })[0]
+                    if (-not $x) { $x = New-CimInstance -Namespace $ns -ClassName __EventFilter -Property (& $hash $f '__EventFilter') -ErrorAction Stop }
+                    [void](New-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -Property @{ Filter = [ref]$x; Consumer = [ref]$c } -ErrorAction Stop)
+                }
+            }
+        }
+        Add-Action 'Undo' $Record.Title "Done: back as it was$note"; return $true
+    } catch { Add-Action 'Undo' $Record.Title "FAILED: $($_.Exception.Message)"; return $false }
 }
 
 Export-ModuleMember -Function *

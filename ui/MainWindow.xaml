@@ -254,16 +254,37 @@
                 </WrapPanel>
               </DockPanel>
             </Border>
+            <Border DockPanel.Dock="Top" Padding="16,8" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+              <DockPanel>
+                <Button x:Name="BtnBack" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Back to the scan" Padding="12,4" Visibility="Collapsed"/>
+                <TextBlock x:Name="TxtShown" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Soft}" FontSize="13" Margin="12,0"/>
+                <TextBlock x:Name="TxtFind" VerticalAlignment="Center" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
+              </DockPanel>
+            </Border>
             <Grid>
               <ListBox x:Name="LstFind" Margin="0,0,0,7" Style="{StaticResource List}">
                 <ListBox.ItemTemplate>
                   <DataTemplate>
                     <Grid>
-                      <Grid.ColumnDefinitions><ColumnDefinition Width="78"/><ColumnDefinition Width="160"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                      <Border Style="{StaticResource Chip}" HorizontalAlignment="Left"><TextBlock Text="{Binding Severity}" Style="{StaticResource ChipText}"/></Border>
-                      <TextBlock Grid.Column="1" Text="{Binding Category}" Foreground="#5A6478" TextWrapping="Wrap" Margin="0,0,8,0"/>
-                      <StackPanel Grid.Column="2">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="78"/><ColumnDefinition Width="160"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <CheckBox IsChecked="{Binding On, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Top" Margin="0,2,0,0" AutomationProperties.Name="{Binding Title}">
+                        <CheckBox.Style>
+                          <Style TargetType="CheckBox">
+                            <Style.Triggers><DataTrigger Binding="{Binding CanTick}" Value="False"><Setter Property="Visibility" Value="Hidden"/></DataTrigger></Style.Triggers>
+                          </Style>
+                        </CheckBox.Style>
+                      </CheckBox>
+                      <Border Grid.Column="1" Style="{StaticResource Chip}" HorizontalAlignment="Left"><TextBlock Text="{Binding Severity}" Style="{StaticResource ChipText}"/></Border>
+                      <TextBlock Grid.Column="2" Text="{Binding Category}" Foreground="#5A6478" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                      <StackPanel Grid.Column="3">
                         <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Fix}" FontSize="13" Foreground="#1F4FCC" TextWrapping="Wrap">
+                          <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                              <Style.Triggers><DataTrigger Binding="{Binding Fix}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                            </Style>
+                          </TextBlock.Style>
+                        </TextBlock>
                         <TextBox Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource Details}"/>
                       </StackPanel>
                     </Grid>
@@ -272,6 +293,31 @@
               </ListBox>
               <TextBlock x:Name="TxtFindEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Soft}" IsHitTestVisible="False"/>
             </Grid>
+          </DockPanel>
+        </Border>
+      </TabItem>
+      <TabItem x:Name="TabStory" Header="What happened">
+        <Border Background="White" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1" Margin="0,8,0,0">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" Padding="16,12" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+              <StackPanel>
+                <TextBox x:Name="TxtStory" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0" Margin="-2,0,0,0" TextWrapping="Wrap" MaxHeight="170" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="What happened"/>
+                <CheckBox x:Name="ChkAll" Content="Show every recorded event, not only the important ones" Margin="0,10,0,0" Foreground="{StaticResource Soft}"/>
+              </StackPanel>
+            </Border>
+            <ListBox x:Name="LstTime" Margin="0,0,0,7" Style="{StaticResource List}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/><ColumnDefinition Width="170"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Time}"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Source}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Message}" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                    <TextBlock Grid.Column="3" Text="{Binding User}" Foreground="#5A6478" TextWrapping="Wrap"/>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
           </DockPanel>
         </Border>
       </TabItem>
@@ -306,12 +352,13 @@
 
     <!-- Footer -->
     <DockPanel Grid.Row="4" Margin="24,12,24,14">
-      <TextBlock x:Name="TxtShown" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{StaticResource Soft}" FontSize="13"/>
+      <Button x:Name="BtnUndo" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Undo fixes" Visibility="Collapsed"/>
       <StackPanel Orientation="Horizontal">
         <Button x:Name="BtnScan" Style="{StaticResource Btn}" Content="Scan again" Margin="0,0,8,0"/>
         <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,20,0"/>
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Technician report" Margin="0,0,8,0"/>
         <Button x:Name="BtnCustomer" Style="{StaticResource Btn}" Content="Customer letter" Margin="0,0,8,0"/>
+        <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>
         <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files"/>
       </StackPanel>
     </DockPanel>

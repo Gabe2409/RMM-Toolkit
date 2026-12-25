@@ -31,11 +31,14 @@ $routes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction Sil
 $back = ($routes | ForEach-Object { "New-NetRoute -DestinationPrefix '$($_.DestinationPrefix)' -NextHop '$($_.NextHop)' -InterfaceIndex $($_.InterfaceIndex) -RouteMetric $($_.RouteMetric) -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null" }) -join '; '
 $guard = Start-Process powershell.exe -ArgumentList "-NoProfile -Command `"Start-Sleep 300; $back`"" -PassThru -WindowStyle Hidden
 $ui = Join-Path $env:TEMP 'rmmtk-window'
+# GitHub switches the virus protection off on some of its machines, and the toolkit rightly offers to switch it on
+$off = try { -not (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $false }
+$button = if ($off) { 'Preview changes (3 items)' } else { 'Preview removal (2 items)' }; $ready = if ($off) { 'Ready to remove and fix 3 items' } else { 'Ready to remove 2 items' }
 try {
     Use-Window $ui {
         [void](& $wait 'Scan this PC' 20); & $click 'BtnMain'
         Check ((& $wait 'remote access found' 180) -match 'Unwanted') 'window: scan finds unwanted remote access'
-        Check ((& $text 'BtnMain') -eq 'Preview removal (2 items)') "window: ticks the two unwanted ones, not TightVNC ($(& $text 'BtnMain'))"
+        Check ((& $text 'BtnMain') -eq $button) "window: ticks the two unwanted ones, not TightVNC ($(& $text 'BtnMain'))"
         & $click 'BtnMain'
         $title = & $wait 'Disconnect this PC' 90
         Check ($title -match 'Disconnect this PC' -and (& $text 'BtnMain') -notmatch 'Remove') "window: no removal while online ($title)"
@@ -45,7 +48,7 @@ try {
         }
         foreach ($r in $routes) { Remove-NetRoute -DestinationPrefix $r.DestinationPrefix -NextHop $r.NextHop -InterfaceIndex $r.InterfaceIndex -Confirm:$false }
         $clock = [Diagnostics.Stopwatch]::StartNew(); $title = & $wait 'Ready to remove' 30
-        Check ($title -match 'Ready to remove 2 items') "window: notices by itself that the PC is offline ($title, $([int]$clock.Elapsed.TotalSeconds) s)"
+        Check ($title -eq $ready) "window: notices by itself that the PC is offline ($title, $([int]$clock.Elapsed.TotalSeconds) s)"
         & $click 'BtnMain'
         Check (& $answer 2) 'window: asks before it removes'
         Start-Sleep 2

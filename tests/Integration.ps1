@@ -197,6 +197,15 @@ Check (@($r.Sessions | Where-Object { $_.Tool -eq 'AnyDesk' -and $_.Who -match '
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'HideUL' }).Count -ge 1) 'scan: hiding tool found'
 Check (@($t.Progress | Where-Object { $_ -match '^P\|\d+\|' }).Count -gt 5 -and $t.Progress[-1] -match '^(P\|100|L\|)') 'scan: progress reported'
 Check ((Get-Service 'Mesh Agent') -and (Test-Path $inv)) 'scan: changed nothing'
+$ticked = @($r.Findings | Where-Object { $_.Fix -and $_.Fix.On }); $ticked | ForEach-Object { Write-Host "  TICKED $($_.Fix.Id) $($_.Title)" }
+Check (@($ticked | Where-Object { $_.Title -match 'HideUL' }).Count -eq 1 -and -not @($ticked | Where-Object { $_.Title -match 'Mesh|Party_Invitation' }).Count) 'scan: hiding tool ticked; what goes with a remote tool is not ticked twice'
+$fixIds = @($ticked | ForEach-Object { $_.Fix.Id }) -join ','
+Check (@($r.Timeline | Where-Object { $_.Key -and $_.Source -eq 'Download' -and $_.Message -match 'Party_Invitation' }).Count -eq 1 -and @($r.Timeline | Where-Object { $_.Source -eq 'Remote tool arrived' -and $_.Message -eq 'ScreenConnect' }).Count -ge 1) 'scan: download and arrival are on the timeline'
+Check (@($r.Story | Where-Object { $_ -match 'ScreenConnect was installed' }).Count -ge 1) "scan: tells what happened ($(@($r.Story) -join ' '))"
+$abuse = Get-Content -Raw (Join-Path $t.Dir 'abuse-report.txt')
+Check ($abuse -match 'bad\.example\.test' -and $abuse -match '0123456789abcdef' -and $abuse -notmatch [regex]::Escape($env:COMPUTERNAME)) 'scan: abuse report names the servers, not the customer'
+$letter = Get-Content -Raw (Join-Path $t.Dir 'customer-letter.html')
+Check ($letter -match 'What you should do now' -and $letter -match 'ScreenConnect') 'scan: letter for the customer'
 
 # ---------------------------------------------------------------------------
 # Preview changes nothing, removal removes exactly what was named
@@ -212,7 +221,7 @@ Check ((Get-Service 'ScreenConnect Client (0123456789abcdef)').StartType -eq 'Au
 
 # The window, drawn from the results so far (Windows PowerShell 5.1 and .NET Framework WPF)
 $shots = if ($env:RMMTK_SHOTS) { $env:RMMTK_SHOTS } else { Join-Path $env:TEMP 'rmmtk-shots' }; New-Item -ItemType Directory $shots -Force | Out-Null
-foreach ($tab in 'Tools', 'Find', 'Who', 'Log') {
+foreach ($tab in 'Tools', 'Find', 'Story', 'Who', 'Log') {
     $png = Join-Path $shots "$tab.png"
     $text = & { $ErrorActionPreference = 'Continue'; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Toolkit-GUI.ps1" -OutputRoot $outRoot -SavePicture $png -PictureTab $tab 2>&1 | ForEach-Object { "$_" } }
     if (-not (Test-Path $png)) { $text | ForEach-Object { Write-Host "  $_" } }
@@ -227,10 +236,10 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
     Check ((& $wait 'remote access found' 120) -match 'Unwanted') 'window: scan leads to the review step'
 }
 Use-Window $outRoot {
-    Check ((& $text 'BtnMain') -eq 'Preview removal (4 items)') "window: ticks both ScreenConnect clients, MeshAgent and AnyDesk ($(& $text 'BtnMain'))"
+    Check ((& $text 'BtnMain') -eq "Preview changes ($(4 + $ticked.Count) items)") "window: ticks both ScreenConnect clients, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnMain'
     $title = & $wait 'Disconnect this PC' 60
-    Check ($title -match 'Disconnect this PC') "window: preview of all four, then asks to go offline ($title)"
+    Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
 
@@ -273,6 +282,10 @@ Check ((Test-Path "$keep\a.txt") -and (Test-Path "$linked\b.txt")) 'tools remova
 Check (($c2.Text -join ' ') -match 'folder anyone can change') 'tools removal: untrusted uninstaller not run'
 Check (@(Get-ChildItem "$($c2.Dir)\evidence" -Filter '*.reg').Count -ge 1 -and (Test-Path "$($c2.Dir)\evidence\program-folders.zip")) 'tools removal: evidence saved'
 
+$c3 = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $fixIds -Force"
+$c3.Text | ForEach-Object { Write-Host "  $_" }
+Check ($c3.Exit -eq 0 -and $c3.Errors -eq 0 -and -not (Test-Path "$env:PUBLIC\HideUL_x64.exe")) 'fixes: hiding tool gone, no errors'
+
 Use-Window $outRoot {
     $title = & $wait 'Restart while' 10
     Check ($title -match 'Restart while') "window: asks for a restart after the removal ($title)"
@@ -289,6 +302,8 @@ Check ($bad.Exit -eq 14) 'unknown tool: refused'
 $t2 = Invoke-Toolkit 'RMM-Triage.ps1' ''
 Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-Object { $_.Key -in 'meshagent', 'anydesk', 'sc:*' })) 'rescan: nothing of them left'
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
+$letter = Get-Content -Raw (Join-Path $t2.Dir 'customer-letter.html')
+Check ($letter -match 'Cleaned up and checked' -and $letter -match 'Removed: ScreenConnect' -and $letter -match 'AnyDesk') 'rescan: the letter covers the whole job'
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }

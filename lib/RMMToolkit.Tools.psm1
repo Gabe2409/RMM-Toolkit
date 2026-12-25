@@ -6,7 +6,8 @@
     connect to and who used them. READ-ONLY, shared by the scan and the
     cleanup scripts so both always mean the same thing by "a tool".
 
-    Needs RMMToolkit.Common.psm1 to be imported first.
+    Needs RMMToolkit.Common.psm1 to be imported first; Get-BuiltInRemoteAccess
+    also needs RMMToolkit.Settings.psm1.
 #>
 
 Set-StrictMode -Version 2.0
@@ -506,11 +507,12 @@ function Get-RemoteSessions {
 function Get-BuiltInRemoteAccess {
     <#
         Windows' own remote access, and changes that open it up. Report only:
-        many offices use Remote Desktop on purpose, so each hit says how to turn
-        it off instead of doing it.
+        many offices use Remote Desktop on purpose. Fix says how RMM-Fix.ps1 can
+        switch it off when the customer doesn't want it.
     #>
     param([bool]$DomainJoined = $false)
-    $add = { param($sev, $title, $detail) [pscustomobject]@{ Severity = $sev; Title = $title; Detail = $detail } }
+    $add = { param($sev, $title, $detail, $fix = $null) [pscustomobject]@{ Severity = $sev; Title = $title; Detail = $detail; Fix = $fix } }
+    $values = { param($target, $value, $text, $changes, [switch]$on) if (-not $DomainJoined) { New-Fix -Kind 'Registry' -Target $target -Value $value -Text $text -Data @{ Changes = @($changes) } -On:$on } }
     $soft = { param($s) if ($DomainJoined -and $s -eq 'High') { 'Medium' } elseif ($DomainJoined) { 'Info' } else { $s } }
 
     $ts = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Control\Terminal Server'
@@ -519,28 +521,36 @@ function Get-BuiltInRemoteAccess {
     if ($deny -eq 0) {
         $tcp = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
         $port = if ($tcp -and $tcp['PortNumber']) { $tcp['PortNumber'] } else { 3389 }
-        & $add (& $soft $(if ($port -ne 3389) { 'Medium' } else { 'Low' })) "Remote Desktop is switched on (port $port)" 'Anyone with a password for this PC can sign in from the network. Turn off in Settings > System > Remote Desktop if it is not used.'
+        & $add (& $soft $(if ($port -ne 3389) { 'Medium' } else { 'Low' })) "Remote Desktop is switched on (port $port)" 'Anyone with a password for this PC can sign in from the network. Turn it off if it is not used.' `
+            (& $values 'Remote Desktop' "$port" 'Switch Remote Desktop off' (@(@{ Hive = 'HKLM'; Path = 'SYSTEM\CurrentControlSet\Control\Terminal Server'; Name = 'fDenyTSConnections'; To = 1; Type = 'DWord' }) +
+                @(if ($pol.ContainsKey('fDenyTSConnections')) { @{ Hive = 'HKLM'; Path = 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'; Name = 'fDenyTSConnections'; To = $null } })))
     }
-    if ($pol['Shadow'] -in 2, 4) { & $add (& $soft 'High') 'Remote Desktop sessions can be watched without asking the user' "Policy value Shadow = $($pol['Shadow']) under HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services. Delete the value unless your own IT set it." }
+    if ($pol['Shadow'] -in 2, 4) { & $add (& $soft 'High') 'Remote Desktop sessions can be watched without asking the user' "Policy value Shadow = $($pol['Shadow']) under HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services. Delete the value unless your own IT set it." `
+        (& $values 'Remote Desktop shadowing' "$($pol['Shadow'])" 'Ask the user again' @{ Hive = 'HKLM'; Path = 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'; Name = 'Shadow'; To = $null } -on) }
     $dll = Get-RegValues HKLM 'SYSTEM\CurrentControlSet\Services\TermService\Parameters'
     if ($dll -and $dll['ServiceDll'] -and [Environment]::ExpandEnvironmentVariables([string]$dll['ServiceDll']) -notmatch '\\System32\\termsrv\.dll$') {
-        & $add 'High' 'Remote Desktop service runs a replaced file (RDP Wrapper or similar)' "ServiceDll = $($dll['ServiceDll']). Windows' own value is %SystemRoot%\System32\termsrv.dll."
+        & $add 'High' 'Remote Desktop service runs a replaced file (RDP Wrapper or similar)' "ServiceDll = $($dll['ServiceDll']). Windows' own value is %SystemRoot%\System32\termsrv.dll." `
+            (& $values 'Remote Desktop file' ([string]$dll['ServiceDll']) "Use Windows' own file again (after a restart)" @{ Hive = 'HKLM'; Path = 'SYSTEM\CurrentControlSet\Services\TermService\Parameters'; Name = 'ServiceDll'; To = '%SystemRoot%\System32\termsrv.dll'; Type = 'ExpandString' })
     }
     foreach ($s in @(@('sshd', 'OpenSSH server is running', 'Gives command-line access from the network. Stop and disable the sshd service if it is not used.', 'Medium'),
                      @('WinRM', 'Windows Remote Management is accepting connections', 'Normal in a company network, unusual at home. Run: Disable-PSRemoting -Force', 'Low'))) {
         try { $svc = Get-Service -Name $s[0] -ErrorAction Stop } catch { continue }
         if ($svc.Status -ne 'Running') { continue }
         if ($s[0] -eq 'WinRM' -and -not (Get-RegSubKeyNames HKLM 'SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener')) { continue }
-        & $add (& $soft $s[3]) $s[1] $s[2]
+        & $add (& $soft $s[3]) $s[1] $s[2] $(if (-not $DomainJoined) { New-Fix -Kind 'Service' -Target $s[0] -Value 'windows' -Text 'Stop the service and keep it from starting' -Data @{ Name = $s[0] } })
     }
     foreach ($k in 'v4tov4', 'v4tov6', 'v6tov4', 'v6tov6') {
         $v = Get-RegValues HKLM "SYSTEM\CurrentControlSet\Services\PortProxy\$k\tcp"
-        if ($v) { foreach ($n in $v.Keys) { & $add 'Medium' "Port forwarding: $n -> $($v[$n])" 'Windows passes connections on this port to another address. Used by some developer tools; also used to keep a way in. Remove with: netsh interface portproxy reset' } }
+        if ($v) { foreach ($n in $v.Keys) { & $add 'Medium' "Port forwarding: $n -> $($v[$n])" 'Windows passes connections on this port to another address. Used by some developer tools; also used to keep a way in. Remove it if nobody here set it up.' `
+            (New-Fix -Kind 'PortProxy' -Target "$k\$n" -Value ([string]$v[$n]) -Text 'Remove the forwarding' -Data @{ Family = $k; Listen = $n; Connect = [string]$v[$n] }) } }
     }
     $hidden = Get-RegValues HKLM 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
     if ($hidden) {
-        $real = @(try { Get-LocalUser -ErrorAction Stop | Where-Object Enabled | Select-Object -ExpandProperty Name } catch { })
-        foreach ($n in $hidden.Keys) { if ($hidden[$n] -eq 0 -and $real -contains $n) { & $add 'High' "Account hidden from the sign-in screen: $n" 'An enabled account that Windows is told not to show. Check who made it, then disable it in Computer Management.' } }
+        $real = @(try { Get-LocalUser -ErrorAction Stop | Where-Object Enabled } catch { }); $inUse = @(if ($real) { Get-SidsInUse })
+        foreach ($n in $hidden.Keys) {
+            $who = @($real | Where-Object { $_.Name -eq $n })[0]
+            if ($hidden[$n] -eq 0 -and $who) { & $add 'High' "Account hidden from the sign-in screen: $n" 'An enabled account that Windows is told not to show. Check who made it, then disable it.' (New-AccountFix $who $inUse) }
+        }
     }
     foreach ($n in 'sethc', 'utilman', 'osk', 'magnify', 'narrator', 'displayswitch') {
         $i = Get-FileIdentity "$env:SystemRoot\System32\$n.exe"
