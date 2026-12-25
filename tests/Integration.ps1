@@ -104,8 +104,17 @@ $d2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool meshagent,anydesk -WhatIf'
 Check ($d2.Exit -eq 0 -and (@($d2.Result.Targets) -join ',') -eq 'meshagent,anydesk') 'tools preview: covers both'
 Check ((Get-Service 'ScreenConnect Client (0123456789abcdef)').StartType -eq 'Automatic' -and (Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Get-Process -Id $p2.Id) -and (Test-Path $inv)) 'previews: changed nothing'
 
+# The window, drawn from the results so far (Windows PowerShell 5.1 and .NET Framework WPF)
+$shots = if ($env:RMMTK_SHOTS) { $env:RMMTK_SHOTS } else { Join-Path $env:TEMP 'rmmtk-shots' }; New-Item -ItemType Directory $shots -Force | Out-Null
+foreach ($tab in 'Tools', 'Find', 'Who', 'Log') {
+    $png = Join-Path $shots "$tab.png"
+    $text = & { $ErrorActionPreference = 'Continue'; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\Toolkit-GUI.ps1" -OutputRoot $outRoot -SavePicture $png -PictureTab $tab 2>&1 | ForEach-Object { "$_" } }
+    if (-not (Test-Path $png)) { $text | ForEach-Object { Write-Host "  $_" } }
+    Check ((Test-Path $png) -and (Get-Item $png).Length -gt 20kb) "window: $tab tab draws"
+}
+
 $c1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId 0123456789abcdef -Force'
-$c1.Text | Where-Object { $_ -match '\| ' } | ForEach-Object { Write-Host "  $_" }
+$c1.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c1.Exit -eq 0 -and $c1.Errors -eq 0) 'SC removal: clean result'
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)' -ErrorAction SilentlyContinue) -and -not (Test-Path $scDir) -and $p1.HasExited) 'SC removal: service, folder and program gone'
 Check ((Get-Service 'Support Helper (fedcba9876543210)') -and (Test-Path $rbDir)) 'SC removal: the other client was left alone'
@@ -125,12 +134,14 @@ Check (($c2.Text -join ' ') -match 'folder anyone can change') 'tools removal: u
 Check (@(Get-ChildItem "$($c2.Dir)\evidence" -Filter '*.reg').Count -ge 1 -and (Test-Path "$($c2.Dir)\evidence\program-folders.zip")) 'tools removal: evidence saved'
 
 $v1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
+Check ($v1.Errors -eq 0) 'SC verify: no PowerShell errors'
 $v2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-VerifyOnly'
 Check ($v1.Exit -eq 0 -and $v2.Exit -eq 0 -and (@($v2.Result.Targets) -join ',') -eq 'meshagent,anydesk') 'verify: both clean, tools taken from the last removal'
 $bad = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool nosuchtool -Force'
 Check ($bad.Exit -eq 14) 'unknown tool: refused'
 $t2 = Invoke-Toolkit 'RMM-Triage.ps1' ''
 Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-Object { $_.Key -in 'meshagent', 'anydesk', 'sc:*' })) 'rescan: nothing of them left'
+Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }

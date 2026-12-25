@@ -225,7 +225,8 @@ foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
     $image = $e.Values[1]; $path = Get-CommandTargetPath $image
     $facts = Get-FileFacts $path $since
     $rating = if ($facts) { Get-AutostartRating -Path $path -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
-    $tool = Find-RmmVendor -Signatures $cfg.Index -Text @($e.Values[0]) -Field services
+    $isSc = @($scInstances | Where-Object { $_.ServiceName -eq $e.Values[0] }).Count
+    $tool = if ($isSc) { [pscustomobject]@{ name = 'ScreenConnect' } } else { Find-RmmVendor -Signatures $cfg.Index -Text @($e.Values[0]) -Field services }
     $sev, $why = if (Test-SuspiciousCommand $image) { 'High', 'runs a suspicious command' }
                  elseif ($tool) { 'Low', "belongs to $($tool.name)" }
                  elseif (-not $facts -and (Test-UserWritablePath $path)) { 'Medium', 'its program is gone and was in a folder anyone can write to' }
@@ -264,6 +265,8 @@ foreach ($e in $auto) {
     if (-not $sev -and $e.Kind -eq 'Scheduled task' -and -not $windowsTask) {
         if ($scriptHost) { $sev = 'Low'; $why = 'runs a command directly instead of a program file' } elseif ($e.Added -and $e.Added -ge $since) { $sev = 'Low'; $why = 'added recently' }
     }
+    # Windows' own tasks are re-created by every update; "new" says nothing about them while Microsoft signed the program
+    if ($windowsTask -and $sev -eq 'Low' -and $facts -and "$($facts.Signer)" -match 'Microsoft') { $sev = '' }
     $own = $ownStartup["$($e.Kind)|$($e.Name)"]
     if ($own) { $sev = ''; $why = "belongs to $own" }
     if (Test-SuspiciousCommand $e.Command) { $sev = 'High'; $why = 'runs a suspicious command' }
@@ -317,17 +320,19 @@ if ($files) {
     $hide = @($files.Hiding) + @(foreach ($r in 'C:\', 'C:\Users') { Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue | Where-Object { Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles) } })
     foreach ($h in $hide) { Add-Finding 'High' 'Hiding' "Tool that hides programs from the uninstall list: $($h.FullName)" "Created $($h.CreationTime)$(if ($h -is [IO.FileInfo]) { "; SHA256 $(Get-FileHashSafe $h.FullName)" })" }
     foreach ($loc in @($wl.suspiciousDropLocations)) {
-        foreach ($x in (Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) })) {
+        foreach ($x in (Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and -not (Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles)) -and (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) })) {
             Add-Finding 'Medium' 'Files' "New program or archive directly in ${loc}: $($x.Name)" "Modified $($x.LastWriteTime); SHA256 $(Get-FileHashSafe $x.FullName)"
         }
     }
     # Recent downloads, judged by what the file really is
+    $told = @{}; foreach ($h in $hide) { $told[$h.FullName] = $true }
     foreach ($x in ($loose | Where-Object { $_.CreationTime -ge $since })) {
         $id = Get-FileIdentity $x.FullName
         $hit = Get-ProgramVendor -Path $x.FullName -Index $cfg.Index -Identity { param($p) Get-FileIdentity $p }
         $rate = Get-DownloadRating -Name $x.Name -Signed ([bool]($id -and $id.Signer)) -ToolName $(if ($hit) { $hit.Vendor.name }) -Renamed ([bool]($hit -and $hit.Renamed)) -LureNames @($wl.lureFileNames)
         if ($rate.Severity -notin 'High', 'Medium') { continue }
         if ($hit -and $rate.Severity -eq 'Medium' -and $hit.Vendor.key -ne 'screenconnect') { continue }   # already listed under its tool
+        $told[$x.FullName] = $true
         $from = Get-DownloadSource $x.FullName
         Add-Finding $rate.Severity 'Download' "$($x.Name): $($rate.Why)" "$($x.FullName); saved $($x.CreationTime)$(if ($from) { "; from $from" })$(if ($id -and $id.Signer) { "; signed by $($id.Signer)" }); SHA256 $(Get-FileHashSafe $x.FullName)"
     }
@@ -337,7 +342,10 @@ if ($files) {
         [pscustomobject]@{ Folder = $x.DirectoryName; Name = $x.Name; Created = $x.CreationTime; SizeKB = [Math]::Round($x.Length / 1KB); Signer = $(if ($id -and $id.Signer) { $id.Signer } else { '' }); Product = $(if ($id) { $id.Product }) }
     })
     Save-Csv 'recent-programs' $newRows
-    foreach ($g in ($newRows | Where-Object { -not $_.Signer } | Group-Object Folder)) { Add-Finding 'Low' 'New files' "$($g.Count) new unsigned program(s) in $($g.Name)" (($g.Group | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Created.ToString('yyyy-MM-dd HH:mm')))" }) -join '; ') }
+    $groups = @($newRows | Where-Object { -not $_.Signer -and -not $told[(Join-Path $_.Folder $_.Name)] } | Group-Object Folder)
+    # Package managers create hundreds of these; past ten folders a list helps nobody
+    if ($groups.Count -gt 10) { Add-Finding 'Info' 'New files' "New programs or scripts in $($groups.Count - 10) more folders" 'Listed in recent-programs.csv.' }
+    foreach ($g in ($groups | Select-Object -First 10)) { Add-Finding 'Low' 'New files' "$($g.Count) new program$(if ($g.Count -ne 1) { 's' }) or script$(if ($g.Count -ne 1) { 's' }) without a signature in $($g.Name)" (($g.Group | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Created.ToString('yyyy-MM-dd HH:mm')))" }) -join '; ') }
     foreach ($b in $files.BrowserData) { Add-Finding 'High' 'Snooping' "Browser password data outside the browser: $($b.FullName)" "Created $($b.CreationTime). Typical of a copy made to steal saved logins." }
 }
 

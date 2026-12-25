@@ -1080,6 +1080,7 @@ function Write-VerificationReport {
     param($state, [string]$heading, $survivors = @())
     # Items owned by intentionally-kept instances ($survivors) are logged as KEPT and don't fail the check.
     # Shared items (ProgramData\ScreenConnect, System32 DLLs, LSA token) are kept whenever any survivor exists.
+    $survivors = @($survivors | Where-Object { $_ })
     $ids  = @($survivors | ForEach-Object { $_.ClientId } | Where-Object { $_ })
     $dirs = @($survivors | ForEach-Object { $_.InstallFolder } | Where-Object { $_ })
     $items = [System.Collections.Generic.List[object]]::new()
@@ -1104,7 +1105,7 @@ function Write-VerificationReport {
     }
     if ($remaining.Count -eq 0) { Write-TriageLog 'PASS: no targeted ScreenConnect services, processes, install entries, tasks, startup items, folders or LSA entries remain.' -Level OK }
     else { foreach ($r in $remaining) { Write-TriageLog "REMAINING: $r" -Level WARN } }
-    return ,$remaining
+    return $remaining.ToArray()
 }
 
 # ---------------------------------------------------------------------------
@@ -1137,14 +1138,14 @@ function Write-ToolkitResult {
         Verdict     = $Verdict
         DryRun      = $DryRun
         Targets     = @($Targets | Where-Object { $_ })
-        Instances   = @($Instances | ForEach-Object { [pscustomobject][ordered]@{
+        Instances   = @($Instances | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           Id = (Get-InstanceKey $_); ClientId = $_.ClientId; CallbackHost = $_.CallbackHost; CallbackPort = $_.CallbackPort
                           SessionType = $_.SessionType; State = [string](Get-Prop $_ 'State'); Trusted = [bool](Test-HostListed $_.CallbackHost $TrustedHosts -Trusted) } })
-        Tools       = @($Tools)
-        Sessions    = @($Sessions | ForEach-Object { [pscustomobject][ordered]@{ Tool = $_.Tool; Start = $(if ($_.Start) { $_.Start.ToString('yyyy-MM-dd HH:mm') } else { '' }); Who = $_.Who; How = $_.How } })
-        Connections = @($Connections | ForEach-Object { [pscustomobject][ordered]@{
+        Tools       = @($Tools | Where-Object { $_ })
+        Sessions    = @($Sessions | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Tool = $_.Tool; Start = $(if ($_.Start) { $_.Start.ToString('yyyy-MM-dd HH:mm') } else { '' }); Who = $_.Who; How = $_.How } })
+        Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
-        Findings    = @($Findings | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail') } })
+        Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail') } })
         NextStep    = $NextStep
         NextAction  = $NextAction
         SummaryPath = $SummaryPath
@@ -1190,6 +1191,54 @@ function Get-ToolkitGate {
         CleanupOpen = $why.Count -eq 0
         Reason      = $why -join '; '
     }
+}
+
+function Get-ToolkitGuide {
+    <#
+        Where are we, and what is the one sensible next click? Pure, so every
+        situation the window can be in is unit tested.
+        Selected = ticked rows ('sc:<id>', 'sc:*', tool key). Online = adapters still connected.
+        Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
+    #>
+    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
+    $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
+        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned) } }
+    $cleaned = @()
+    $latest = { param($list) @($list | Sort-Object { [datetime]$_.Time } -Descending)[0] }
+    $scan = & $latest @($Results | Where-Object { $_.Tool -eq 'Triage' })
+    if (-not $scan) { return & $say 1 'Neutral' 'Scan this PC' 'Looks for remote-access software and who used it. Changes nothing on this PC.' 'Scan' 'Start scan' }
+    $since = [datetime]$scan.Time
+    $removals = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and [datetime]$_.Time -gt $since })
+    $cleaned = @($removals | ForEach-Object { Get-Prop $_ 'Targets' } | Select-Object -Unique)
+    $gate = Get-ToolkitGate -Results $Results -OnlineAdapters $Online -Disconnected (-not $Online) -Selected $Selected
+    $pending = @($Selected | Where-Object { $cleaned -notcontains $_ })
+    $count = "$($pending.Count) item$(if ($pending.Count -ne 1) { 's' })"
+
+    if ($pending) {
+        $tone = $scan.Verdict
+        if (-not $gate.Previewed) { return & $say 2 $tone $(if ($scan.Verdict -eq 'Red') { 'Someone can get into this PC' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "Preview removal ($count)" }
+        if ($Online) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' }
+        return & $say 4 'Red' "Ready to remove $count" 'The PC is offline and the preview is done (see Findings for the steps). Evidence is saved first.' 'Cleanup' "Remove $count"
+    }
+    if ($removals) {
+        $state = foreach ($group in 'sc', 'tools') {
+            $mine = { param($r) $isSc = @(Get-Prop $r 'Targets' | Where-Object { $_ -like 'sc:*' }).Count -gt 0; $isSc -eq ($group -eq 'sc') }
+            $removed = & $latest @($removals | Where-Object { & $mine $_ })
+            if (-not $removed) { continue }
+            $check = & $latest @($Results | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt [datetime]$removed.Time -and (& $mine $_) })
+            if (-not $check) { 'open' } else { $check.Verdict }
+        }
+        if ($state -contains 'open') {
+            $last = & $latest $removals
+            if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' 'The PC was restarted. Verify now, while still offline.' 'Verify' 'Verify' }
+            $left = @($removals | Where-Object { $_.Verdict -eq 'Red' }).Count
+            return & $say 5 'Amber' 'Restart while still offline' "$(if ($left) { 'Some items were in use and stay until a restart. ' })Keep the network off, restart, open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
+        }
+        if ($state -contains 'Red') { return & $say 4 'Red' 'Something is still there' 'The check found items that came back or could not be removed (see Findings). Remove them again while offline, then restart.' $(if ($Online) { 'Network' } else { 'Cleanup' }) $(if ($Online) { 'Open network settings' } else { 'Remove again' }) }
+        return & $say 5 'Green' 'Everything you picked is gone' 'Scan once more. If that is clean, the PC can go back online.' 'Scan' 'Scan again'
+    }
+    $title = switch ($scan.Verdict) { 'Red' { 'Action needed' } 'Amber' { 'Check with the customer' } default { 'No unwanted remote access found' } }
+    & $say 2 $scan.Verdict $title "$($scan.NextStep)" 'Summary' 'Open the report'
 }
 
 Export-ModuleMember -Function *

@@ -133,7 +133,7 @@ $trustedHosts = @($cfg.Watchlist.trustedTenantHosts)
 if ($VerifyOnly) {
     # Trusted (own MSP) instances are expected to stay; -IncludeTrusted verifies they are gone too
     $kept = if ($IncludeTrusted) { @() } else { @($before.Instances | Where-Object { Test-HostListed $_.CallbackHost $trustedHosts -Trusted }) }
-    $rem = Write-VerificationReport $before 'Verification' $kept
+    $rem = @(Write-VerificationReport $before 'Verification' $kept)
     $text = @("SCREENCONNECT VERIFICATION - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
               "Result: $(if ($rem.Count) { 'FAIL - items remain' } else { 'PASS - nothing remains' })", '') + @($rem | ForEach-Object { "  $_" })
     $text | Set-Content (Join-Path $out 'verification.txt') -Encoding UTF8

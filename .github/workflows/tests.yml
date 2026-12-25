@@ -33,8 +33,33 @@ jobs:
     timeout-minutes: 15
     env:
       RMMTK_THROWAWAY_PC: 'yes'
+      RMMTK_SHOTS: ${{ github.workspace }}\shots
     steps:
       - uses: actions/checkout@v4
       - name: Scan, remove, verify
         shell: powershell
         run: ./tests/Integration.ps1
+      - name: Keep the pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: window
+          path: shots
+          if-no-files-found: ignore
+
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Old against new
+        shell: powershell
+        run: |
+          git worktree add ..\old b885adc
+          foreach ($n in 1..3) { foreach ($v in @(@('old','..\old'), @('new','.'))) {
+            $s = [Diagnostics.Stopwatch]::StartNew()
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$($v[1])\RMM-Triage.ps1" -OutputRoot C:\bench -IncludeBrowser *> "C:\bench-$($v[0])-$n.txt"
+            Write-Host "BENCH $($v[0]) run $n : $([Math]::Round($s.Elapsed.TotalSeconds,1)) s"
+          } }
+          Get-Content C:\bench-old-3.txt | Select-Object -Last 60
