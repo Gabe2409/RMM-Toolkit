@@ -134,11 +134,18 @@ function Read-UpdateZip([byte[]]$Zip, [string]$Version) {
     foreach ($p in $files.Keys) { if ($p -ne $script:ListFile -and -not $l.Files.ContainsKey($p)) { throw "The download has a file that doesn't belong there: $p" } }
     return $files
 }
-function Copy-Patiently([string]$From, [string]$To) {
-    # A virus scanner may be looking at the file right now
+function Move-Patiently([string]$From, [string]$To) {
+    # In one step: whenever this is cut off, the old file is there or the new one, never half of one. A virus scanner may be looking at it right now.
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $To))
     for ($i = 1; ; $i++) {
-        try { if ([IO.File]::Exists($To)) { [IO.File]::SetAttributes($To, 'Normal') }; [IO.File]::Copy($From, $To, $true); return } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 250 }
+        try {
+            if ([IO.File]::Exists($To)) { [IO.File]::SetAttributes($To, 'Normal') }
+            if ($PSVersionTable.PSVersion.Major -ge 6) { [IO.File]::Move($From, $To, $true); return }
+            # .NET of Windows PowerShell can't replace that way
+            if (-not ('Rmmtk.Move' -as [type])) { Add-Type -Namespace Rmmtk -Name Move -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int how);' }
+            if ([Rmmtk.Move]::MoveFileEx($From, $To, 9)) { return }      # 1 = replace, 8 = wait until it is on the disk
+            throw (New-Object ComponentModel.Win32Exception ([Runtime.InteropServices.Marshal]::GetLastWin32Error()), "$To can't be replaced")
+        } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 250 }
     }
 }
 function Install-ToolkitUpdate {
@@ -165,7 +172,7 @@ function Install-ToolkitUpdate {
             if ((Get-FileSha256 $f) -ne (Get-Sha256 $files[$f.Substring($part.Length + 1).Replace('\', '/')])) { throw "What was written can't be read back: $f. Is the stick full or worn out?" }
         }
         foreach ($p in ($mine | Where-Object { $_ -ne 'config/company.json' })) {
-            $to = $p -replace '\.json$', ".before-$Version.json"; Copy-Patiently (Join-Path $Root $p) (Join-Path $Root $to)
+            $to = $p -replace '\.json$', ".before-$Version.json"; [IO.File]::Copy((Join-Path $Root $p), (Join-Path $Root $to), $true)
             "You had changed $p. The new version has its own; yours is saved as $to. Copy over what you still need"
         }
         [IO.Directory]::Move($part, $ready)
@@ -174,11 +181,11 @@ function Install-ToolkitUpdate {
 }
 function Test-UnfinishedUpdate([string]$Root) { [IO.File]::Exists((Join-Path (Join-Path $Root $script:Ready) $script:ListFile)) }
 function Complete-ToolkitUpdate([Parameter(Mandatory)][string]$Root) {
-    # Can be cut off anywhere and done again: the new files stay until all of them are in place
+    # Can be cut off anywhere and done again: what is still in the folder of the update is what is missing. The list goes last.
     $ready = Join-Path $Root $script:Ready
     $new = Get-FileList $ready; $old = Get-FileList $Root
     foreach ($f in [IO.Directory]::GetFiles($ready, '*', 'AllDirectories')) {
-        $p = $f.Substring($ready.Length + 1); if ($p -ne $script:ListFile) { Copy-Patiently $f (Join-Path $Root $p) }
+        $p = $f.Substring($ready.Length + 1); if ($p -ne $script:ListFile) { Move-Patiently $f (Join-Path $Root $p) }
     }
     if ($old) {
         foreach ($p in $old.Files.Keys) {      # no longer part of the toolkit; if you changed it, it stays
@@ -186,7 +193,7 @@ function Complete-ToolkitUpdate([Parameter(Mandatory)][string]$Root) {
             if (-not $new.Files.ContainsKey($p) -and [IO.File]::Exists($f) -and (Get-FileSha256 $f) -eq $old.Files[$p]) { [IO.File]::Delete($f) }
         }
     }
-    Copy-Patiently (Join-Path $ready $script:ListFile) (Join-Path $Root $script:ListFile)
+    Move-Patiently (Join-Path $ready $script:ListFile) (Join-Path $Root $script:ListFile)
     [IO.Directory]::Delete($ready, $true)
 }
 function Get-WhatsNew([string]$Root, [string]$Since) {

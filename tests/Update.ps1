@@ -43,8 +43,8 @@ $server = [PowerShell]::Create(); [void]$server.AddScript({
 
 function New-Stick([string]$Version = '9.8.0') {
     # A stick with that version and things of its owner on it
-    if (Test-Path $stick) { & icacls.exe $stick /reset /t /q *> $null; Remove-Item (Split-Path $stick) -Recurse -Force }
-    New-Item -ItemType Directory (Split-Path $stick) -Force | Out-Null; Expand-Archive "$web\v$Version\RMM-Toolkit-$Version.zip" (Split-Path $stick)
+    if (Test-Path $stick) { & icacls.exe $stick /reset /t /q *> $null; Remove-Item $stick -Recurse -Force }
+    if (-not (Test-Path (Split-Path $stick))) { New-Item -ItemType Directory (Split-Path $stick) -Force | Out-Null }; Expand-Archive "$web\v$Version\RMM-Toolkit-$Version.zip" (Split-Path $stick)
     [IO.File]::WriteAllText("$stick\config\my-settings.json", '{"company":{"name":"Test Company"},"trustedTenantHosts":["help.example.test"]}')
     [IO.File]::WriteAllText("$stick\customer.zip", 'a job file')
 }
@@ -83,12 +83,18 @@ Check ((Update-Stick) -eq 1 -and $said -match 'it finishes that first') 'a file 
 $hold.Dispose(); Check ((Update-Stick) -eq 0 -and $said -match 'cut off is finished' -and (& $is '9.9.0')) 'finished once the file is free'
 
 # Stopped at any moment, again and again: afterwards it is one version or the other, never a mixture
+# The second half on a stick as they are sold: FAT32
+$disk = "$work\stick.vhd"; $first = $stick
+$part = { param($lines) $f = "$work\diskpart.txt"; $lines | Set-Content $f -Encoding ASCII; $x = & diskpart.exe /s $f; if ($LASTEXITCODE) { Write-Host "  $($x -join ' ')" } }
+& $part @("create vdisk file=`"$disk`" maximum=200 type=expandable", "select vdisk file=`"$disk`"", 'attach vdisk', 'create partition primary', 'format fs=fat32 quick label=STICK', 'assign letter=U')
+$fat = (Get-Volume -DriveLetter U -ErrorAction SilentlyContinue).FileSystem; Check ($fat -eq 'FAT32') "there is a FAT32 stick ($fat)"
 $cut = 0; $mixed = 0
-foreach ($i in 1..12) {
+foreach ($i in 1..16) {
+    if ($i -gt 8 -and $fat) { $stick = 'U:\RMM-Toolkit' }
     New-Stick; $p = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$stick\Update-Toolkit.ps1`" -Install -Source $url"; $null = $p.Handle
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (-not $p.HasExited -and -not (Test-Path "$stick\rmmtk-update$(if ($i % 3 -eq 0) { '.part' })") -and $clock.Elapsed.TotalSeconds -lt 60) { }
-    if ($i % 3) { [Threading.Thread]::Sleep($i * 3) }
+    if ($i % 3) { [Threading.Thread]::Sleep(($i % 8) * 4) }
     if (-not $p.HasExited) { $p.Kill() }; $p.WaitForExit()
     if (Test-UnfinishedUpdate $stick) {
         $cut++; $x = @(Test-ToolkitFiles $stick).Count
@@ -96,7 +102,8 @@ foreach ($i in 1..12) {
         if (-not (& $is '9.9.0')) { $mixed++; Test-ToolkitFiles $stick | ForEach-Object { Write-Host "    $($_.Path) $($_.State)" } }
     } elseif (@(Test-ToolkitFiles $stick).Count) { $mixed++ }
 }
-Check ($cut -gt 3 -and -not $mixed) "stopped 12 times, $cut of them while it put the files in place: never a mixture"
+$stick = $first; & $part @("select vdisk file=`"$disk`"", 'detach vdisk')
+Check ($cut -gt 3 -and -not $mixed) "stopped 16 times, $cut of them while it put the files in place: never a mixture"
 
 Write-Host "`n--- Somebody reads along ---"
 $ca = New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation Cert:\LocalMachine\My -FriendlyName 'rmmtk test'

@@ -913,7 +913,7 @@ Assert-Equal "$($said44.Count) $((Get-FileList $dir44).Version) $(@(Test-Toolkit
 # Cut off at every possible place: the next start finishes it
 foreach ($n in 0..($new44.Count - 1)) {
     & $fresh44; $r44 = Join-Path $dir44 'rmmtk-update'; Write-Folder44 $r44 $new44; [void](New-Item -ItemType Directory (Join-Path $dir44 'rmmtk-update.part'))
-    $i = 0; foreach ($k in $new44.Keys) { if ($i -lt $n) { [IO.File]::WriteAllBytes((Join-Path $dir44 $k), $new44[$k]) } elseif ($i -eq $n -and $k -ne 'checksums.txt') { [IO.File]::WriteAllText((Join-Path $dir44 $k), 'ha') }; $i++ }
+    $i = 0; foreach ($k in $new44.Keys) { if ($i -lt $n) { Remove-Item (Join-Path $r44 $k); [IO.File]::WriteAllBytes((Join-Path $dir44 $k), $new44[$k]) }; $i++ }
     $open44 = Test-UnfinishedUpdate $dir44; Complete-ToolkitUpdate -Root $dir44
     $left44 = @(Test-ToolkitFiles $dir44).Count; Assert-Equal "$open44 $left44 $(Test-UnfinishedUpdate $dir44) $([IO.File]::ReadAllText((Join-Path $dir44 'config/my-settings.json')))" 'True 0 False mine' "update: cut off after $n files, then finished"
 }
