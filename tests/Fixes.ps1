@@ -74,7 +74,7 @@ New-LocalUser rmmtk-hidden -Password $pw | Out-Null; Add-LocalGroupMember -SID '
 & $plant 'hidden account' 'hidden from the sign-in screen: rmmtk-hidden' $false { (Get-LocalUser rmmtk-hidden).Enabled }
 
 # Works as before as long as the first server answers
-$nic = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1
+$nic = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
 $dns = @((Get-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -AddressFamily IPv4).ServerAddresses); $guid = (Get-NetAdapter -InterfaceIndex $nic.InterfaceIndex).InterfaceGuid
 $nicKey = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid"; $byHand = [string](& $get $nicKey NameServer)
 Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ServerAddresses ($dns + '203.0.113.53')
