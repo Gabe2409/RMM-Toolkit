@@ -42,6 +42,7 @@ $rule = { param($kind, $name, $tbs = '') [pscustomobject]@{ Tool = 'anydesk'; Ki
 $sets = [ordered]@{
     'one name'    = @(& $rule 'Product' 'AnyDesk')
     'names'       = @((& $rule 'File' 'AnyDesk.exe'), (& $rule 'Product' 'AnyDesk'), (& $rule 'Product' "Splashtop$([char]0xAE) Streamer  "), (& $rule 'File' 'odd & <name>.exe'))
+    'any order'   = @((& $rule 'File' 'b.exe'), (& $rule 'Product' 'Zeta'), (& $rule 'File' 'A.exe'), (& $rule 'File' 'a-b.exe'), (& $rule 'Product' 'alpha'), (& $rule 'File' '_x.exe'), (& $rule 'Product' 'Beta 2'), (& $rule 'File' 'C1.exe'), (& $rule 'File' 'c.exe'), (& $rule 'Product' 'Beta'))
     'one maker'   = @(& $rule 'Maker' 'AnyDesk Software GmbH' ('A1' * 48))
     'everything'  = @((& $rule 'Maker' 'AnyDesk Software GmbH' ('A1' * 48)), (& $rule 'File' 'AnyDesk.exe'), (& $rule 'Maker' 'philandro Software GmbH' ('0B' * 32)), (& $rule 'Product' 'AnyDesk'), (& $rule 'Maker' 'Third, Inc.' ('7C' * 20)))
 }
@@ -51,7 +52,13 @@ if (Get-Command ConvertFrom-CIPolicy -ErrorAction SilentlyContinue) {
         [IO.File]::WriteAllText($xml, (New-PolicyXml $sets[$s] 'anydesk'))
         try { $null = ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath $bin -ErrorAction Stop } catch { Check $false "Microsoft's command takes the rules: $s ($($_.Exception.Message))"; continue }
         $a = [IO.File]::ReadAllBytes($bin); $b = New-BlockPolicy -Rules $sets[$s] -Info 'anydesk'
-        $at = -1; for ($i = 0; $i -lt [Math]::Max($a.Length, $b.Length); $i++) { if ($i -ge $a.Length -or $i -ge $b.Length -or $a[$i] -ne $b[$i]) { $at = $i; break } }
+        # Newer Windows writes a newer version of the format: same file with empty sections at the end. The toolkit writes the oldest that can do this.
+        $off = @(for ($i = 0; $i -lt $b.Length; $i += 4) { if ($i -ge $a.Length -or [BitConverter]::ToInt32($a, $i) -ne [BitConverter]::ToInt32($b, $i)) { $i } })
+        if ($off -and $off[0] -eq 0 -and $a[0] -in 7..12) { $off = @($off | Select-Object -Skip 1) }
+        # Two rules are the same "allow everything": which of them belongs to Windows and which to programs is chance
+        $sum = { param($x) ($off | ForEach-Object { [long][BitConverter]::ToInt32($x, $_) } | Measure-Object -Sum).Sum }
+        if ($off.Count -eq 2 -and (& $sum $a) -eq (& $sum $b)) { $off = @() }
+        $at = if ($off) { $off[0] } else { -1 }
         Check ($at -lt 0) "same bytes as Microsoft's command: $s ($($a.Length) bytes)"
         if ($at -ge 0) {
             Write-Host "  first difference at $at of $($a.Length) / $($b.Length)"
@@ -88,6 +95,7 @@ if (-not $why) {
         try { $r = Invoke-CimMethod -Namespace root\Microsoft\Windows\CI -ClassName PS_UpdateAndCompareCIPolicy -MethodName Update -Arguments @{ FilePath = (Get-BlockPath Policy) } -ErrorAction Stop; Write-Host "  update call: $($r.ReturnValue)" } catch { Write-Host "  update call: $($_.Exception.Message)" }
         $s = Get-BlockState; Write-Host "  in force now: $($s.InForce)"
     }
+    Write-Host "  renamed copy runs: $(Test-Runs 'invoice.exe')"
     if ($ciTool) { Check ([bool]$s.InForce) 'in force without a restart' }
     if ($s.InForce) {
         Check (-not (Test-Runs 'invoice.exe')) 'renamed copy is refused by its product name'

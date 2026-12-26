@@ -20,8 +20,8 @@
 Set-StrictMode -Version 2.0
 
 $script:PolicyId = '{5D3C1B7E-2F64-4C0A-9A41-6B8E0F7D2C15}'       # never change: older versions of the toolkit must find it
-$script:CiDir = Join-Path "$env:SystemRoot" 'System32\CodeIntegrity'
-$script:CiTool = Join-Path "$env:SystemRoot" 'System32\CiTool.exe'      # Windows 11 22H2 and newer
+$script:CiDir = "$env:SystemRoot\System32\CodeIntegrity"
+$script:CiTool = "$env:SystemRoot\System32\CiTool.exe"      # Windows 11 22H2 and newer
 
 function Get-BlockPath([ValidateSet('Policy', 'List')][string]$What) {
     # The policy itself, and next to it what it blocks. Only administrators can write there.
@@ -145,12 +145,16 @@ function New-BlockPolicy {
     $blob = { param([byte[]]$b) $w.Write([uint32]$b.Length); if ($b.Length) { $w.Write($b, 0, $b.Length); for ($i = $b.Length; $i % 4; $i++) { $w.Write([byte]0) } } }
     $text = { param([string]$s) $b = [Text.Encoding]::Unicode.GetBytes($s); $w.Write([uint32]$b.Length); if ($b.Length) { $w.Write($b, 0, $b.Length); for ($i = $b.Length; $i % 4; $i++) { $w.Write([byte]0) } }; $w.Write([uint32]0) }
     $guid = { param([string]$g) $b = ([guid]$g).ToByteArray(); $w.Write($b, 0, 16) }
-    $files = @([pscustomobject]@{ Allow = $true; File = '*'; Product = '' }, [pscustomobject]@{ Allow = $true; File = '*'; Product = '' }) +
-             @($Rules | Where-Object { $_.Kind -ne 'Maker' } | ForEach-Object { [pscustomobject]@{ Allow = $false; File = $(if ($_.Kind -eq 'File') { $_.Name } else { '' }); Product = $(if ($_.Kind -eq 'Product') { $_.Name } else { '' }) } })
+    # Same order as Microsoft's own command: refused before allowed, products before file names, each by name
+    $files = @(foreach ($kind in 'Product', 'File') {
+            $names = [string[]]@($Rules | Where-Object { $_.Kind -eq $kind } | ForEach-Object { $_.Name }); [Array]::Sort($names, [StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in $names) { [pscustomobject]@{ Allow = $false; File = $(if ($kind -eq 'File') { $n } else { '' }); Product = $(if ($kind -eq 'Product') { $n } else { '' }) } }
+        }) + @([pscustomobject]@{ Allow = $true; File = '*'; Product = '' }, [pscustomobject]@{ Allow = $true; File = '*'; Product = '' })
+    $windows = $files.Count - 2       # the "allow" for Windows itself; the last one is for programs
     $makers = @($Rules | Where-Object { $_.Kind -eq 'Maker' })
 
     # Header. Options: check programs, unsigned policy, start menu and audit mode when Windows can't start, leave scripts alone, take effect without a restart, keep Windows' own policy
-    & $num 7; & $guid 'A244370E-44C9-4C06-B551-F6016E563076'; & $guid '2E07F7E4-194C-4D20-B7C9-6F44A6C5A234'
+    & $num 7; & $guid $script:PolicyId; & $guid '2E07F7E4-194C-4D20-B7C9-6F44A6C5A234'
     $w.Write([uint32]0x91CC0004L); & $num 0; & $num $files.Count; & $num $makers.Count; & $num 2
     $w.Write([uint64]0x000A000000000000L); & $num 64       # version 10.0.0.0, then how long the header is
     foreach ($f in $files) { & $num ([int]$f.Allow); & $text $f.File; $w.Write([uint64]$(if ($f.Allow) { 0 } else { [uint64]::MaxValue })); & $num 0 }
@@ -159,10 +163,10 @@ function New-BlockPolicy {
     foreach ($s in 131, 12) {
         & $num $s; & $num 0; & $num 0x800C      # no older scenario to build on, no minimum hash
         & $num 0      # allowed makers
-        if ($s -eq 131) { & $num 0; & $num 1; & $num 0 }
+        if ($s -eq 131) { & $num 0; & $num 1; & $num $windows }
         else {
             & $num $makers.Count; for ($i = 0; $i -lt $makers.Count; $i++) { & $num $i; & $num 0 }
-            & $num ($files.Count - 1); for ($i = 1; $i -lt $files.Count; $i++) { & $num $i }
+            & $num ($files.Count - 1); for ($i = 0; $i -lt $files.Count; $i++) { if ($i -ne $windows) { & $num $i } }
         }
         1..6 | ForEach-Object { & $num 0 }      # test signing: nothing
     }
