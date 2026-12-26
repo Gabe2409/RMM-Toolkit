@@ -58,7 +58,6 @@ $start = Get-Date; $done = $false; $limit = if ($MaxMinutes) { $MaxMinutes } els
 if ($use.Name -eq 'Defender') {
     $exe = Find-DefenderTool
     if (-not $exe) { Write-TriageLog 'MpCmdRun.exe, the program that starts a Defender scan, is missing.' -Level ERROR; exit 17 }
-    Write-ToolkitProgress 4 'Updating the signatures'
     if (@(Get-OnlineAdapters).Count) {
         $u = Invoke-Scanner -Path $exe -Arguments '-SignatureUpdate' -Minutes 10 -What 'Updating the signatures' -From 4 -To 12
         if ($u.Code -ne 0) { $notes.Add('The signatures could not be updated.') }
