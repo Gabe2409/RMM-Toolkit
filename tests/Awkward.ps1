@@ -16,6 +16,9 @@ function New-Fake {
 function Show-Steps($Run) { $Run.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not|Read in|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
 function Get-OurHives { @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk*' }) }
 
+# An earlier test leaves TightVNC alone on purpose, so it may still be here
+Get-Process tvnserver -ErrorAction SilentlyContinue | Stop-Process -Force; & sc.exe stop tvnserver *> $null; Start-Sleep 1; & sc.exe delete tvnserver *> $null; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+
 # A second user, neither administrator nor signed in
 $cred = New-Object Management.Automation.PSCredential('rmmtk-other', (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword)
 New-LocalUser $cred.UserName -Password $cred.Password | Out-Null

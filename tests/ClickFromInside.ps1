@@ -8,20 +8,35 @@ param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$
 $parts = 'PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', 'UIAutomationProvider', 'UIAutomationTypes'
 Add-Type -AssemblyName $parts
 Add-Type -ReferencedAssemblies $parts -TypeDefinition @"
-using System; using System.Collections.Generic; using System.IO; using System.Windows; using System.Windows.Automation.Peers; using System.Windows.Automation.Provider; using System.Windows.Threading;
+using System; using System.Collections.Generic; using System.IO; using System.Windows; using System.Windows.Automation.Peers; using System.Windows.Automation.Provider; using System.Windows.Threading; using System.Diagnostics; using System.Reflection; using System.Threading;
 namespace Rmmtk {
     public static class Inside {
-        static string dir;
+        static string dir; static volatile int beat; static Thread window;
         public static void Start(string talk) {
-            dir = talk; DispatcherTimer t = new DispatcherTimer(DispatcherPriority.Normal); t.Interval = TimeSpan.FromMilliseconds(50);
-            t.Tick += delegate { Step(); }; t.Start();
+            dir = talk; beat = Environment.TickCount; window = Thread.CurrentThread;
+            DispatcherTimer t = new DispatcherTimer(DispatcherPriority.Normal); t.Interval = TimeSpan.FromMilliseconds(50);
+            t.Tick += delegate { beat = Environment.TickCount; Step(); }; t.Start();
+            Thread w = new Thread(Watch); w.IsBackground = true; w.Start();
         }
+        // The window has not moved for 45 seconds: note what it is doing
+        static void Watch() {
+            while (Environment.TickCount - beat < 45000) Thread.Sleep(1000);
+            string at = "";
+            try {
+                typeof(Thread).GetMethod("Suspend").Invoke(window, null);
+                try { at = typeof(StackTrace).GetConstructor(new Type[] { typeof(Thread), typeof(bool) }).Invoke(new object[] { window, false }).ToString(); } finally { typeof(Thread).GetMethod("Resume").Invoke(window, null); }
+            } catch (Exception x) { at = x.Message; }
+            File.WriteAllText(Path.Combine(dir, "stuck.txt"), at);
+        }
+        // A virus scanner may be looking at a file right now: then again in a moment
+        static bool Try(Action what) { try { what(); return true; } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; } }
         static void Step() {
-            string ask = Path.Combine(dir, "ask.txt"); if (!File.Exists(ask)) return;
-            string[] a = File.ReadAllLines(ask); File.Delete(ask);      // number, what to do, id or name, which one, "row" or nothing, text
+            string ask = Path.Combine(dir, "ask.txt"); string[] a = null;      // number, what to do, id or name, which one, "row" or nothing, text
+            if (!File.Exists(ask) || !Try(delegate { a = File.ReadAllLines(ask); File.Delete(ask); })) return;
             List<string> say = new List<string>();
             try { Do(a, say); } catch (Exception x) { say.Clear(); say.Add("error"); say.Add(x.Message); }
-            string to = Path.Combine(dir, "answer-" + a[0]); File.WriteAllLines(to + ".tmp", say.ToArray()); File.Move(to + ".tmp", to + ".txt");
+            string to = Path.Combine(dir, "answer-" + a[0]);
+            for (int i = 0; i < 100 && !Try(delegate { File.WriteAllLines(to + ".tmp", say.ToArray()); File.Delete(to + ".txt"); File.Move(to + ".tmp", to + ".txt"); }); i++) Thread.Sleep(50);
         }
         static IEnumerable<AutomationPeer> Below(AutomationPeer p) {
             yield return p;

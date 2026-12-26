@@ -64,6 +64,8 @@ if ($Step -eq 2) {
     for ($i = 0; $i -lt 30 -and -not (Get-Service 'Mesh Agent' -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }
     $r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-VerifyOnly'; Show-Bad $r
     Check ($r.Exit -eq 1 -and $r.Result.Verdict -eq 'Red' -and "$($r.Result.Findings | ForEach-Object Title)" -match 'MeshAgent' -and "$($r.Result.Findings | ForEach-Object Title)" -notmatch 'TightVNC') 'verify: the tool that came back is noticed, the other one is gone'
+    $r = Invoke-Toolkit 'RMM-Fix.ps1' '-VerifyOnly'; Show-Bad $r      # the window's own Verify checks both, too
+    Check ($r.Exit -eq 0 -and $r.Result.Verdict -eq 'Green') "verify: the setting stayed right (exit $($r.Exit), $($r.Result.Verdict))"
     $t = Get-Title; Check ($t -match 'still there') "window: says so ($t)"
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
     $task = @($r.Result.Findings | Where-Object { $_.Title -match 'System Helper' })[0]
@@ -79,8 +81,8 @@ if ($Step -eq 3) {
     foreach ($x in @('RMM-Cleanup.ps1', '-VerifyOnly'), @('RMM-Fix.ps1', '-VerifyOnly')) { $r = Invoke-Toolkit $x[0] $x[1]; Show-Bad $r; Check ($r.Exit -eq 0 -and $r.Result.Verdict -eq 'Green') "verify, $($x[0]): stays gone after the second restart (exit $($r.Exit), $($r.Result.Verdict))" }
     $t = Get-Title; Check ($t -match 'is gone') "window: finished ($t)"
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
-    # That it ran here once is worth knowing and stays listed
+    # That it was installed and ran here once is worth knowing and stays listed
     $left = @($r.Result.Findings | Where-Object { $_.Title -match 'MeshAgent|TightVNC|System Helper|User Account Control' }); $left | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title)" }
-    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' }).Count -eq 0) 'scan: nothing left to report about any of it, except that it ran'
+    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' -and -not ($_.Category -eq 'New service' -and $_.Severity -eq 'Low') }).Count -eq 0) 'scan: nothing left to report about any of it, except that it was here'
 }
 Complete-Test

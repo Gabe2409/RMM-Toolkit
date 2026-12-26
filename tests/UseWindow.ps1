@@ -68,11 +68,15 @@ namespace Rmmtk {
         Far(Far win, string h, string v, string r) { dir = win.dir; how = h; value = v; row = r; }
         string[] Ask(string what, string text) {
             string id = (++n).ToString(), ask = Path.Combine(dir, "ask.txt"), answer = Path.Combine(dir, "answer-" + id + ".txt");
-            File.WriteAllLines(ask + ".tmp", new string[] { id, what, how, value, row, text }); File.Delete(ask); File.Move(ask + ".tmp", ask);
-            for (int i = 0; i < 1200; i++) {
-                if (File.Exists(answer)) { string[] a = File.ReadAllLines(answer); File.Delete(answer); if (a[0] == "error") throw new InvalidOperationException(a[1]); return a; }
-                System.Threading.Thread.Sleep(50);
+            bool asked = false; string[] a = null;
+            for (int i = 0; i < 1200 && a == null; i++) {
+                try {      // a virus scanner may be looking at a file right now: then again in a moment
+                    if (!asked) { File.WriteAllLines(ask + ".tmp", new string[] { id, what, how, value, row, text }); File.Delete(ask); File.Move(ask + ".tmp", ask); asked = true; }
+                    if (File.Exists(answer)) a = File.ReadAllLines(answer);
+                } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                if (a == null) System.Threading.Thread.Sleep(50);
             }
+            if (a != null) { if (a[0] == "error") throw new InvalidOperationException(a[1]); return a; }
             throw new TimeoutException("the window did not answer within a minute");
         }
         string Rest(string what) { string[] a = Ask(what, ""); return a.Length < 2 ? "" : string.Join("\r\n", a, 1, a.Length - 1); }
@@ -112,7 +116,8 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
     $open = {
         $what = "`"$root\Toolkit-GUI.ps1`""
         if ($script:fromInside) { Remove-Item $talk -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $talk -Force | Out-Null; $what = "`"$root\tests\ClickFromInside.ps1`" -Talk `"$talk`"" }
-        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $what -OutputRoot `"$OutputRoot`"" -PassThru
+        $x = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $what -OutputRoot `"$OutputRoot`"" -PassThru -RedirectStandardError "$talk.err" -RedirectStandardOutput "$talk.out"
+        $null = $x.Handle; $x
     }
     $see = {      # its frame, which is all that is needed to answer a message box
         $w = $null
@@ -146,6 +151,8 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
         if ($script:fail -ne $failed) { & $show }
     } catch {
         # Without this the test would go on and end with "All checks passed"
-        Check $false "window: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+        Check $false "window: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber); $(if (-not $p) { 'not started' } elseif ($p.HasExited) { "its program ended with $($p.ExitCode)" } else { 'its program still runs' }))"
+        Write-Host "  AT: $($_.ScriptStackTrace -replace '\r?\n', ' < ')"
+        Get-Content "$talk\stuck.txt", "$talk.err", "$talk.out" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -First 60 | ForEach-Object { Write-Host "  IT SAYS: $_" }
     } finally { if ($p -and -not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
 }
