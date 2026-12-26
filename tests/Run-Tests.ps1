@@ -853,4 +853,73 @@ $job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:0
 Assert-Equal "$((New-CustomerLetter -Results $job43) -match 'Second opinion: Microsoft Defender found nothing')" 'True' 'second opinion: in the customer letter'
 Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
 
+# ---------------------------------------------------------------------------
+# Version 2.5: the toolkit updates itself
+# ---------------------------------------------------------------------------
+Import-Module (Join-Path $root 'lib\RMMToolkit.Update.psm1') -Force -DisableNameChecking
+Add-Type -AssemblyName System.IO.Compression
+$dir44 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-update-$([guid]::NewGuid().ToString('N'))"
+$utf44 = New-Object Text.UTF8Encoding $false
+function New-Version44([string]$Version, [Collections.IDictionary]$Files) {      # path -> content, with a list that fits
+    $all = [ordered]@{}; foreach ($k in $Files.Keys) { $all[$k] = $utf44.GetBytes($Files[$k]) }
+    $all['checksums.txt'] = $utf44.GetBytes("# RMM Toolkit $Version, 2026-12-01`n$(@($Files.Keys | ForEach-Object { "$(Get-Sha256 $all[$_])  $_" }) -join "`n")`n"); $all
+}
+function New-Zip44([Collections.IDictionary]$Files, [string]$Top = 'RMM-Toolkit/') {
+    $m = New-Object IO.MemoryStream; $z = New-Object IO.Compression.ZipArchive($m, [IO.Compression.ZipArchiveMode]::Create, $true)
+    foreach ($k in $Files.Keys) { $s = $z.CreateEntry("$Top$k").Open(); $s.Write($Files[$k], 0, $Files[$k].Length); $s.Dispose() }
+    $z.Dispose(); return ,$m.ToArray()
+}
+function Write-Folder44([string]$To, [Collections.IDictionary]$Files) { foreach ($k in $Files.Keys) { $f = Join-Path $To $k; [void][IO.Directory]::CreateDirectory((Split-Path -Parent $f)); [IO.File]::WriteAllBytes($f, $Files[$k]) } }
+function Read-Folder44([string]$From) { @([IO.Directory]::GetFiles($From, '*', 'AllDirectories') | ForEach-Object { "$($_.Substring($From.Length + 1).Replace('\', '/'))=$([IO.File]::ReadAllText($_))" } | Where-Object { $_ -notlike 'checksums.txt=*' } | Sort-Object) -join '; ' }
+$try44 = { param($Action) try { & $Action | Out-Null; 'worked' } catch { $_.Exception.Message } }
+$old44 = New-Version44 '2.5.0' ([ordered]@{ 'Launch.bat' = 'old'; 'lib/A.psm1' = 'old a'; 'lib/Gone.psm1' = 'gone'; 'lib/GoneMine.psm1' = 'gone'; 'config/company.json' = 'c1'; 'config/rmm-signatures.json' = 's1'; 'config/ioc-watchlist.json' = 'w1' })
+$new44 = New-Version44 '2.6.0' ([ordered]@{ 'Launch.bat' = 'new'; 'lib/A.psm1' = 'new a'; 'lib/B.psm1' = 'new b'; 'config/company.json' = 'c2'; 'config/rmm-signatures.json' = 's2'; 'config/ioc-watchlist.json' = 'w2' })
+$zip44 = New-Zip44 $new44; $sha44 = Get-Sha256 $zip44
+$fresh44 = {
+    if (Test-Path $dir44) { Remove-Item $dir44 -Recurse -Force }; Write-Folder44 $dir44 $old44
+    [IO.File]::WriteAllText((Join-Path $dir44 'config/my-settings.json'), 'mine'); [IO.File]::WriteAllText((Join-Path $dir44 'msert.exe'), 'scanner'); [IO.File]::WriteAllText((Join-Path $dir44 'lib/GoneMine.psm1'), 'my change')
+}
+& $fresh44; $was44 = Read-Folder44 $dir44
+Assert-Equal "$((Get-FileList $dir44).Version) $((Get-FileList $dir44).Built.ToString('yyyy-MM-dd')) $((Get-FileList $dir44).Files.Count)" '2.5.0 2026-12-01 7' 'update: reads the list of files'
+Assert-Equal @(Get-FileList $root | Where-Object { $_ }).Count 0 'update: a copy of the source has no list'
+Assert-Equal "$(@(Test-ToolkitFiles $dir44 | ForEach-Object { "$($_.Path) $($_.State) $($_.Yours)" }))" 'lib/GoneMine.psm1 changed False' 'update: notices a changed file'
+[IO.File]::WriteAllText((Join-Path $dir44 'config/rmm-signatures.json'), 'my tools'); Remove-Item (Join-Path $dir44 'lib/A.psm1')
+Assert-Equal (@(Test-ToolkitFiles $dir44 | ForEach-Object { "$($_.Path) $($_.State) $($_.Yours)" }) -join ', ') 'config/rmm-signatures.json changed True, lib/A.psm1 missing False, lib/GoneMine.psm1 changed False' 'update: tells your changes from damage'
+
+# Nothing changes when anything is wrong with the download
+& $fresh44
+$bad44 = { param($Files) $z = New-Zip44 $Files; & $try44 { Install-ToolkitUpdate -Root $dir44 -Zip $z -Sha256 (Get-Sha256 $z) -Version '2.6.0' } }
+Assert-Equal (& $try44 { Install-ToolkitUpdate -Root $dir44 -Zip $zip44 -Sha256 ('0' * 64) -Version '2.6.0' }) 'The download is damaged: its checksum is wrong. Try again.' 'update: wrong checksum'
+Assert-Equal (& $try44 { Install-ToolkitUpdate -Root $dir44 -Zip $zip44 -Sha256 $sha44 -Version '2.5.0' }) 'Version 2.5.0 is not newer than this one (2.5.0).' 'update: never goes back'
+Assert-Equal (& $try44 { Install-ToolkitUpdate -Root $dir44 -Zip $zip44 -Sha256 $sha44 -Version '2.7.0' }) 'The download says it is version 2.6.0, not 2.7.0.' 'update: another version than announced'
+$x44 = [ordered]@{}; foreach ($k in $new44.Keys) { $x44[$k] = $new44[$k] }; $x44['lib/A.psm1'] = $utf44.GetBytes('other')
+Assert-Equal (& $bad44 $x44) 'The download is damaged: lib/A.psm1' 'update: a file that does not fit the list'
+$x44 = [ordered]@{}; foreach ($k in $new44.Keys) { $x44[$k] = $new44[$k] }; $x44['lib/More.psm1'] = $utf44.GetBytes('x')
+Assert-Equal (& $bad44 $x44) "The download has a file that doesn't belong there: lib/More.psm1" 'update: a file that is not in the list'
+Assert-Equal ((& $bad44 (New-Version44 '2.6.0' ([ordered]@{ '../evil.ps1' = 'x' }))) -match "a line that doesn't belong there: [0-9a-f]+  \.\./evil") 'True' 'update: a file outside the folder'
+Assert-Equal ((& $bad44 (New-Version44 '2.6.0' ([ordered]@{ 'lib/C:/evil.ps1' = 'x' }))) -match "doesn't belong there") 'True' 'update: a file on another drive'
+$x44 = [ordered]@{}; foreach ($k in $new44.Keys) { if ($k -ne 'checksums.txt') { $x44[$k] = $new44[$k] } }
+Assert-Equal ((& $bad44 $x44) -match "Version 2.6.0 can't be installed this way") 'True' 'update: a download without a list'
+$x44 = $zip44[0..([int]($zip44.Length / 2))]; Assert-Equal ((& $try44 { Install-ToolkitUpdate -Root $dir44 -Zip $x44 -Sha256 (Get-Sha256 $x44) -Version '2.6.0' }) -ne 'worked') 'True' 'update: half a zip'
+Assert-Equal (Read-Folder44 $dir44) $was44 'update: nothing changed by any of these'
+
+# A good one
+[IO.File]::WriteAllText((Join-Path $dir44 'config/rmm-signatures.json'), 'my tools'); [IO.File]::WriteAllText((Join-Path $dir44 'config/company.json'), 'my company'); [IO.File]::SetAttributes((Join-Path $dir44 'lib/A.psm1'), 'ReadOnly')
+$said44 = @(Install-ToolkitUpdate -Root $dir44 -Zip $zip44 -Sha256 $sha44 -Version '2.6.0')
+$good44 = 'config/company.json=my company; config/ioc-watchlist.json=w2; config/my-settings.json=mine; config/rmm-signatures.before-2.6.0.json=my tools; config/rmm-signatures.json=s2; Launch.bat=new; lib/A.psm1=new a; lib/B.psm1=new b; lib/GoneMine.psm1=my change; msert.exe=scanner'
+Assert-Equal ((Read-Folder44 $dir44) -replace '\s') ($good44 -replace '\s') 'update: new files in, old ones out, yours kept'
+Assert-Equal "$($said44.Count) $((Get-FileList $dir44).Version) $(@(Test-ToolkitFiles $dir44 | ForEach-Object { "$($_.Path) $($_.Yours)" }))" '2 2.6.0 config/company.json True' 'update: says what it kept'
+
+# Cut off at every possible place: the next start finishes it
+foreach ($n in 0..($new44.Count - 1)) {
+    & $fresh44; $r44 = Join-Path $dir44 'rmmtk-update'; Write-Folder44 $r44 $new44; [void](New-Item -ItemType Directory (Join-Path $dir44 'rmmtk-update.part'))
+    $i = 0; foreach ($k in $new44.Keys) { if ($i -lt $n) { [IO.File]::WriteAllBytes((Join-Path $dir44 $k), $new44[$k]) } elseif ($i -eq $n -and $k -ne 'checksums.txt') { [IO.File]::WriteAllText((Join-Path $dir44 $k), 'ha') }; $i++ }
+    $open44 = Test-UnfinishedUpdate $dir44; Complete-ToolkitUpdate -Root $dir44
+    $left44 = @(Test-ToolkitFiles $dir44).Count; Assert-Equal "$open44 $left44 $(Test-UnfinishedUpdate $dir44) $([IO.File]::ReadAllText((Join-Path $dir44 'config/my-settings.json')))" 'True 0 False mine' "update: cut off after $n files, then finished"
+}
+[IO.File]::WriteAllText((Join-Path $dir44 'CHANGELOG.md'), "# Changes`n`n## 2.7.0`n`n- **Two.** More`n  - x`n- Plain line. Rest`n`n## 2.6.0`n`n- **One:** more`n`n## 2.5.0`n`n- **Old.** x`n")
+Assert-Equal (@(Get-WhatsNew $dir44 '2.5.0') -join '|') 'Two|Plain line|One:' 'update: headlines of what is new'
+Remove-Item $dir44 -Recurse -Force
+Assert-Equal (& $try44 { Open-Address 'http://192.0.2.1/x' }) '192.0.2.1 is asked without encryption: anybody in between could change the answer.' 'update: nothing without encryption'
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

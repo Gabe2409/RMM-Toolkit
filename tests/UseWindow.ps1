@@ -110,13 +110,13 @@ function Show-WhyNoWindow($Process) {
     if (-not $try.WaitForExit(120000)) { & taskkill.exe /PID $try.Id /T /F *> $null; Write-Host '  Drawing it without showing it did not finish in 2 minutes' } else { Write-Host "  Drawing it without showing it: exit $($try.ExitCode), picture $(Test-Path "$env:TEMP\rmmtk-window.png")" }
     Get-Content $said, "$said.out" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -First 20 | ForEach-Object { Write-Host "    $_" }
 }
-function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
+function Use-Window([string]$OutputRoot, [scriptblock]$Steps, [string]$More = '') {
     if ((Get-Content -Raw "$root\lib\RMMToolkit.Common.psm1") -match "function Get-ToolkitVersion { '([\d.]+)' }") { $version = $Matches[1] }
     $talk = Join-Path $env:TEMP "rmmtk-talk-$PID"; $p = $null
     $open = {
         $what = "`"$root\Toolkit-GUI.ps1`""
         if ($script:fromInside) { Remove-Item $talk -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $talk -Force | Out-Null; $what = "`"$root\tests\ClickFromInside.ps1`" -Talk `"$talk`"" }
-        $x = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $what -OutputRoot `"$OutputRoot`"" -PassThru -RedirectStandardError "$talk.err" -RedirectStandardOutput "$talk.out"
+        $x = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $what -OutputRoot `"$OutputRoot`" $More" -PassThru -RedirectStandardError "$talk.err" -RedirectStandardOutput "$talk.out"
         $null = $x.Handle; $x
     }
     $see = {      # its frame, which is all that is needed to answer a message box

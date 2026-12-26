@@ -13,4 +13,4 @@ if errorlevel 1 (
 
 rem Files copied from a downloaded zip carry a "from the internet" mark; clear it for the toolkit folder only
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:TK_DIR -Recurse -File | Unblock-File"
-start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "%TK_DIR%Toolkit-GUI.ps1"
+start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "%TK_DIR%Toolkit-GUI.ps1" & exit /b
