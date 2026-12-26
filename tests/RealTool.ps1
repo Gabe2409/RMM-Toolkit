@@ -19,17 +19,25 @@ param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Key,
 
 # ---------------------------------------------------------------------------
 $clean = Get-PcState
+$worked = ''
+# The second time from the same place as the first, and not for ever: a refused installer may wait for a click
+function Invoke-Limited([string]$File, [string]$Arguments) {
+    $o = Join-Path $env:TEMP 'rmmtk-again.txt'; $p = Start-Process $File -ArgumentList $Arguments -PassThru -NoNewWindow -RedirectStandardOutput $o; $null = $p.Handle
+    if ($p.WaitForExit(100000)) { $code = $p.ExitCode } else { & taskkill.exe /PID $p.Id /T /F *> $null; $code = -1; Write-Host '  still waiting after 100 s, ended' }
+    Get-Content $o -ErrorAction SilentlyContinue | Where-Object { $_ -match '\w' } | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" }; $global:LASTEXITCODE = $code
+}
 function Install-Tool([string]$Again = '') {
-  foreach ($s in ($Source -split '\|')) {
+  foreach ($s in $(if ($Again) { $worked } else { $Source -split '\|' })) {
     $how, $id = $s -split ':', 2
     Write-Host "Installing $s"
     if ($how -eq 'file') {
         $x = if ($id -like '*.msi') { Start-Process msiexec.exe -ArgumentList "/i `"$id`" /qn /norestart" -Wait -PassThru } else { Start-Process $id -ArgumentList '/S' -Wait -PassThru }
         $global:LASTEXITCODE = $x.ExitCode
     }
-    elseif ($how -eq 'choco') { & choco.exe install $id $(if ($Again) { '--force' }) -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
+    elseif ($Again) { if ($how -eq 'choco') { Invoke-Limited 'choco.exe' "install $id --force -y --no-progress --ignore-checksums --limit-output" } else { Invoke-Limited 'winget.exe' "install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" } }
+    elseif ($how -eq 'choco') { & choco.exe install $id -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     else { & winget.exe install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
-    if ($LASTEXITCODE -in 0, 3010, 1641) { return $true }
+    if ($LASTEXITCODE -in 0, 3010, 1641) { $script:worked = $s; return $true }
     Write-Host "  exit $LASTEXITCODE"
   }
   return $false
