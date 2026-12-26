@@ -94,7 +94,11 @@ function Save-RestorePoint {
         else {
             $code = @($ps.EndInvoke($run))[-1]
             if ($code -eq 1058) { $why = 'System Restore is switched off on this PC' } elseif ($code) { $why = "Windows refused, error $code" }
-            elseif (-not @(Get-RestorePoints | Where-Object { $_.Name -eq $name -and @($before | ForEach-Object { $_.Number }) -notcontains $_.Number }).Count) { $why = 'Windows says it made one, but it is not on its list' }
+            else {      # it gets onto the list some seconds later
+                $known = @($before | ForEach-Object { $_.Number }); $there = $false
+                for ($i = 0; $i -lt 45 -and -not $there; $i++) { if ($i) { Start-Sleep -Seconds 1 }; $there = @(Get-RestorePoints | Where-Object { $_.Name -eq $name -and $known -notcontains $_.Number }).Count -gt 0 }
+                if (-not $there) { $why = 'Windows says it made one, but it is not on its list' }
+            }
         }
     } catch { $why = $_.Exception.Message }
     finally {

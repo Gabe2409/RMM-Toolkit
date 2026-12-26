@@ -20,6 +20,12 @@ published research in:
 
     RogueRMM  -  https://github.com/aakashraman/roguermm  -  MIT License, Copyright (c) 2026 Aakash Raman
 
+The binary format of App Control policies, written by lib/RMMToolkit.Block.psm1, was learned from:
+
+    WDACTools  -  https://github.com/mattifestation/WDACTools
+    BSD 3-Clause License, Copyright (c) 2021, Matt Graeber
+    No code was taken; the result was checked against Microsoft's ConvertFrom-CIPolicy.
+
 The checks for Windows' own remote-access features and the PRXY campaign names follow:
 
     Scam and Remote-Access Toolkit  -  https://github.com/Felzy613/scam-remote-access-toolkit

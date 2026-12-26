@@ -212,7 +212,12 @@ Check ($p.Exit -eq 0 -and $p.Errors -eq 0 -and $p.Result.DryRun -and @($p.Result
 Check (-not @(& $state $true)) 'preview: changed nothing'
 
 $hostsBefore = [IO.File]::ReadAllText($hosts)
-$c = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; $c.Text | ForEach-Object { Write-Host "  $_" }
+# Another program made a restore point just before: Windows then silently skips the next one for a day
+$client = (Get-CimInstance Win32_OperatingSystem).ProductType -eq 1
+$points = { @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Where-Object { $_.Description -like 'RMM Toolkit*' }).Count }
+$often = { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency }
+if ($client) { Enable-ComputerRestore -Drive "$env:SystemDrive\"; Checkpoint-Computer -Description 'Another program' -RestorePointType MODIFY_SETTINGS; $oftenBefore = "$(& $often)" }
+$c = $firstFix = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; $c.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c.Exit -eq 0 -and $c.Errors -eq 0) 'fix: clean result'
 Check (-not @(& $state $false)) 'fix: everything is put right'
 Check ((& $get $logon Userinit) -match '^[A-Z]:\\Windows\\system32\\userinit\.exe,$') "fix: Windows' own sign-in value ($(& $get $logon Userinit))"
@@ -250,21 +255,14 @@ Check ($v.Exit -eq 1 -and @($v.Result.Findings | Where-Object Category -eq 'Rema
 # ---------------------------------------------------------------------------
 # Restore point: only Windows for PCs has it
 # ---------------------------------------------------------------------------
-$points = { @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Where-Object { $_.Description -like 'RMM Toolkit*' }).Count }
-$often = { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency }
-$said = @($c.Text | Where-Object { $_ -match '\] Restore point \|' })
-if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) { Check (-not $said) 'restore point: a server has none, and nothing is said about it' }
+$said = @($firstFix.Text | Where-Object { $_ -match '\] Restore point \|' })
+if (-not $client) { Check (-not $said) 'restore point: a server has none, and nothing is said about it' }
 else {
-    Check (@($said).Count -eq 1) "restore point: $($said -replace '^.*Restore point \| ')"
-    $one = $ids['Task Manager blocked']
-    Enable-ComputerRestore -Drive "$env:SystemDrive\"; $was = & $often; $n = & $points; Write-Host "  System Restore switched on; $n of the toolkit there, frequency '$was'"
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $one -Force"; $x.Text | Where-Object { $_ -match 'estore point' } | ForEach-Object { Write-Host "  $_" }
-    Check ($x.Text -match 'Restore point \| .*Saved' -and (& $points) -eq $n + 1) "restore point: saved in $([int]$sw.Elapsed.TotalSeconds) s"
-    Check ("$(& $often)" -eq "$was") 'restore point: how often Windows makes one is as before'
-    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $one -Force"; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $one -Force"
-    Check ($x.Text -match 'is there already' -and (& $points) -eq $n + 1) 'restore point: only one per job'
-    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $one -Force"; Check ($u.Exit -eq 0) 'restore point: as it was before this part'
+    Check ($said.Count -eq 1 -and "$said" -match 'cleanup \| Saved' -and (& $points) -eq 1) "restore point: saved, although another program made one just before ($($said -replace '^.*Restore point \| '))"
+    Check ("$(& $often)" -eq $oftenBefore) 'restore point: how often Windows makes one is as before'
+    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($ids['Task Manager blocked']) -Force"
+    Check ("$($x.Text)" -match 'is there already' -and (& $points) -eq 1) 'restore point: only one per job'
+    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $($ids['Task Manager blocked']) -Force"; Check ($u.Exit -eq 0) 'restore point: as it was before this part'
 }
 
 # ---------------------------------------------------------------------------

@@ -104,6 +104,6 @@ foreach ($n in $notes) { $findings.Add((New-Finding -Severity 'Info' -Category '
 $sum = @("SECOND OPINION - $name", '==============', "Computer name : $env:COMPUTERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Scan          : $kind, $minutes min", '', "Result: $next", '') + @($findings | ForEach-Object { "  [$($_.Severity)] $($_.Title) $($_.Detail)" })
 $sum | Set-Content (Join-Path $out 'second-opinion.txt') -Encoding UTF8
 Write-TriageLog $next -Level $(if ($bad) { 'HIGH' } elseif ($code) { 'WARN' } else { 'OK' })
-Write-ToolkitResult -Folder $out -Tool Scanner -ExitCode $code -Verdict $(if ($bad) { 'Red' } elseif ($code -or $findings | Where-Object { $_.Severity -eq 'Medium' }) { 'Amber' } else { 'Green' }) -Targets $name -Findings $findings -NextStep $next -SummaryPath (Join-Path $out 'second-opinion.txt')
+Write-ToolkitResult -Folder $out -Tool Scanner -ExitCode $code -Verdict $(if ($bad) { 'Red' } elseif ($code -or @($findings | Where-Object { $_.Severity -eq 'Medium' }).Count) { 'Amber' } else { 'Green' }) -Targets $name -Findings $findings -NextStep $next -SummaryPath (Join-Path $out 'second-opinion.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code
