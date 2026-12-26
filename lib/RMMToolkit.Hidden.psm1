@@ -38,7 +38,7 @@ $script:Places = @(
     @{ What = 'with every remote desktop session'; Hive = 'HKLM'; Path = "$Ctl\Terminal Server\Wds\rdpwd"; Names = @('StartupPrograms'); Ok = '^rdpclip(\.exe)?$'; Rare = $true; Dll = $true; Split = '\s*,\s*'; To = 'rdpclip' }
     @{ What = 'with every remote desktop session'; Hive = 'HKLM'; Path = "$Ctl\Terminal Server\WinStations\RDP-Tcp"; Names = @('InitialProgram'); Rare = $true; To = '' }
     @{ What = 'with every remote desktop session'; Hive = 'HKLM'; Path = 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'; Names = @('InitialProgram'); Rare = $true; To = $null }
-    @{ What = 'with network programs';         Hive = 'HKLM'; Path = "$Svc\WinSock2\Parameters"; Names = @('AutodialDLL'); Ok = '^([A-Z]:\\Windows|%SystemRoot%)\\system32\\rasadhlp\.dll$'; Rare = $true; Dll = $true; To = 'C:\Windows\System32\rasadhlp.dll' }
+    @{ What = 'with network programs';         Hive = 'HKLM'; Path = "$Svc\WinSock2\Parameters"; Names = @('AutodialDLL'); Ok = '^([A-Z]:\\Windows|%SystemRoot%)\\system32\\rasadhlp\.dll$'; Rare = $true; Dll = $true; To = "$env:SystemRoot\System32\rasadhlp.dll" }
     @{ What = 'after every start of Windows';  Hive = 'HKLM'; Path = "$Ctl\BootVerificationProgram"; Names = @('ImagePath'); Rare = $true; To = $null }
     @{ What = 'with the DNS server';           Hive = 'HKLM'; Path = "$Svc\DNS\Parameters"; Names = @('ServerLevelPluginDll'); Rare = $true; Dll = $true; To = $null }
     @{ What = 'with every Office program';     Hive = 'Both'; Path = 'SOFTWARE\Microsoft\Office test\Special\Perf'; Names = @(''); Rare = $true; Dll = $true; To = $null }
@@ -115,7 +115,10 @@ function New-HiddenStartFix {
 function Get-ProfileScripts {
     # Scripts PowerShell runs whenever it starts: for everybody and for each user
     $dirs = @("$env:SystemRoot\System32\WindowsPowerShell\v1.0", "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0", "$env:ProgramFiles\PowerShell\7") +
-            @(foreach ($u in (Get-UserProfileFolders)) { foreach ($d in 'Documents', 'OneDrive\Documents') { "$u\$d\WindowsPowerShell"; "$u\$d\PowerShell" } })
+            @(foreach ($u in (Get-UserProfileFolders)) {
+                $docs = @("$u\Documents") + @(try { [IO.Directory]::GetDirectories($u, 'OneDrive*') | ForEach-Object { "$_\Documents" } } catch { })      # also 'OneDrive - Company'
+                foreach ($d in $docs) { "$d\WindowsPowerShell"; "$d\PowerShell" }
+            })
     foreach ($d in $dirs) { if ([IO.Directory]::Exists($d)) { try { [IO.Directory]::GetFiles($d, '*profile.ps1') } catch { } } }
 }
 
