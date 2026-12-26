@@ -124,7 +124,9 @@ if ($b -and -not $BreakInstaller) {
     $t = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
     $t.Result.Findings | Where-Object { $_.Category -in 'Keep out', 'Blocked start', 'Remote tool', 'Program rules', 'Not checked' } | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
     Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Keep out' -and $_.Title -match 'is blocked' }).Count -eq 1 -and $t.Errors -eq 0) 'block: the scan says it is blocked'
-    Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Blocked start' }).Count -eq 1) 'block: the scan says that somebody tried'
+    $told = @($t.Result.Findings | Where-Object { $_.Category -eq 'Blocked start' }).Count -eq 1
+    Check $told 'block: the scan says that somebody tried'
+    if (-not $told -and $worked -like 'choco:*') { Get-Content "$env:ProgramData\chocolatey\logs\chocolatey.log" -Tail 250 | Where-Object { $_ -match 'Running|Executing|exit|skip|already|block|policy|msi|\.exe' } | Select-Object -Last 40 | ForEach-Object { Write-Host "  CHOCO $_" } }
     if (@($t.Result.Tools | Where-Object { $_.Key -eq $Key }).Count) {
         # Its own uninstaller may be refused as well, the removal has to cope
         $c = Invoke-Toolkit $script "$pick -Force"; $c.Text | Where-Object { $_ -match ' \| |REMAINING|AT THE RESTART|FullyQualified|^At |Exception' } | ForEach-Object { Write-Host "  $_" }
