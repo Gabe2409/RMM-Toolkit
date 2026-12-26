@@ -922,4 +922,23 @@ Assert-Equal (@(Get-WhatsNew $dir44 '2.5.0') -join '|') 'Two|Plain line|One:' 'u
 Remove-Item $dir44 -Recurse -Force
 Assert-Equal (& $try44 { Open-Address 'http://192.0.2.1/x' }) '192.0.2.1 is asked without encryption: anybody in between could change the answer.' 'update: nothing without encryption'
 
+# The weekly lists: what is new becomes the next version; a source that suddenly shrinks is refused
+$dir45 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-lists-$([guid]::NewGuid().ToString('N'))"
+foreach ($x in 'lib', 'config', 'tools') { [void](New-Item -ItemType Directory (Join-Path $dir45 $x) -Force); Copy-Item (Join-Path $root "$x/*") (Join-Path $dir45 $x) }
+[IO.File]::WriteAllText("$dir45/CHANGELOG.md", "# Changes`n`n## $(Get-ToolkitVersion)`n`n- x`n")
+$json45 = { param($n, $extra) '[' + (@(1..$n | ForEach-Object { "{`"Id`":`"id-$_`",`"Category`":`"vulnerable driver`",`"Tags`":[`"d$_.sys`"],`"KnownVulnerableSamples`":[{`"SHA256`":`"$(('{0:x4}' -f $_) * 16)`",`"Company`":`"Maker`",`"Sections`":{`"init`":1,`"INIT`":2}}]}" }) + @($extra | Where-Object { $_ }) -join ',') + ']' }
+$rmm45 = '[' + (@(1..20 | ForEach-Object { "{`"Name`":`"Testremote Number $_`",`"Details`":{`"InstallationPaths`":[`"C:\\Program Files\\T\\testremote$_.exe`"],`"PEMetadata`":[]},`"Artifacts`":{}}" }) -join ',') + ']'
+[IO.File]::WriteAllText("$dir45/r1.json", $rmm45); [IO.File]::WriteAllText("$dir45/d1.json", (& $json45 20)); [IO.File]::WriteAllText("$dir45/d2.json", (& $json45 5))
+[IO.File]::WriteAllText("$dir45/d3.json", (& $json45 20 "{`"Id`":`"new`",`"Category`":`"malicious`",`"Tags`":[`"new.sys`"],`"KnownVulnerableSamples`":[{`"SHA256`":`"$('ab' * 32)`"}]}"))
+$lists45 = { param($d) try { & "$dir45/tools/Update-Lists.ps1" -RmmSource "$dir45/r1.json" -DriverSource "$dir45/$d.json" -Root $dir45 -NotesFile "$dir45/notes.txt" *> $null; if (Test-Path "$dir45/notes.txt") { ([IO.File]::ReadAllText("$dir45/notes.txt").Trim() -replace '\n', ' / '); Remove-Item "$dir45/notes.txt" } else { 'nothing new' } } catch { $_.Exception.Message } }
+$v45 = [version](Get-ToolkitVersion); $next45 = "$($v45.Major).$($v45.Minor).$($v45.Build + 1)"
+[void](& "$dir45/tools/Update-RmmCatalog.ps1" -Source "$dir45/r1.json" -OutFile "$dir45/config/lolrmm-catalog.json" *> $null); [void](& "$dir45/tools/Update-DriverList.ps1" -Source "$dir45/d1.json" -OutFile "$dir45/config/bad-drivers.txt" *> $null)
+Assert-Equal @([IO.File]::ReadAllLines("$dir45/config/bad-drivers.txt") | Where-Object { $_ -notlike '#*' }).Count 20 'lists: reads drivers with names that differ only in case'
+Assert-Equal (& $lists45 'd1') 'nothing new' 'lists: the same again'
+Assert-Equal (& $lists45 'd2') "Drivers: 5 entries instead of 20. That can't be right; look at the source before you use it." 'lists: a source that suddenly shrinks'
+Assert-Equal (& $lists45 'd3') "$next45 / - **Dangerous driver: 1 new** (LOLDrivers)" 'lists: a new driver'
+Assert-Equal "$([IO.File]::ReadAllText("$dir45/lib/RMMToolkit.Common.psm1") -match "Get-ToolkitVersion \{ '$([regex]::Escape($next45))' \}") $([IO.File]::ReadAllText("$dir45/CHANGELOG.md") -match "(?s)^# Changes\s+## $([regex]::Escape($next45))\s.+## $([regex]::Escape((Get-ToolkitVersion)))\s")" 'True True' 'lists: becomes the next version'
+Remove-Item $dir45 -Recurse -Force
+Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -Force -DisableNameChecking
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
