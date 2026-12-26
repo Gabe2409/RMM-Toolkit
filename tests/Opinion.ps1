@@ -16,6 +16,10 @@ $say = { param($r) $r.Text | Where-Object { $_ -match '\S' } | Select-Object -La
 
 # A folder Defender was told to ignore, as attackers do. The exceptions GitHub made for its whole drives go first.
 if ($Part -eq 'Defender' -and $s -and $s.AMServiceEnabled) {
+    # Microsoft's scanners take provjobd.exe, with which GitHub steers its machines, for Trojan:Win32/Gracing. Defender would remove it, and the machine never answers again.
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $ids = @(Get-MpThreatCatalog -ErrorAction SilentlyContinue | Where-Object { $_.ThreatName -like 'Trojan:Win32/Gracing*' } | ForEach-Object { $_.ThreatID })
+    if ($ids) { Set-MpPreference -ThreatIDDefaultAction_Ids $ids -ThreatIDDefaultAction_Actions @($ids | ForEach-Object { 6 }) }
+    Write-Host "  left alone here: $($ids -join ', ') -> $((Get-MpPreference).ThreatIDDefaultAction_Actions -join ', ') ($([int]$sw.Elapsed.TotalSeconds) s)"
     foreach ($x in @((Get-MpPreference).ExclusionPath)) { if ($x) { Remove-MpPreference -ExclusionPath $x -ErrorAction SilentlyContinue } }
     $dir = 'C:\rmmtk-ignored'; New-Item -ItemType Directory $dir -Force | Out-Null; Add-MpPreference -ExclusionPath $dir
     Start-Sleep 3; [IO.File]::WriteAllText("$dir\test.com", $eicar)
