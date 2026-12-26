@@ -263,6 +263,8 @@ Assert-Equal (($mine | ForEach-Object { $_.Name }) -join ',') "AnyDesk,AnyDesk,A
 $busy = { param($p) New-Id 'Foo Inc' 'Foo' $long }
 Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Firewall rule' 'x' 'C:\src\AnyDesk\foo.exe') -Vendor $adv -Index $cfg.Index -Identity $busy) $false 'traces: a folder name alone does not make another program part of the tool'
 Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'x' 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\icon.exe') -Vendor $adv -Index $cfg.Index -Codes '{11111111-2222-3333-4444-555555555555}' -Identity $nobody) $true 'traces: shortcut of a Windows Installer product'
+$wd = { param($d) Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'Read Me' 'C:\Program Files\Windows NT\write.exe' '' '' $d) -Vendor $adv -Index $cfg.Index -Folders 'C:\Program Files\AnyDesk' -Identity $nobody }
+Assert-Equal "$(& $wd 'c:\program files\anydesk\') $(& $wd 'C:\Program Files\AnyDesk\doc') $(& $wd 'C:\Program Files\AnyDesk2') $(& $wd '')" 'True True False False' 'traces: a shortcut that works in the tool''s folder'
 $scx = { param($name, $path, $ids, $shared) Test-ScreenConnectTrace -Trace (New-Trace 'Firewall rule' $name $path) -Ids $ids -Shared $shared }
 Assert-Equal (& $scx 'sc-0123456789abcdef' '' '0123456789abcdef' $false) $true 'traces: ScreenConnect link handler of the client'
 Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $false) $false 'traces: another ScreenConnect client is left alone'

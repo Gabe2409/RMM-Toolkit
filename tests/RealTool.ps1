@@ -117,7 +117,7 @@ if ($b -and -not $BreakInstaller) {
     Check ($alive.Count -eq 0) "block: nothing of it runs $($alive -join ', ')"
     $names = @($added | Where-Object { $_ -match '^SERVICE\s+(.+)$' } | ForEach-Object { $Matches[1] })
     foreach ($s in @(Get-Service -Name $names -ErrorAction SilentlyContinue)) { if ($s.Status -ne 'Running') { Start-Service $s.Name -ErrorAction SilentlyContinue }; $s.Refresh(); Check ($s.Status -ne 'Running') "block: its service can't start: $($s.Name)" }
-    foreach ($f in @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue } | Select-Object -First 25)) {
+    foreach ($f in @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue } | Where-Object { $_.Name -notmatch '^unins' } | Select-Object -First 25)) {      # an uninstaller would wait for a click and hold its files
         $i = New-Object Diagnostics.ProcessStartInfo $f.FullName; $i.UseShellExecute = $false
         try { $q = [Diagnostics.Process]::Start($i); Write-Host "  RUNS    $($f.FullName) '$($f.VersionInfo.ProductName)' '$($f.VersionInfo.OriginalFilename)'"; if (-not $q.WaitForExit(1500)) { $q.Kill() } } catch { Write-Host "  refused $($f.FullName): $(("$($_.Exception.InnerException.Message)" -split '\.')[0])" }
     }

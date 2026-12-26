@@ -230,9 +230,10 @@ foreach ($k in $targets) {
     foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
     foreach ($f in $t.Files)    { if (@($t.Folders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { Move-ToEvidence -Path $f } }
     foreach ($u in $t.Uninstall) {
-        # Keep the entry while its program is still there: it is the way to uninstall it later
+        # Keep the entry while its program is still there: it is the way to uninstall it later. What goes at the restart counts as gone.
         $loc = ([string]$u.InstallLocation).Trim('" '); $exe = Get-CommandTargetPath $u.UninstallString
-        if ($DryRun -or $exe -match 'msiexec' -or ($loc -and (Test-Path -LiteralPath $loc)) -or ($exe -match '\\' -and (Test-Path -LiteralPath $exe))) { continue }
+        $stays = { param($p) (Test-Path -LiteralPath $p) -and -not (Test-WaitsForRestart $p) }
+        if ($DryRun -or $exe -match 'msiexec' -or ($loc -and (& $stays $loc)) -or ($exe -match '\\' -and (& $stays $exe))) { continue }
         Remove-UninstallEntry $u
     }
 }
