@@ -348,7 +348,7 @@ function Get-RefusedStarts {
     param([datetime]$Since)
     try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $Since } -MaxEvents 500 -ErrorAction Stop) } catch { return }
     foreach ($e in $ev) {
-        $h = @{}; foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $h[[string]$d.Name] = [string]$d.'#text' }
+        $h = @{}; foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $h[$d.GetAttribute('Name')] = $d.InnerText }
         if ("{$($h['PolicyGUID'].Trim('{}'))}" -ne $script:PolicyId) { continue }
         [pscustomobject]@{ Time = $e.TimeCreated; Path = ($h['File Name'] -replace '^\\Device\\HarddiskVolume\d+', '') }
     }

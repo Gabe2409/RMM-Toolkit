@@ -1297,7 +1297,7 @@ function Invoke-FileSweep {
     $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
     $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
     $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
-        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $queue = New-Object System.Collections.Queue
     $visited = @{}
@@ -1320,7 +1320,8 @@ function Invoke-FileSweep {
                 }
                 $files++
                 if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
-                if ($rxProg.IsMatch($name)) {
+                if ($name.EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase)) { $out.Drivers.Add($e) }
+                elseif ($rxProg.IsMatch($name)) {
                     if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
                     if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
                 } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name) -and -not (Test-EmbeddedBrowserProfile $full)) { $out.BrowserData.Add($e) }
@@ -1328,7 +1329,7 @@ function Invoke-FileSweep {
         } catch { }   # folder not readable or gone meanwhile
     }
     $out.Folders = $folders; $out.Files = $files
-    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData') { $out.$p = $out.$p.ToArray() }
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData', 'Drivers') { $out.$p = $out.$p.ToArray() }
     return $out
 }
 

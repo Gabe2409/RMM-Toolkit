@@ -111,6 +111,21 @@ $rule = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0\Paths
 & $set $rule 'ItemData' 'C:\rmmtk-none\adwcleaner.exe'
 & $plant 'rule against cleaning tools' 'Rules keep these from starting: C:\\rmmtk-none\\adwcleaner' $false { [bool](& $get $rule 'ItemData') }
 
+# Drivers: harmless ones of Windows itself, put on the toolkit's list for this test. Not loaded, and never as a real attack driver.
+$drvList = Join-Path $root 'config\bad-drivers.txt'; $drvDir = "$env:ProgramData\rmmtk-drv"; New-Item -ItemType Directory $drvDir -Force | Out-Null
+Import-Module (Join-Path $root 'lib\RMMToolkit.Drivers.psm1') -DisableNameChecking
+foreach ($x in @('m', 'null.sys', "$drvDir\helper.sys"), @('v', 'beep.sys', "$env:PUBLIC\fan.sys")) {
+    # One letter of the text at its start is changed, so that Windows' own copy is not on the list as well
+    $b = [IO.File]::ReadAllBytes("$env:SystemRoot\System32\drivers\$($x[1])"); $b[0x50] = $b[0x50] -bxor 1; [IO.File]::WriteAllBytes($x[2], $b)
+    [IO.File]::AppendAllText($drvList, "$($x[0])`trmmtk-$($x[1])`tTest`t00000000-0000-0000-0000-000000000000`t$(@(Get-DriverPrints $x[2])[1])`n")
+}
+& sc.exe create rmmtkdrv type= kernel start= demand binPath= "$drvDir\helper.sys" | Out-Null
+$drvStart = { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\rmmtkdrv').Start }
+& $plant 'attack driver' "Malicious driver: rmmtk-null\.sys \(Test\)" $true { (& $drvStart) -eq 3 }
+& $plant 'driver with a hole, only a file' 'Driver with a known hole: rmmtk-beep\.sys' $false { Test-Path "$env:PUBLIC\fan.sys" }
+& $set 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable 0 DWord
+& $plant 'driver blocklist off' 'no longer refuses dangerous drivers' $false { (& $get 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable) -eq 0 }
+
 # What the SCKit worm leaves behind
 $wormTask = 'TrapWatch'; $wormDir = "$env:ProgramData\RelayTrap"; New-Item -ItemType Directory $wormDir -Force | Out-Null; 'x' | Set-Content "$wormDir\note.txt"
 Register-ScheduledTask -TaskName $wormTask -Action (New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c rem') -Trigger (New-ScheduledTaskTrigger -Daily -At '03:07') | Out-Null

@@ -8,11 +8,22 @@
     Microsoft's own command makes from the same rules.
 #>
 . (Join-Path $PSScriptRoot 'PcState.ps1')
-foreach ($m in 'Common', 'Block') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Drivers', 'Block') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $work = 'C:\rmmtk-block'; [void][IO.Directory]::CreateDirectory($work)
 $build = [Environment]::OSVersion.Version.Build
 $ciTool = [IO.File]::Exists("$env:SystemRoot\System32\CiTool.exe")
 Write-Host "Windows build $build.$(Get-WindowsUpdateLevel), CiTool: $ciTool"
+
+# ---------------------------------------------------------------------------
+Write-Host "`n--- Drivers: same fingerprint as Microsoft's command, and how long all of them take ---"
+$some = @(Get-ChildItem "$env:SystemRoot\System32\drivers\*.sys" | Get-Random -Count 12) + @(Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository\*\*.sys" | Get-Random -Count 12)
+$same = @($some | Where-Object {
+    $ms = @(New-CIPolicyRule -Level Hash -DriverFilePath $_.FullName -WarningAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Hash Sha256$' } | ForEach-Object { "$($_.attributes['Hash'])$($_.Hash)" })[0]
+    $own = @(Get-DriverPrints $_.FullName)[1]; $ok = "$ms" -ieq $own; if (-not $ok) { Write-Host "  $($_.FullName): $ms / $own" }; $ok })
+Check ($same.Count -eq $some.Count) "drivers: $($same.Count) of $($some.Count) fingerprints are the same as Microsoft's"
+$sw = [Diagnostics.Stopwatch]::StartNew(); $d = @(Get-DriverFindings); $all = @(Get-RegSubKeyNames HKLM 'SYSTEM\CurrentControlSet\Services' | Where-Object { (Get-RegValues HKLM "SYSTEM\CurrentControlSet\Services\$_")['Type'] -in 1, 2 }).Count
+Write-Host "  $all drivers checked in $([Math]::Round($sw.Elapsed.TotalSeconds, 1)) s"; $d | ForEach-Object { Write-Host "  $($_.Severity) $($_.Title) | $($_.Detail)" }
+Check (-not @($d | Where-Object { $_.Severity -ne 'Low' }).Count) 'drivers: no alarm on a normal Windows'
 
 # ---------------------------------------------------------------------------
 Write-Host "`n--- Same file as Microsoft's command ---"

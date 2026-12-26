@@ -59,7 +59,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Block', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Block', 'Drivers', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so the report is still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -85,7 +85,7 @@ if ($isAdmin) {
 
 $earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot | Sort-Object { [datetime]$_.Time } -Descending)
 $wanted = @($Id | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -match '^fix:[0-9a-f]{12}$' } | Select-Object -Unique)
-$needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Hidden', 'Browser', 'Virus protection'      # without these an item could look gone
+$needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Hidden', 'Browser', 'Drivers', 'Virus protection'      # without these an item could look gone
 
 function Get-ReportedFiles {
     <#
@@ -112,7 +112,7 @@ $readErrors = [System.Collections.Generic.List[string]]::new()
 function Get-Candidates {
     # Everything on this PC a fix exists for, id -> fix, read from Windows now
     $readErrors.Clear()
-    $mods = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+    $mods = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'Drivers' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
     $read = Invoke-ParallelCollect -Work (Get-FixWork) -Modules $mods -Arguments @{ Watchlist = $cfg.Watchlist } -TimeoutSeconds 120
     foreach ($k in $read.Errors.Keys) { Write-TriageLog "Could not read $($k): $($read.Errors[$k])" -Level WARN; $readErrors.Add($k) }
     # Same for a browser profile that can't be read or a Defender that doesn't answer, when that is what this is about

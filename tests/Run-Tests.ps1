@@ -760,4 +760,39 @@ $job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-
 Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-CustomerLetter -Results $job41) -match 'refuses to start AnyDesk' | ForEach-Object { 'letter' } | Select-Object -First 1)" 'AnyDesk letter' 'block: told to the customer'
 Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
 
+# ---------------------------------------------------------------------------
+# 42. Drivers that attackers bring along
+# ---------------------------------------------------------------------------
+Import-Module (Join-Path $root 'lib\RMMToolkit.Drivers.psm1') -Force -DisableNameChecking
+$list42 = Get-BadDriverList
+$rows42 = @($list42.Values | Select-Object -Unique)
+Assert-Equal "$($list42.Count -gt 1800) $(@($list42.Keys | Where-Object { $_ -notmatch '^[0-9a-f]{64}$' }).Count) $(@($rows42 | Where-Object { $_.Kind -notin 'm', 'v' -or -not $_.Name -or $_.Id -notmatch '^[0-9a-f-]{36}$' }).Count)" 'True 0 0' 'drivers: the list is complete and readable'
+Assert-Equal @($rows42 | Where-Object { $_.Kind -eq 'v' -and $_.Company -eq 'Microsoft Corporation' }).Count 0 'drivers: none of Windows itself'
+# A small program file; its fingerprints were worked out by other means
+$b42 = New-Object byte[] 1203; $b42[0] = 0x4D; $b42[1] = 0x5A; $b42[0x3C] = 0x80; $b42[0x80] = 0x50; $b42[0x81] = 0x45; $b42[0x98] = 0x0B; $b42[0x99] = 2
+for ($i = 600; $i -lt 1203; $i++) { $b42[$i] = ($i * 7) % 251 }
+[BitConverter]::GetBytes(0x12345678).CopyTo($b42, 0x80 + 88)
+$dir42 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-drv-$PID"; [void][IO.Directory]::CreateDirectory($dir42); $f42 = Join-Path $dir42 'a.sys'; [IO.File]::WriteAllBytes($f42, $b42)
+Assert-Equal (@(Get-DriverPrints $f42) -join ' ') '754535067ceaedd97a0725b184e03cc3549dac1ed7983b00b3fc8d2a990eff9c 1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0' 'drivers: fingerprints of a file without signature'
+# The same with a signature at the end and another checksum: still the same driver
+$s42 = New-Object byte[] 1224; $b42.CopyTo($s42, 0); [BitConverter]::GetBytes(1208).CopyTo($s42, 0x80 + 168); [BitConverter]::GetBytes(16).CopyTo($s42, 0x80 + 172); $s42[1208] = 16; $s42[0x80 + 88] = 1
+[IO.File]::WriteAllBytes($f42, $s42)
+Assert-Equal @(Get-DriverPrints $f42)[1] '1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0' 'drivers: a signature changes nothing'
+[IO.File]::WriteAllText($f42, ('MZ' + ('x' * 600))); Assert-Equal @(Get-DriverPrints $f42).Count 1 'drivers: a broken file causes no error'
+[IO.File]::WriteAllText($f42, 'no program'); Assert-Equal "$(Get-DriverPrints $f42)$(Find-BadDriver $f42)$(Find-BadDriver "$f42.none")" '' 'drivers: other files are nothing'
+$list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'] = [pscustomobject]@{ Kind = 'm'; Name = 'evil.sys'; Company = ''; Id = '0' }; [IO.File]::WriteAllBytes($f42, $s42)
+Assert-Equal (Find-BadDriver $f42).Name 'evil.sys' 'drivers: found by content, whatever it is called'
+$l42 = @(Get-LooseDriverFindings @($f42)); Assert-Equal "$($l42.Count) $($l42[0].Severity) $($l42[0].Title)" '1 High Malicious driver: evil.sys' 'drivers: a loose file'
+$list42.Remove('1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'); Remove-Item -LiteralPath $dir42 -Recurse -Force
+$oldRoot = $env:SystemRoot; $oldDrive = $env:SystemDrive; $env:SystemRoot = 'C:\Windows'; $env:SystemDrive = 'C:'
+Assert-Equal ((@('\SystemRoot\System32\drivers\a.sys', 'System32\drivers\a.sys', '\??\C:\Temp\a.sys', '', '"C:\x y\a.sys"', '\Windows\a.sys') | ForEach-Object { Resolve-DriverPath $_ 'svc' }) -join '|') `
+    'C:\Windows\System32\drivers\a.sys|C:\Windows\System32\drivers\a.sys|C:\Temp\a.sys|C:\Windows\System32\drivers\svc.sys|C:\x y\a.sys|C:\Windows\a.sys' 'drivers: every way of writing the path'
+$env:SystemRoot = $oldRoot; $env:SystemDrive = $oldDrive
+Assert-Equal ((@(@('m', 'C:\Windows\System32\drivers\a.sys', $false), @('v', 'C:\Windows\System32\drivers\a.sys', $false), @('v', 'C:\Program Files\MSI Afterburner\RTCore64.sys', $false), @('v', 'C:\Windows\Temp\cpuz.sys', $false), @('v', 'C:\Program Files\x\a.sys', $true)) |
+    ForEach-Object { Get-DriverRating $_[0] $_[1] $_[2] }) -join ',') 'High,Low,Low,Medium,Medium' 'drivers: rated by kind and place'
+$d42 = { param($start, $name = 'x') [pscustomobject]@{ Name = $name; Path = 'C:\x.sys'; Start = $start } }
+Assert-Equal ((@((New-DriverFix (& $d42 3) @{} -On), (New-DriverFix (& $d42 0) @{}), (New-DriverFix (& $d42 4) @{}), (New-DriverFix (& $d42 3 'kbd') @{ kbd = $true })) | ForEach-Object { "$(if ($_) { "$($_.Kind) $($_.On) $($_.Data.Changes[0].To)" } else { '-' })" }) -join ',') 'Registry True 4,-,-,-' 'drivers: never one that disks or the keyboard need'
+$read42 = { param($hive, $path) if ($path -like '*CI\Config') { @{ VulnerableDriverBlocklistEnable = 0 } } }
+Assert-Equal ((@(Get-ProtectionFindings -Read $read42 -Managed $false) | ForEach-Object { "$($_.Severity) $($_.Fix.Data.Changes[0].To) $($_.Title)" }) -join '|') 'Medium 1 Windows no longer refuses dangerous drivers (its blocklist is off)' 'drivers: Windows'' own list is off'
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

@@ -475,8 +475,8 @@ $ui.BtnSettings.Add_Click({ Invoke-Safely { if (Show-SettingsWindow -Owner $win 
 $ui.LstTools.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] { param($s, $e)
     $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Invoke-RowButton ([string]$b.Tag) $b.DataContext.Row } } })
 $ui.BtnBack.Add_Click({ Invoke-Safely { Show-Findings @($script:scan); Update-Window } })
-$ui.ChkAll.Add_Click({ Invoke-Safely { Update-TimeFilter } })
-$ui.ChkBlock.Add_Click({ Invoke-Safely { Update-Window } })
+# Not the click: a screen reader ticks a box without one
+foreach ($e in 'Checked', 'Unchecked') { $ui.ChkAll."Add_$e"({ Invoke-Safely { Update-TimeFilter } }); $ui.ChkBlock."Add_$e"({ Invoke-Safely { Update-Window } }) }
 $ui.BtnFolder.Add_Click({ Invoke-Safely {
     $dir = if ($script:shown -and $script:shown[0].SummaryPath) { Split-Path -Parent $script:shown[0].SummaryPath } else { $OutputRoot }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -486,7 +486,7 @@ $ui.BtnCopy.Add_Click({ Invoke-Safely {
     $lines = @($tblFind.DefaultView | ForEach-Object { "[$($_.Severity)] $($_.Category): $($_.Title)$(if ($_.Detail) { "`r`n    $($_.Detail)" })" })
     if ($lines) { [Windows.Clipboard]::SetText($lines -join "`r`n"); $ui.TxtShown.Text = "Copied $($lines.Count) finding$(if ($lines.Count -ne 1) { 's' })" }
 } })
-foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo') { $ui[$s].Add_Click({ Invoke-Safely { Update-Filter } }) }
+foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo') { foreach ($e in 'Checked', 'Unchecked') { $ui[$s]."Add_$e"({ Invoke-Safely { Update-Filter } }) } }
 $ui.TxtSearch.Add_TextChanged({ Invoke-Safely { Update-Filter } })
 foreach ($l in $ui.LstTools, $ui.LstFind) {
     $l.Add_PreviewKeyDown({ param($s, $e)     # space ticks the row, wherever the focus is in it

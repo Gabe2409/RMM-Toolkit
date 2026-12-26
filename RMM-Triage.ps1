@@ -51,7 +51,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-$modules = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'Block', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'Block', 'Drivers', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
 $modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
 $ToolkitVersion = Get-ToolkitVersion
@@ -96,6 +96,7 @@ $work['Settings']    = { param($Watchlist) Get-SettingFindings -Watchlist $Watch
 $work['Hidden']      = { param($Watchlist, $DetectDays) Get-HiddenStarts -Watchlist $Watchlist -Since (Get-Date).AddDays(-$DetectDays) }
 $work['Management']  = { param($Watchlist) Get-ManagementFindings -Watchlist $Watchlist }
 $work['Rules']       = { param($Watchlist, $Since) [pscustomobject]@{ State = Get-BlockState; Support = Test-BlockSupport; Boot = Get-BootMoment; Refused = @(Get-RefusedStarts -Since $Since); Others = @(Get-PolicyFindings -Managed (Test-ManagedPC -Watchlist $Watchlist)) } }
+$work['Drivers']     = { Get-DriverFindings }
 $work['Typed']       = { param($Watchlist) Get-SuspiciousTypedCommands -Patterns @($Watchlist.typedCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) }
 $work['Ran']         = { Get-ProgramRuns }
 $work['Events']      = {
@@ -118,7 +119,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -382,7 +383,7 @@ if ($def -and $def.Available) {
 } else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
 if ($def) { foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in $def.$k) { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
 foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) -Past }
-foreach ($x in $d['Settings']) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix }
+foreach ($x in @($d['Settings']) + @($d['Drivers']) + @(if ($files) { Get-LooseDriverFindings @($files.Drivers | ForEach-Object { $_.FullName }) })) { if ($x) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix } }
 foreach ($x in $d['Typed']) {
     Add-Finding $x.Severity 'Typed command' "Entered in the $($x.Where)$(if ($x.Time) { ' ' + $x.Time.ToString('yyyy-MM-dd HH:mm') }) on $($x.User)'s account: $(if ($x.Command.Length -gt 120) { $x.Command.Substring(0, 120) + '...' } else { $x.Command })" `
         "$(if ($x.Where -eq 'PowerShell') { 'Fetches something from the internet and runs it. Technicians and developers do that too.' } else { 'Nobody types this by hand: a fake "I am not a robot" page or a caller has the victim paste it. Whatever it fetched ran with the rights of that user.' }) Full command: $($x.Command)" -Past
