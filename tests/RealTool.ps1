@@ -108,7 +108,7 @@ if ($b -and -not $BreakInstaller) {
     $id = Get-FixId 'Block' $Key
     $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $id -Force"; $x.Text | Where-Object { $_ -match '\[Fix\]|Check:|FullyQualified' } | ForEach-Object { Write-Host "  $_" }
     Check ($x.Exit -eq 0 -and $x.Errors -eq 0 -and $x.Text -match '\[Fix\].*Done') 'block: put in place'
-    $quiet = Get-PcState
+    $quiet = Get-PcState; $from = Get-Date
     Write-Host "  installed again: $(Install-Tool 'again')"
     Start-Sleep 12
     $new = Compare-State $quiet (Get-PcState); Write-Host "  the new install left $($new.Count) things"
@@ -120,6 +120,9 @@ if ($b -and -not $BreakInstaller) {
     foreach ($f in @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue } | Select-Object -First 25)) {
         $i = New-Object Diagnostics.ProcessStartInfo $f.FullName; $i.UseShellExecute = $false
         try { $q = [Diagnostics.Process]::Start($i); Write-Host "  RUNS    $($f.FullName) '$($f.VersionInfo.ProductName)' '$($f.VersionInfo.OriginalFilename)'"; if (-not $q.WaitForExit(1500)) { $q.Kill() } } catch { Write-Host "  refused $($f.FullName): $(("$($_.Exception.InnerException.Message)" -split '\.')[0])" }
+    }
+    foreach ($l in 'Microsoft-Windows-AppLocker/MSI and Script', 'Microsoft-Windows-CodeIntegrity/Operational', 'Application') {
+        Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = $from } -ErrorAction SilentlyContinue | Where-Object { $l -ne 'Application' -or $_.ProviderName -eq 'MsiInstaller' } | Select-Object -First 8 | ForEach-Object { Write-Host "  EVENT $l $($_.Id): $($_.ToXml() -replace '(?s)^.*?<(EventData|UserData)', '<$1')" }
     }
     $t = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
     $t.Result.Findings | Where-Object { $_.Category -in 'Keep out', 'Blocked start', 'Remote tool', 'Program rules', 'Not checked' } | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
