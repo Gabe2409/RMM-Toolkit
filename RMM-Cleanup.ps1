@@ -31,6 +31,9 @@
 .PARAMETER IncludeTrusted
     Also allow tools listed under trustedTools in config\ioc-watchlist.json.
 
+.PARAMETER NoRestorePoint
+    Don't have Windows save a restore point before the first change.
+
 .EXAMPLE
     .\RMM-Cleanup.ps1 -List
     .\RMM-Cleanup.ps1 -Tool anydesk,atera -WhatIf      # preview
@@ -48,6 +51,7 @@ param(
     [switch]$VerifyOnly,
     [switch]$IncludeTrusted,
     [switch]$SkipEvidenceArchive,
+    [switch]$NoRestorePoint,
     [switch]$Force,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
@@ -180,6 +184,7 @@ Save-TraceEvidence @($targets | ForEach-Object { $mine[$_] } | Where-Object { $_
 # ---------------------------------------------------------------------------
 # 2. Stop   3. Uninstall
 # ---------------------------------------------------------------------------
+if ($todo -and -not $NoRestorePoint) { Write-ToolkitProgress 32 'Saving a restore point'; Save-RestorePoint }
 Write-ToolkitProgress 40 'Stopping the tools'
 Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
 foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      # before its programs end, so that no task starts them again

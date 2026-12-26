@@ -233,6 +233,26 @@ $v = Invoke-Toolkit 'RMM-Fix.ps1' "-VerifyOnly -Id $all"
 Check ($v.Exit -eq 1 -and @($v.Result.Findings | Where-Object Category -eq 'Remaining').Count -eq $ids.Count - $final) "verify: notices that they are back ($(@($v.Result.Findings | Where-Object Category -eq 'Remaining').Count) of $($ids.Count - $final))"
 
 # ---------------------------------------------------------------------------
+# Restore point: only Windows for PCs has it
+# ---------------------------------------------------------------------------
+$points = { @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Where-Object { $_.Description -like 'RMM Toolkit*' }).Count }
+$often = { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency }
+$said = @($c.Text | Where-Object { $_ -match '\] Restore point \|' })
+if ((Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) { Check (-not $said) 'restore point: a server has none, and nothing is said about it' }
+else {
+    Check (@($said).Count -eq 1) "restore point: $($said -replace '^.*Restore point \| ')"
+    $one = $ids['Task Manager blocked']
+    Enable-ComputerRestore -Drive "$env:SystemDrive\"; $was = & $often; $n = & $points; Write-Host "  System Restore switched on; $n of the toolkit there, frequency '$was'"
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $one -Force"; $x.Text | Where-Object { $_ -match 'estore point' } | ForEach-Object { Write-Host "  $_" }
+    Check ($x.Text -match 'Restore point \| .*Saved' -and (& $points) -eq $n + 1) "restore point: saved in $([int]$sw.Elapsed.TotalSeconds) s"
+    Check ("$(& $often)" -eq "$was") 'restore point: how often Windows makes one is as before'
+    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $one -Force"; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $one -Force"
+    Check ($x.Text -match 'is there already' -and (& $points) -eq $n + 1) 'restore point: only one per job'
+    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $one -Force"; Check ($u.Exit -eq 0) 'restore point: as it was before this part'
+}
+
+# ---------------------------------------------------------------------------
 # Things that must not work
 # ---------------------------------------------------------------------------
 $x = Invoke-Toolkit 'RMM-Fix.ps1' '-Id fix:000000000000,notanid -Force'; & $log $x

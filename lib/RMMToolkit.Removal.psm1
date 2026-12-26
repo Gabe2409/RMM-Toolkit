@@ -40,7 +40,7 @@ function Approve-Step([string]$Target, [string]$Operation) {
 function Add-Action([string]$Step, [string]$Target, [string]$Result, [switch]$Quiet) {
     $script:Actions.Add([pscustomobject]@{ Time = Get-Date; Step = $Step; Target = $Target; Result = $Result })
     if ($Quiet) { return }
-    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
+    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Saved|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
     Write-TriageLog "$Step | $Target | $Result" -Level $lvl
 }
 
@@ -55,6 +55,53 @@ function Test-WaitsForRestart {
         elseif ($Line -match ('(^|: )' + [regex]::Escape($w) + '(\\|$)')) { return $true }
     }
     return $false
+}
+
+# ---------------------------------------------------------------------------
+# Restore point
+# ---------------------------------------------------------------------------
+
+function Get-RestorePoints {
+    # Newest last. Nothing on a server: it has no System Restore.
+    foreach ($p in (Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Sort-Object SequenceNumber)) {
+        $t = [datetime]::MinValue; [void][datetime]::TryParseExact("$($p.CreationTime)".PadRight(14).Substring(0, 14), 'yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture, 'AssumeUniversal', [ref]$t)
+        [pscustomobject]@{ Number = [int]$p.SequenceNumber; Name = [string]$p.Description; Time = $t }
+    }
+}
+
+function Save-RestorePoint {
+    <#
+        An extra way back next to the undo: Windows' own restore point, before the
+        first change. One per job, although a job can be three scripts. Never a
+        reason to stop: when Windows can't, that is said and the work goes on.
+        System Restore that is switched off stays off, it is the customer's setting.
+    #>
+    param([int]$Seconds = 150)
+    $name = 'RMM Toolkit, before the cleanup'
+    if ($script:DryRun) { return }
+    try { if ((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).ProductType -ne 1) { return } } catch { return }
+    $before = @(Get-RestorePoints)
+    if (@($before | Where-Object { $_.Name -eq $name -and $_.Time -gt (Get-Date).AddMinutes(-60) }).Count) { Write-TriageLog 'The restore point of this job is there already.'; return }
+    if (-not (Approve-Step 'Windows System Restore' 'Save a restore point')) { return }
+    # Windows skips a restore point when it made one in the last 24 hours, and still says that all went well. This value turns that off; it is put back below.
+    $path = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'; $value = 'SystemRestorePointCreationFrequency'
+    $now = Get-RegValues HKLM $path; $old = if ($now) { $now[$value] }; $ps = $null; $why = ''
+    try {
+        $k = (Get-RegistryHive HKLM).CreateSubKey($path); try { $k.SetValue($value, 0, 'DWord') } finally { $k.Dispose() }
+        $ps = [powershell]::Create().AddScript({ param($name) (Invoke-CimMethod -Namespace root\default -ClassName SystemRestore -MethodName CreateRestorePoint -Arguments @{ Description = $name; RestorePointType = [uint32]12; EventType = [uint32]100 } -ErrorAction Stop).ReturnValue }).AddArgument($name)
+        $run = $ps.BeginInvoke()
+        if (-not $run.AsyncWaitHandle.WaitOne($Seconds * 1000)) { $why = "Windows did not finish it within $Seconds seconds" }
+        else {
+            $code = @($ps.EndInvoke($run))[-1]
+            if ($code -eq 1058) { $why = 'System Restore is switched off on this PC' } elseif ($code) { $why = "Windows refused, error $code" }
+            elseif (-not @(Get-RestorePoints | Where-Object { $_.Name -eq $name -and @($before | ForEach-Object { $_.Number }) -notcontains $_.Number }).Count) { $why = 'Windows says it made one, but it is not on its list' }
+        }
+    } catch { $why = $_.Exception.Message }
+    finally {
+        if ($ps -and -not $why) { $ps.Dispose() }      # one that hangs is left alone, waiting for its end would hang here as well
+        try { $k = (Get-RegistryHive HKLM).OpenSubKey($path, $true); if ($k) { try { if ($null -eq $old) { $k.DeleteValue($value, $false) } else { $k.SetValue($value, $old, 'DWord') } } finally { $k.Dispose() } } } catch { Write-TriageLog "Could not put back $($value): $($_.Exception.Message)" -Level WARN }
+    }
+    Add-Action 'Restore point' $name $(if ($why) { "Not saved: $why. Going on without it" } else { 'Saved. Going back to it also brings back what gets removed now' })
 }
 
 # ---------------------------------------------------------------------------

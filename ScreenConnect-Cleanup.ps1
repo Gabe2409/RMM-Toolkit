@@ -48,6 +48,9 @@
 .PARAMETER SkipEvidenceArchive
     Don't zip the install folders (hashes and configs are still kept).
 
+.PARAMETER NoRestorePoint
+    Don't have Windows save a restore point before the first change.
+
 .EXAMPLE
     .\ScreenConnect-Cleanup.ps1 -WhatIf               # dry run
     .\ScreenConnect-Cleanup.ps1                       # single instance, prompts per step
@@ -62,6 +65,7 @@ param(
     [switch]$RemoveLsaEntry,
     [switch]$VerifyOnly,
     [switch]$SkipEvidenceArchive,
+    [switch]$NoRestorePoint,
     [switch]$Force,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
@@ -264,6 +268,7 @@ Save-FolderEvidence -Folders $inScopeFolders -SkipArchive:$SkipEvidenceArchive
 # ---------------------------------------------------------------------------
 # 2. Contain: disable + stop service, then end processes
 # ---------------------------------------------------------------------------
+if (-not $NoRestorePoint) { Write-ToolkitProgress 32 'Saving a restore point'; Save-RestorePoint }
 Write-ToolkitProgress 40 'Stopping ScreenConnect'
 Stop-ToolServices @($targets | ForEach-Object { $_.ServiceName })
 if (-not $DryRun) { Start-Sleep -Seconds 2 }

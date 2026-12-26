@@ -31,6 +31,9 @@
     Put back what an earlier run changed. Without -Id: everything from the last
     run that has something left to undo.
 
+.PARAMETER NoRestorePoint
+    Don't have Windows save a restore point before the first change.
+
 .EXAMPLE
     .\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f -WhatIf         # preview
     .\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f                 # asks per step
@@ -48,6 +51,7 @@ param(
     [switch]$List,
     [switch]$VerifyOnly,
     [switch]$Undo,
+    [switch]$NoRestorePoint,
     [switch]$Force,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
@@ -208,6 +212,7 @@ $rank = @{ Service = 0; Task = 1; Wmi = 2; Registry = 3; File = 4; Unblock = 6; 
 $todo = @($wanted | Where-Object { $found.Contains($_) } | ForEach-Object { $found[$_] } | Sort-Object { if ($rank.ContainsKey($_.Kind)) { $rank[$_.Kind] } else { 5 } })
 $gone = @($wanted | Where-Object { -not $found.Contains($_) })
 foreach ($g in $gone) { Write-TriageLog "Not there any more, or changed since the scan: $(Get-Title $g)" -Level WARN }
+if ($todo -and -not $NoRestorePoint) { Write-ToolkitProgress 25 'Saving a restore point'; Save-RestorePoint }
 $n = 0
 foreach ($f in $todo) { Write-ToolkitProgress (30 + [int](50 * $n++ / $todo.Count)) "$(if ($DryRun) { 'Preparing' } else { 'Fixing' }) $n of $($todo.Count)"; Invoke-Fix -Fix $f -Title $f.Title }
 
