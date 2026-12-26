@@ -282,6 +282,9 @@ Use-Window $ui {
     $title = & $wait 'Action needed|Check with' 90
     Check (-not @(& $state $true -Undone)) "window: undone again ($title)"
 }
+# Leave the PC clean for whatever is tested on it next
+$c = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; & $log $c
+Check ($c.Exit -eq 0 -and -not @(& $state $false)) "at the end: everything is put right for good (exit $($c.Exit))"
 if ($dns -and $byHand -eq '') { Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ResetServerAddresses }
 # ---------------------------------------------------------------------------
 # The support company's own ScreenConnect client: old, and no longer starting by itself
