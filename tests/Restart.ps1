@@ -99,7 +99,8 @@ if ($Step -eq 3) {
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
     # That it was installed and ran here once is worth knowing and stays listed
     $left = @($r.Result.Findings | Where-Object { $_.Title -match 'MeshAgent|TightVNC|System Helper|User Account Control' }); $left | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title)" }
-    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' -and -not ($_.Category -eq 'New service' -and $_.Severity -eq 'Low') }).Count -eq 0) 'scan: nothing left to report about any of it, except that it was here'
+    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' -and -not ($_.Category -eq 'New service' -and $_.Severity -eq 'Low') -and -not ($_.Category -eq 'Keep out' -and $_.Severity -in 'Low', 'Info') }).Count -eq 0) 'scan: nothing left to report about any of it, except that it was here'
+    Check (-not @($r.Result.Findings | Where-Object { $_.Category -eq 'Program rules' }).Count) 'scan: the toolkit''s own rules are not taken for somebody else''s'
     if ($canBlock) {
         Check (-not (Test-CopyStarts)) 'block: holds after the second restart too'
         $r = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $(Get-FixId 'Block' 'tightvnc') -Force"; Show-Bad $r

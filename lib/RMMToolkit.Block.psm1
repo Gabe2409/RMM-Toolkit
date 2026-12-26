@@ -22,6 +22,7 @@ Set-StrictMode -Version 2.0
 $script:PolicyId = '{5D3C1B7E-2F64-4C0A-9A41-6B8E0F7D2C15}'       # never change: older versions of the toolkit must find it
 $script:CiDir = "$env:SystemRoot\System32\CodeIntegrity"
 $script:CiTool = "$env:SystemRoot\System32\CiTool.exe"      # Windows 11 22H2 and newer
+$script:OnePolicy = "$script:CiDir\SiPolicy.p7b"      # where a PC's only policy lives in the older way of doing this
 
 function Get-BlockPath([ValidateSet('Policy', 'List')][string]$What) {
     # The policy itself, and next to it what it blocks. Only administrators can write there.
@@ -213,6 +214,13 @@ function Get-BlockState {
     return $s
 }
 
+function Test-OwnPolicy([string]$Path) {
+    # The toolkit's rules, whatever the file is called: the number of a policy is also inside it
+    if (-not [IO.File]::Exists($Path)) { return $false }
+    try { $b = [IO.File]::ReadAllBytes($Path) } catch { return $false }
+    return $b.Length -ge 20 -and $b[0] -ne 0x30 -and (New-Object Guid (, [byte[]]$b[4..19])) -eq [guid]$script:PolicyId
+}
+
 function Update-CiPolicy([string]$File) {
     # Has Windows take over a policy file now. $false = it does at the next start.
     if ([IO.File]::Exists($script:CiTool)) {
@@ -221,7 +229,10 @@ function Update-CiPolicy([string]$File) {
         return $true
     }
     $policy = Get-BlockPath Policy; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($policy)); [IO.File]::Copy($File, $policy, $true)
+    # Without CiTool, Windows also writes what it loads to SiPolicy.p7b. Rules that somebody else has there must stay, and a copy of ours must not.
+    if ([IO.File]::Exists($script:OnePolicy) -and -not (Test-OwnPolicy $script:OnePolicy)) { Write-TriageLog 'Takes effect at the next start: loading it now would overwrite the rules this PC has already'; return $false }
     try { $null = Invoke-CimMethod -Namespace root\Microsoft\Windows\CI -ClassName PS_UpdateAndCompareCIPolicy -MethodName Update -Arguments @{ FilePath = $policy } -ErrorAction Stop; return $true } catch { Write-TriageLog "Takes effect at the next start: $($_.Exception.Message)"; return $false }
+    finally { if (Test-OwnPolicy $script:OnePolicy) { try { [IO.File]::Delete($script:OnePolicy) } catch { Write-TriageLog "Can't delete $($script:OnePolicy): $($_.Exception.Message)" -Level WARN } } }
 }
 
 function Set-BlockRules {
@@ -242,7 +253,7 @@ function Set-BlockRules {
         $j = [pscustomobject][ordered]@{ What = 'Remote tools that the RMM Toolkit keeps from running on this PC. To allow them again: start the toolkit, scan, tick them under Findings. By hand: delete CiPolicies\Active\' + $script:PolicyId + '.cip and restart.'
             Rules = $Rules }
         [IO.File]::WriteAllText($list, ($j | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $true))
-        if (-not (Get-BlockState).InForce) { return 'Works after a restart' }
+        if (-not $now -or -not (Get-BlockState).InForce) { return 'Works after a restart' }
     } catch {
         $what = $_.Exception.Message
         try { if ($before) { [IO.File]::WriteAllBytes($new, $before); [void](Update-CiPolicy $new) } else { Remove-CiPolicy $script:PolicyId $policy } } catch { }
@@ -391,7 +402,7 @@ function Get-PolicyFindings {
     param([bool]$Managed, [string]$Folder = $script:CiDir)
     $paths = @(foreach ($p in [IO.Path]::Combine($Folder, 'CiPolicies', 'Active'), $Folder) { if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetFiles($p) | Where-Object { $_ -match '\.cip$|[\\/]SiPolicy\.p7b$' } } })
     foreach ($p in $paths) {
-        $id = [IO.Path]::GetFileNameWithoutExtension($p); if ($id -eq $script:PolicyId -or $id -eq 'rmm-toolkit-new') { continue }
+        $id = [IO.Path]::GetFileNameWithoutExtension($p); if ($id -eq $script:PolicyId -or $id -eq 'rmm-toolkit-new' -or ($id -eq 'SiPolicy' -and (Test-OwnPolicy $p))) { continue }
         try { $x = Read-CiPolicy $p } catch { [pscustomobject]@{ Severity = 'Low'; Title = "A rule set about which programs may start could not be read: $id"; Detail = "$p. $($_.Exception.Message)"; Fix = $null }; continue }
         if ($x.Signer -match 'O=Microsoft Corporation') { continue }
         $av = @($x.Words | Where-Object { $_ -match $script:Protection } | Select-Object -Unique -First 6)

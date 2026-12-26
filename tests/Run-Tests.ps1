@@ -756,7 +756,9 @@ Assert-Equal "$($c41.Count) $($c41[0].Kind) $($c41[0].Id -eq (Get-FixId 'Block' 
 Assert-Equal ((@(Get-BlockCandidates -Results @($old41) -Config $cfg41 -State (& $state 'anydesk' $true $true) -Support '' -Boot $boot) | ForEach-Object { $_.Kind }) -join ',') 'Unblock' 'block: once blocked, only lifting is left'
 $pol = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-pol-$PID"; $act = [IO.Path]::Combine($pol, 'CiPolicies', 'Active'); [void][IO.Directory]::CreateDirectory($act)
 [IO.File]::WriteAllBytes("$act/{11111111-2222-3333-4444-555555555555}.cip", (New-BlockPolicy -Rules @((& $rule 'File' 'MsMpEng.exe'))))
-[IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", (New-BlockPolicy -Rules @((& $rule 'File' 'game.exe'))))
+$one41 = New-BlockPolicy -Rules @((& $rule 'File' 'game.exe')); [IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", $one41)
+Assert-Equal "$(@(Get-PolicyFindings -Managed $false -Folder $pol).Count) $(Test-OwnPolicy "$pol/SiPolicy.p7b") $(Test-OwnPolicy "$pol/nothing.p7b")" '1 True False' 'program rules: a copy of the toolkit''s own under Windows'' name is not somebody else''s'
+$one41[4] = $one41[4] -bxor 1; [IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", $one41)
 Assert-Equal ((@(Get-PolicyFindings -Managed $false -Folder $pol) | ForEach-Object { "$($_.Severity) $($_.Fix.On)" }) -join ', ') 'High True, Medium False' 'program rules: one that stops virus protection, one that does not'
 Assert-Equal ((@(Get-PolicyFindings -Managed $true -Folder $pol) | ForEach-Object { "$($_.Severity) $([bool]$_.Fix)" }) -join ', ') 'Info False, Info False' 'program rules: a company''s own'
 Remove-Item -LiteralPath $pol -Recurse -Force

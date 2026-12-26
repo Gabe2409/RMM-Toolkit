@@ -85,6 +85,9 @@ foreach ($f in @(Get-ChildItem "$env:SystemRoot\System32\CodeIntegrity" -Recurse
 }
 Check (@(Get-PolicyFindings).Count -eq 0) 'nothing on a fresh Windows is reported as somebody else''s policy'
 
+$one = "$env:SystemRoot\System32\CodeIntegrity\SiPolicy.p7b"      # the place for a PC's only policy: never the toolkit's business
+function Test-NoTrace { -not (Test-Path -LiteralPath $one) -and @(Get-PolicyFindings).Count -eq 0 }
+
 # ---------------------------------------------------------------------------
 Write-Host "`n--- Blocking for real ---"
 function New-Program([string]$Name, [string]$Product, [string]$Out) {
@@ -101,6 +104,7 @@ if (-not $why) {
     $note = Set-BlockRules -Rules $sets['names']
     $s = Get-BlockState; Write-Host "  note: '$note' | in force: $($s.InForce) | tools: $($s.Tools -join ',') | since $($s.Since)"
     Check ($s.There -and $s.Tools -contains 'anydesk') 'the policy is in place'
+    Check (Test-NoTrace) 'only once, and not taken for somebody else''s'
     Write-Host "  renamed copy runs: $(Test-Runs 'invoice.exe')"
     Check ([bool]$s.InForce) 'in force without a restart'
     if ($s.InForce) {
@@ -131,5 +135,17 @@ if (-not $why) {
     Check (-not $note) 'lifted: no restart needed'
     Check (-not $s.There -and -not $s.Tools.Count) 'lifted: policy and list are gone'
     Check (Test-Runs 'invoice.exe') 'lifted: it runs again'
+    Check (Test-NoTrace) 'lifted: no copy stays behind'
+
+    # A company's own rules in the old place. Never loaded here: this PC does not restart.
+    $theirs = New-BlockPolicy -Rules @(& $rule 'File' 'game.exe'); $theirs[4] = $theirs[4] -bxor 1; [IO.File]::WriteAllBytes($one, $theirs)
+    $same = { [Convert]::ToBase64String([IO.File]::ReadAllBytes($one)) -eq [Convert]::ToBase64String($theirs) }
+    $note = Set-BlockRules -Rules $sets['names']; Write-Host "  with rules of somebody else: '$note'"
+    Check ((& $same) -and (Get-BlockState).There) 'rules of somebody else are not touched'
+    Check ($ciTool -or $note -eq 'Works after a restart') 'and it says when a restart is needed'
+    Check (@(Get-PolicyFindings).Count -eq 1) 'they are still reported'
+    $null = Set-BlockRules
+    Check ((& $same) -and -not (Get-BlockState).There) 'lifted: they are still there'
+    [IO.File]::Delete($one)
 }
 Complete-Test

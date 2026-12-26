@@ -114,7 +114,8 @@ toolkit stays on the PC except the rules.
 - Tools on your trusted list are never blocked. If you use ScreenConnect yourself, it can't be blocked either:
   Windows can't tell your client from an attacker's.
 - To allow a tool again: scan, tick **X is blocked** under **Findings**, or click **Undo fixes**.
-- The customer letter says what is blocked. PCs whose company already uses App Control keep their own rules as well.
+- The customer letter says what is blocked. PCs whose company already uses App Control keep their own rules as well;
+  there the block may only work after a restart, and the toolkit says so.
 
 ## Drivers and the second opinion
 
