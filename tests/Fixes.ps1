@@ -26,8 +26,9 @@ $plants = [ordered]@{}
 $plant = { param($name, $finding, $ticked, $there, $final = $false) $plants[$name] = [pscustomobject]@{ Finding = $finding; Ticked = $ticked; There = $there; Final = $final }; Write-Host "  planted: $name" }
 
 $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
-[IO.File]::AppendAllText($hosts, "`r`n0.0.0.0 ads.tracker.example.com`r`n0.0.0.0 update.microsoft.com`r`n203.0.113.7 www.example-bank.com # x`r`n")
-& $plant 'hosts, blocked updates' 'blocked in the hosts file: update\.microsoft\.com' $false { [IO.File]::ReadAllText($hosts) -match '(?m)^0\.0\.0\.0 update\.microsoft\.com' }
+$stop = if ($defenderOff) { 'update.microsoft.com' } else { 'www.malwarebytes.com' }      # Defender itself empties a hosts file that blocks Microsoft
+[IO.File]::AppendAllText($hosts, "`r`n0.0.0.0 ads.tracker.example.com`r`n0.0.0.0 $stop`r`n203.0.113.7 www.example-bank.com # x`r`n")
+& $plant 'hosts, blocked updates' "blocked in the hosts file: $([regex]::Escape($stop))" $false { [IO.File]::ReadAllText($hosts) -match "(?m)^0\.0\.0\.0 $([regex]::Escape($stop))" }
 & $plant 'hosts, redirected bank' 'sends websites to another address: www\.example-bank\.com' $false { [IO.File]::ReadAllText($hosts) -match '(?m)^203\.0\.113\.7' }
 
 & $set "$hku\$cv\Policies\System" DisableTaskMgr 1 DWord
