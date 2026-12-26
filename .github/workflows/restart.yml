@@ -8,7 +8,7 @@ on:
     paths: ['lib/**', '*.ps1', 'config/rmm-signatures.json', 'tests/Restart.ps1', 'tests/vm/**', '.github/workflows/restart.yml']
   workflow_dispatch:
     inputs:
-      only: { description: 'Only these, for example: probe, window, fixes, restart (empty = everything)', type: string, default: '' }
+      only: { description: 'Only these, for example: probe, window, update, fixes, restart (empty = everything)', type: string, default: '' }
       os: { description: 'Only this Windows: 2019 or 2022 (empty = both)', type: string, default: '' }
 
 permissions:
