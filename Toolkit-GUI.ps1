@@ -42,6 +42,7 @@ $script:run = $null                                          # the script that i
 $script:queue = [Collections.Generic.Queue[object]]::new()   # what runs after it
 $script:loading = $false
 $script:ticks = @{}                                          # findings to put right: fix id -> ticked
+$script:blocks = @{}                                         # tools that can be kept from starting again: key -> fix id
 $exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
 $tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
@@ -78,7 +79,12 @@ function Get-OnlineAdapters {
     } catch { 'unknown (the network could not be checked)' }
 }
 
-function Get-Ticked { @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { $script:ticks[$_] } | Sort-Object) }
+function Get-Ticked {
+    $tools = @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { [string]$_.Key })
+    $block = @(if ($ui.ChkBlock.IsChecked) { $tools | ForEach-Object { $script:blocks[(Get-BlockKey $_)] } | Where-Object { $_ } })
+    @($tools) + @(@($script:ticks.Keys | Where-Object { $script:ticks[$_] }) + $block | Sort-Object -Unique)
+}
+function Get-BlockKey([string]$Key) { if ($Key -like 'sc:*') { 'screenconnect' } else { $Key } }
 function Get-BootTime { try { (Get-Date).AddMilliseconds(-[double][Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency * 1000) } catch { [datetime]::MinValue } }
 
 # ---------------------------------------------------------------------------
@@ -135,6 +141,10 @@ function Show-Scan($r) {
     $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
     $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Sessions recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
     $ui.LsaBox.Visibility = if (@($r.Findings | Where-Object { $_.Category -eq 'Sign-in' -and $_.Title -match 'ScreenConnect' }).Count) { 'Visible' } else { 'Collapsed' }
+    # Tools Windows can keep from starting again: tool key -> the fix that does it
+    $script:blocks = @{}; foreach ($b in @(Get-Prop $r 'Blockable')) { if ($b -and $b.Here) { $script:blocks[[string]$b.Key] = Get-FixId 'Block' ([string]$b.Key) } }
+    $ui.BlockBox.Visibility = if (@($tblTools.Rows | Where-Object { $_.CanTick -and $_.Severity -ne 'Gone' -and $script:blocks[(Get-BlockKey $_.Key)] }).Count) { 'Visible' } else { 'Collapsed' }
+    if ($ui.BlockBox.Visibility -ne 'Visible') { $ui.ChkBlock.IsChecked = $false }
     $script:loading = $false
 }
 
@@ -389,6 +399,7 @@ function Invoke-Step([string]$Action) {
 }
 function Get-FixTitle([string]$Id) {
     foreach ($f in @($script:scan.Findings)) { $x = Get-FindingFix $f; if ($x -and $x.Id -eq $Id) { return "$($x.Text): $($f.Title)" } }
+    foreach ($b in @(Get-Prop $script:scan 'Blockable')) { if ($b -and $script:blocks[[string]$b.Key] -eq $Id) { return "Keep it from running on this PC again: $($b.Name)" } }
     return $Id
 }
 function Open-CustomerLetter {
@@ -465,6 +476,7 @@ $ui.LstTools.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [W
     $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Invoke-RowButton ([string]$b.Tag) $b.DataContext.Row } } })
 $ui.BtnBack.Add_Click({ Invoke-Safely { Show-Findings @($script:scan); Update-Window } })
 $ui.ChkAll.Add_Click({ Invoke-Safely { Update-TimeFilter } })
+$ui.ChkBlock.Add_Click({ Invoke-Safely { Update-Window } })
 $ui.BtnFolder.Add_Click({ Invoke-Safely {
     $dir = if ($script:shown -and $script:shown[0].SummaryPath) { Split-Path -Parent $script:shown[0].SummaryPath } else { $OutputRoot }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }

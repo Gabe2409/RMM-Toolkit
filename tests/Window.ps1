@@ -34,11 +34,16 @@ $ui = Join-Path $env:TEMP 'rmmtk-window'
 # GitHub switches the virus protection off on some of its machines, and the toolkit rightly offers to switch it on
 $off = try { -not (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $false }
 $button = if ($off) { 'Preview changes (3 items)' } else { 'Preview removal (2 items)' }; $ready = if ($off) { 'Ready to remove and fix 3 items' } else { 'Ready to remove 2 items' }
+# Where Windows can do it, ScreenConnect is blocked as well
+foreach ($m in 'Common', 'Block') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -DisableNameChecking }
+$block = -not (Test-BlockSupport); $n = 3 + [int]$off; $also = "Preview changes ($n items)"; if ($block) { $ready = "Ready to remove and fix $n items" }
 try {
     Use-Window $ui {
         [void](& $wait 'Scan this PC' 20); & $click 'BtnMain'
         Check ((& $wait 'remote access found' 180) -match 'Unwanted') 'window: scan finds unwanted remote access'
         Check ((& $text 'BtnMain') -eq $button) "window: ticks the two unwanted ones, not TightVNC ($(& $text 'BtnMain'))"
+        $box = $win.Find('id', 'ChkBlock'); Check ([bool]$box -eq $block) "window: offers to block what gets removed: $([bool]$box)"
+        if ($box) { $box.Toggle(); Start-Sleep 1; Check ((& $text 'BtnMain') -eq $also) "window: counts the block ($(& $text 'BtnMain'))" }
         & $click 'BtnMain'
         $title = & $wait 'Disconnect this PC' 90
         Check ($title -match 'Disconnect this PC' -and (& $text 'BtnMain') -notmatch 'Remove') "window: no removal while online ($title)"
@@ -72,6 +77,10 @@ foreach ($d in $scDir, $meshDir) { Check (-not (Test-Path $d)) "removed through 
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)', 'Mesh Agent' -ErrorAction SilentlyContinue) -and -not (Test-Path $un.PSPath) -and -not @($programs | Where-Object { -not $_.HasExited }).Count) 'removed through the window: services, programs and the hidden entry'
 Check ((Get-Service tvnserver -ErrorAction SilentlyContinue).StartType -eq 'Automatic' -and (Test-Path $vnc) -and -not $keep.HasExited) 'left alone: TightVNC, which was not ticked'
 Get-ChildItem $ui -Recurse -Filter technician-log.txt -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED' } | ForEach-Object { Write-Host "  $_" } }
+if ($block) {
+    $s = Get-BlockState; Check ($s.InForce -and "$($s.Tools)" -eq 'screenconnect') "blocked through the window: $($s.Tools)"
+    Check (-not (Set-BlockRules)) 'block lifted again'
+}
 # Leave the PC clean for whatever is tested on it next
 if (-not $keep.HasExited) { $keep.Kill(); $null = $keep.WaitForExit(5000) }; & sc.exe delete tvnserver *> $null; Remove-Item $vncDir -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Test

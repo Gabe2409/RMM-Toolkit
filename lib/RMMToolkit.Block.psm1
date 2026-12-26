@@ -85,7 +85,7 @@ function Get-FileMaker {
 }
 
 # Names that many programs share. A rule on one of them would stop other software.
-$script:CommonNames = '^(setup|install(er)?|uninst\w*|unins\d*|updat(e|er)|service|agent|client|server|host|helper|launcher|viewer|main|app|start|run|tray|core)(32|64|_x\w+)?(\.(exe|dll))?$|^(microsoft|windows)\b|chromium|electron|crashpad|webview'
+$script:CommonNames = '^(setup|install(er)?|uninst\w*|unins\d*|updat(e|er)|service|agent|client|server|host|helper|launcher|viewer|main|app|start|run|tray|core|level|remote ?access)(32|64|_x\w+)?(\.(exe|dll))?$|^(microsoft|windows)\b|chromium|electron|crashpad|webview'
 
 function Test-BlockRule {
     <#
@@ -139,7 +139,7 @@ function New-BlockPolicy {
         Layout: header, file rules, makers, scenarios (Windows itself = 131, programs
         = 12), settings, then one section per later version of the format.
     #>
-    param([Parameter(Mandatory)][object[]]$Rules, [string]$Info = '')
+    param([AllowEmptyCollection()][object[]]$Rules = @(), [string]$Info = '')
     $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter($ms)
     $num = { param($n) $w.Write([uint32]$n) }
     $blob = { param([byte[]]$b) $w.Write([uint32]$b.Length); if ($b.Length) { $w.Write($b, 0, $b.Length); for ($i = $b.Length; $i % 4; $i++) { $w.Write([byte]0) } } }
@@ -191,50 +191,62 @@ function Get-ActivePolicies {
     try { return @((& $script:CiTool -lp -json | Out-String | ConvertFrom-Json -ErrorAction Stop).Policies) } catch { return $null }
 }
 
+function Get-UserModeEnforced {
+    # Older Windows only says whether any policy for programs is in force
+    try { (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop).UsermodeCodeIntegrityPolicyEnforcementStatus -eq 2 } catch { $null }
+}
+
 function Get-BlockState {
     # Rules, since when, and whether Windows really applies them ($null = can't tell)
     $list = Get-BlockPath List; $policy = Get-BlockPath Policy
-    $s = [pscustomobject][ordered]@{ Rules = @(); Tools = @(); Since = ''; There = [IO.File]::Exists($policy); InForce = $null; Changed = $null }
+    $s = [pscustomobject][ordered]@{ Rules = @(); Tools = @(); There = [IO.File]::Exists($policy); InForce = $null; Changed = $null }
     if ([IO.File]::Exists($list)) {
-        try { $j = [IO.File]::ReadAllText($list) | ConvertFrom-Json -ErrorAction Stop; $s.Rules = @(Get-Prop $j 'Rules' | Where-Object { $_ }); $s.Since = [string](Get-Prop $j 'Since') } catch { Write-TriageLog "Can't read $($list): $($_.Exception.Message)" -Level WARN }
+        try { $j = [IO.File]::ReadAllText($list) | ConvertFrom-Json -ErrorAction Stop; $s.Rules = @(Get-Prop $j 'Rules' | Where-Object { $_ }) } catch { Write-TriageLog "Can't read $($list): $($_.Exception.Message)" -Level WARN }
     }
     $s.Tools = @($s.Rules | ForEach-Object { $_.Tool } | Select-Object -Unique)
     if ($s.There) {
         $s.Changed = [IO.File]::GetLastWriteTime($policy)
         $all = Get-ActivePolicies
         if ($null -ne $all) { $s.InForce = [bool]@($all | Where-Object { "{$("$(Get-Prop $_ 'PolicyID')".Trim('{}'))}" -eq $script:PolicyId -and (Get-Prop $_ 'IsEnforced') }).Count }
-        else { try { $s.InForce = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop).UsermodeCodeIntegrityPolicyEnforcementStatus -eq 2 } catch { } }
+        else { $s.InForce = Get-UserModeEnforced }
     } else { $s.InForce = $false }
     return $s
 }
 
+function Update-CiPolicy([string]$File) {
+    # Has Windows take over a policy file now. $false = it does at the next start.
+    if ([IO.File]::Exists($script:CiTool)) {
+        $r = & $script:CiTool --update-policy $File -json 2>&1 | Out-String
+        if ($LASTEXITCODE) { throw "Windows did not take the policy: $($r.Trim())" }
+        return $true
+    }
+    $policy = Get-BlockPath Policy; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($policy)); [IO.File]::Copy($File, $policy, $true)
+    try { $null = Invoke-CimMethod -Namespace root\Microsoft\Windows\CI -ClassName PS_UpdateAndCompareCIPolicy -MethodName Update -Arguments @{ FilePath = $policy } -ErrorAction Stop; return $true } catch { Write-TriageLog "Takes effect at the next start: $($_.Exception.Message)"; return $false }
+}
+
 function Set-BlockRules {
     # Makes these the blocked ones; none = the policy goes. Returns what the technician has to know, if anything.
-    param([object[]]$Rules = @(), [hashtable]$Names = @{})
-    $policy = Get-BlockPath Policy; $list = Get-BlockPath List
+    param([object[]]$Rules = @())
+    $policy = Get-BlockPath Policy; $list = Get-BlockPath List; $old = Get-BlockState
     $Rules = @($Rules | Where-Object { $_ })
-    if (-not $Rules) { Remove-CiPolicy $script:PolicyId $policy; [IO.File]::Delete($list); return $(if ([Environment]::OSVersion.Version.Build -lt 26100) { 'Works after a restart' }) }
-    $why = Test-BlockSupport; if ($why) { throw "left alone: $why" }
+    if ($Rules) { $why = Test-BlockSupport; if ($why) { throw "left alone: $why" } }
+    elseif (-not $old.There) { [IO.File]::Delete($list); return }
     $tools = @($Rules | ForEach-Object { $_.Tool } | Select-Object -Unique)
-    $new = "$script:CiDir\rmm-toolkit-new.cip"; $before = if ([IO.File]::Exists($policy)) { [IO.File]::ReadAllBytes($policy) }
-    [IO.File]::WriteAllBytes($new, (New-BlockPolicy -Rules $Rules -Info ($tools -join ',')))
+    $new = "$script:CiDir\rmm-toolkit-new.cip"; $before = if ($old.There) { [IO.File]::ReadAllBytes($policy) }
     try {
-        $note = 'Works after a restart'
-        if ([IO.File]::Exists($script:CiTool)) {
-            $r = & $script:CiTool --update-policy $new -json 2>&1 | Out-String
-            if ($LASTEXITCODE) { throw "Windows did not take the policy: $($r.Trim())" }
-            if ((Get-BlockState).InForce) { $note = '' }
-        }
-        if (-not [IO.File]::Exists($policy)) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($policy)); [IO.File]::Copy($new, $policy) }
-        elseif (-not [IO.File]::Exists($script:CiTool)) { [IO.File]::Copy($new, $policy, $true) }
-        $old = Get-BlockState
+        # Without rules it allows everything. Windows keeps a removed policy until the next start, so the last one it gets has to be harmless.
+        [IO.File]::WriteAllBytes($new, (New-BlockPolicy -Rules $Rules -Info ($tools -join ',')))
+        $now = if ($Rules -or [Environment]::OSVersion.Version.Build -lt 26100) { Update-CiPolicy $new } else { $true }
+        if (-not $Rules) { Remove-CiPolicy $script:PolicyId $policy; [IO.File]::Delete($list); return $(if (-not $now) { 'Works after a restart' }) }
+        foreach ($r in $Rules) { if (-not (Get-Prop $r 'Since')) { $r | Add-Member -NotePropertyName Since -NotePropertyValue (Get-Date).ToString('yyyy-MM-dd HH:mm') -Force } }
         $j = [pscustomobject][ordered]@{ What = 'Remote tools that the RMM Toolkit keeps from running on this PC. To allow them again: start the toolkit, scan, tick them under Findings. By hand: delete CiPolicies\Active\' + $script:PolicyId + '.cip and restart.'
-            Since = $(if ($old.Since) { $old.Since } else { (Get-Date).ToString('yyyy-MM-dd HH:mm') }); Rules = $Rules }
+            Rules = $Rules }
         [IO.File]::WriteAllText($list, ($j | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $true))
-        return $note
+        if (-not (Get-BlockState).InForce) { return 'Works after a restart' }
     } catch {
-        if ($before) { [IO.File]::WriteAllBytes($policy, $before) }
-        throw
+        $what = $_.Exception.Message
+        try { if ($before) { [IO.File]::WriteAllBytes($new, $before); [void](Update-CiPolicy $new) } else { Remove-CiPolicy $script:PolicyId $policy } } catch { }
+        throw $what
     } finally { [IO.File]::Delete($new) }
 }
 
@@ -277,15 +289,69 @@ function Get-BlockCandidates {
     param($Results, $Config, $State = $(Get-BlockState), [string]$Support = $(Test-BlockSupport), [datetime]$Boot = $(Get-BootMoment))
     $give = { param($fix, $title) $fix | Add-Member -NotePropertyName Title -NotePropertyValue $title -Force; $fix }
     $seen = @{}
-    foreach ($b in ($Results | Sort-Object { [datetime]$_.Time } -Descending | ForEach-Object { Get-Prop $_ 'Blockable' })) {
+    $listed = @($State.Rules | Group-Object Tool | ForEach-Object { [pscustomobject]@{ Key = $_.Name; Rules = @($_.Group) } })
+    foreach ($b in $listed + @($Results | Sort-Object { [datetime]$_.Time } -Descending | ForEach-Object { Get-Prop $_ 'Blockable' })) {
         $key = [string](Get-Prop $b 'Key'); if (-not $key -or $seen[$key]) { continue }; $seen[$key] = $true
         $v = @($Config.Index.Vendors | Where-Object { $_.key -eq $key })[0]
         if (-not $v -or $Support -or (Test-MayBlock $key $Config.Watchlist) -or (Test-BlockHolds $State $key $Boot)) { continue }
         $own = @($Config.Signatures.vendors | Where-Object { $_.key -eq $key })[0]
         $rules = @(@(Get-Prop $b 'Rules') + @(Get-BlockRules -Vendor $own) | Where-Object { $_ -and (Get-Prop $_ 'Tool') -eq $key -and (Test-BlockRule $_ $own) } | Sort-Object Kind, Name, Tbs -Unique)
-        if ($rules) { & $give (New-BlockFix $key $rules) "$($v.name): block it on this PC" }
+        if ($rules) { & $give (New-BlockFix $key $rules) "Blocked on this PC: $($v.name)" }
     }
     foreach ($t in $State.Tools) { & $give (New-UnblockFix $t) "$(Get-BlockName $t $Config.Signatures.vendors) is blocked on this PC" }
+}
+
+function Get-Blockable {
+    <#
+        For the result file: which of the found tools could be blocked, with what is
+        needed for it. Learned while the tool is still there, because afterwards its
+        files are gone. Tools of earlier results are kept.
+    #>
+    param($Tools, $Config, $Earlier = @())
+    $all = [ordered]@{}
+    foreach ($t in $Tools) {
+        $v = @($Config.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0]
+        if (-not $v -or $t.Trusted -or -not ($t.Removable -or $t.Key -eq 'screenconnect') -or (Test-MayBlock $t.Key $Config.Watchlist)) { continue }
+        $rules = @(Get-BlockRules -Vendor $v -Files (Get-ToolPrograms $t))
+        if ($rules) { $all[$t.Key] = [pscustomobject][ordered]@{ Key = $t.Key; Name = $v.name; Here = $true; Rules = $rules } }
+    }
+    foreach ($b in ($Earlier | Sort-Object { [datetime]$_.Time } -Descending | ForEach-Object { Get-Prop $_ 'Blockable' })) {
+        $k = [string](Get-Prop $b 'Key'); if (-not $k -or $all.Contains($k) -or (Test-MayBlock $k $Config.Watchlist)) { continue }
+        $v = @($Config.Signatures.vendors | Where-Object { $_.key -eq $k })[0]; if (-not $v) { continue }
+        $rules = @(Get-Prop $b 'Rules' | Where-Object { $_ -and (Get-Prop $_ 'Tool') -eq $k -and (Test-BlockRule $_ $v) })
+        if ($rules) { $all[$k] = [pscustomobject][ordered]@{ Key = $k; Name = $v.name; Here = $false; Rules = $rules } }
+    }
+    return @($all.Values)
+}
+
+function Get-BlockFindings {
+    # What the scan says about blocked tools, and about removed ones that nothing keeps out
+    param($State, $Blockable = @(), $Config, [string]$Support = '', [datetime]$Boot = [datetime]::MaxValue, $Refused = @())
+    $row = { param($sev, $title, $detail, $fix, $kind = 'Keep out') [pscustomobject]@{ Severity = $sev; Category = $kind; Title = $title; Detail = $detail; Fix = $fix } }
+    foreach ($t in $State.Tools) {
+        $n = Get-BlockName $t $Config.Signatures.vendors; $when = [string](Get-Prop @($State.Rules | Where-Object { $_.Tool -eq $t })[0] 'Since')
+        if (Test-BlockHolds $State $t $Boot) { & $row 'Info' "$n is blocked: Windows won't start it on this PC" "Blocked with this toolkit on $when. Tick to allow it again." (New-UnblockFix $t) }
+        else { & $row 'Medium' "$n should be blocked, but Windows lets it run" "Blocked with this toolkit on $when; $(if ($State.There) { 'Windows does not apply the rules' } else { 'somebody deleted the rules since' })." (New-BlockFix $t @($State.Rules | Where-Object { $_.Tool -eq $t }) -On) }
+    }
+    foreach ($b in $Blockable) {
+        if ($b.Here -or $Support -or $State.Tools -contains $b.Key) { continue }
+        & $row 'Low' "$($b.Name) is gone, but can simply be installed again" 'Scammers call again. Tick to have Windows refuse it from now on; the customer can''t start it either. Can be undone.' (New-BlockFix $b.Key $b.Rules)
+    }
+    if ($Refused) {
+        $last = @($Refused | Sort-Object Time)[-1]
+        & $row 'Medium' "Somebody tried to start a blocked remote tool: $($Refused.Count) time$(if ($Refused.Count -ne 1) { 's' }), last $($last.Time.ToString('yyyy-MM-dd HH:mm'))" "Windows refused it: $(@($Refused | ForEach-Object { $_.Path } | Select-Object -Unique -First 4) -join ', '). Ask the customer who called." $null 'Blocked start'
+    }
+}
+
+function Get-RefusedStarts {
+    # Windows' own record of programs that the toolkit's rules stopped
+    param([datetime]$Since)
+    try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $Since } -MaxEvents 500 -ErrorAction Stop) } catch { return }
+    foreach ($e in $ev) {
+        $h = @{}; foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $h[[string]$d.Name] = [string]$d.'#text' }
+        if ("{$($h['PolicyGUID'].Trim('{}'))}" -ne $script:PolicyId) { continue }
+        [pscustomobject]@{ Time = $e.TimeCreated; Path = ($h['File Name'] -replace '^\\Device\\HarddiskVolume\d+', '') }
+    }
 }
 
 function Get-BootMoment { try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { [datetime]::MaxValue } }
@@ -318,7 +384,7 @@ function Get-PolicyFindings {
         protection from starting; it even survives a restart. Changes nothing.
     #>
     param([bool]$Managed, [string]$Folder = $script:CiDir)
-    $paths = @(foreach ($p in "$Folder\CiPolicies\Active", $Folder) { if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetFiles($p) | Where-Object { $_ -match '\.cip$|\\SiPolicy\.p7b$' } } })
+    $paths = @(foreach ($p in [IO.Path]::Combine($Folder, 'CiPolicies', 'Active'), $Folder) { if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetFiles($p) | Where-Object { $_ -match '\.cip$|[\\/]SiPolicy\.p7b$' } } })
     foreach ($p in $paths) {
         $id = [IO.Path]::GetFileNameWithoutExtension($p); if ($id -eq $script:PolicyId -or $id -eq 'rmm-toolkit-new') { continue }
         try { $x = Read-CiPolicy $p } catch { [pscustomobject]@{ Severity = 'Low'; Title = "A rule set about which programs may start could not be read: $id"; Detail = "$p. $($_.Exception.Message)"; Fix = $null }; continue }

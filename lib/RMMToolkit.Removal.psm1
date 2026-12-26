@@ -865,6 +865,15 @@ function Invoke-FixAction {
             $others = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue | ForEach-Object { $_.Filter.Name })
             $filters | Where-Object { $others -notcontains $_.Name } | Remove-CimInstance -ErrorAction Stop
         }
+        { $_ -in 'Block', 'Unblock' } {
+            $old = @((Get-BlockState).Rules); $Back.State = @{ Tool = $d.Tool; Rules = @($old | Where-Object { $_.Tool -eq $d.Tool }) }; & $Save
+            return (Set-BlockRules (@($old | Where-Object { $_.Tool -ne $d.Tool }) + @($d['Rules'])))
+        }
+        'Policy' {
+            $Back.State = Move-ToUndo $d.Path; & $Save
+            Remove-CiPolicy $d.Id $d.Path; if ([IO.File]::Exists($d.Path)) { throw 'the file is still there' }
+            return 'Works after a restart'
+        }
         default { throw "unknown kind of fix: $($Fix.Kind)" }
     }
 }
@@ -995,6 +1004,12 @@ function Undo-Fix {
                 $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy add $s.Family listenport=$p listenaddress=$a connectport=$cp connectaddress=$ca 2>&1; if ($LASTEXITCODE) { throw "$r" }
             }
             'Account' { Enable-LocalUser -SID $s.Sid -ErrorAction Stop }
+            { $_ -in 'Block', 'Unblock' } { $n = Set-BlockRules (@((Get-BlockState).Rules | Where-Object { $_.Tool -ne $s.Tool }) + @($s.Rules)); if ($n) { $note = "; $($n.ToLower())" } }
+            'Policy' {
+                if ([IO.File]::Exists($s.Path)) { throw 'there is something with that name again' }
+                $from = Join-Path $Record.Folder $s.File; if ((Get-FileHashSafe $from) -ne $s.Sha) { throw 'the saved copy was changed' }
+                [IO.File]::Copy($from, $s.Path); $note = '; works after a restart'
+            }
             'Wmi' {
                 $ns = 'root\subscription'
                 # The saved file only knows "a number"; WMI wants exactly the type of number its class has

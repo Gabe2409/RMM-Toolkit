@@ -20,7 +20,7 @@ jobs:
   tool:
     name: ${{ matrix.key }}${{ matrix.how }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

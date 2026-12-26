@@ -19,19 +19,22 @@ param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Key,
 
 # ---------------------------------------------------------------------------
 $clean = Get-PcState
-$installed = $false
-foreach ($s in ($Source -split '\|')) {
+function Install-Tool([string]$Again = '') {
+  foreach ($s in ($Source -split '\|')) {
     $how, $id = $s -split ':', 2
     Write-Host "Installing $s"
     if ($how -eq 'file') {
         $x = if ($id -like '*.msi') { Start-Process msiexec.exe -ArgumentList "/i `"$id`" /qn /norestart" -Wait -PassThru } else { Start-Process $id -ArgumentList '/S' -Wait -PassThru }
         $global:LASTEXITCODE = $x.ExitCode
     }
-    elseif ($how -eq 'choco') { & choco.exe install $id -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
+    elseif ($how -eq 'choco') { & choco.exe install $id $(if ($Again) { '--force' }) -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     else { & winget.exe install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
-    if ($LASTEXITCODE -in 0, 3010, 1641) { $installed = $true; break }
+    if ($LASTEXITCODE -in 0, 3010, 1641) { return $true }
     Write-Host "  exit $LASTEXITCODE"
+  }
+  return $false
 }
+$installed = Install-Tool
 if (-not $installed) {
     $word = ($Source -split '[:.|]')[2]
     Write-Host "--- Not installed. What the stores offer for '$word' / '$Key' ---"
@@ -86,4 +89,42 @@ $waits = Compare-WithBefore $clean
 $v = Invoke-Toolkit $script '-VerifyOnly'
 $v.Text | Where-Object { $_ -match 'REMAINING' } | ForEach-Object { Write-Host "  $_" }
 Check ($v.Exit -eq 0 -or $waits.Count) "verify: clean (exit $($v.Exit))"
+
+# ---------------------------------------------------------------------------
+# The next call: the tool is blocked now, and somebody installs it once more
+$b = @($t.Result.Blockable | Where-Object { $_ -and $_.Key -eq $Key })[0]
+Check ([bool]$b) 'block: can be blocked'
+if ($b -and -not $BreakInstaller) {
+    $b.Rules | ForEach-Object { Write-Host "  $($_.Kind) '$($_.Name)' $($_.Tbs)" }
+    Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -DisableNameChecking
+    $id = Get-FixId 'Block' $Key
+    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $id -Force"; $x.Text | Where-Object { $_ -match '\[Fix\]|Check:|FullyQualified' } | ForEach-Object { Write-Host "  $_" }
+    Check ($x.Exit -eq 0 -and $x.Errors -eq 0 -and $x.Text -match '\[Fix\].*Done') 'block: put in place'
+    $quiet = Get-PcState
+    Write-Host "  installed again: $(Install-Tool 'again')"
+    Start-Sleep 12
+    $new = Compare-State $quiet (Get-PcState); Write-Host "  the new install left $($new.Count) things"
+    $dirs = @($added | Where-Object { $_ -match '^FOLDER\s+(.+)$' } | ForEach-Object { $Matches[1] })
+    $alive = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $p = $_.Path; $p -and @($dirs | Where-Object { $p -like "$_\*" }).Count } | ForEach-Object { $_.Path })
+    Check ($alive.Count -eq 0) "block: nothing of it runs $($alive -join ', ')"
+    $names = @($added | Where-Object { $_ -match '^SERVICE\s+(.+)$' } | ForEach-Object { $Matches[1] })
+    foreach ($s in @(Get-Service -Name $names -ErrorAction SilentlyContinue)) { if ($s.Status -ne 'Running') { Start-Service $s.Name -ErrorAction SilentlyContinue }; $s.Refresh(); Check ($s.Status -ne 'Running') "block: its service can't start: $($s.Name)" }
+    foreach ($f in @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue } | Select-Object -First 25)) {
+        $i = New-Object Diagnostics.ProcessStartInfo $f.FullName; $i.UseShellExecute = $false
+        try { $q = [Diagnostics.Process]::Start($i); Write-Host "  RUNS    $($f.FullName) '$($f.VersionInfo.ProductName)' '$($f.VersionInfo.OriginalFilename)'"; if (-not $q.WaitForExit(1500)) { $q.Kill() } } catch { Write-Host "  refused $($f.FullName): $(("$($_.Exception.InnerException.Message)" -split '\.')[0])" }
+    }
+    $t = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
+    $t.Result.Findings | Where-Object { $_.Category -in 'Keep out', 'Blocked start', 'Remote tool', 'Program rules', 'Not checked' } | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
+    Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Keep out' -and $_.Title -match 'is blocked' }).Count -eq 1 -and $t.Errors -eq 0) 'block: the scan says it is blocked'
+    if (@($t.Result.Tools | Where-Object { $_.Key -eq $Key }).Count) {
+        # Its own uninstaller may be refused as well, the removal has to cope
+        $c = Invoke-Toolkit $script "$pick -Force"; $c.Text | Where-Object { $_ -match ' \| |REMAINING|AT THE RESTART|FullyQualified|^At |Exception' } | ForEach-Object { Write-Host "  $_" }
+        Check ($c.Exit -eq 0 -and $c.Errors -eq 0) "block: the half install is removed (exit $($c.Exit))"
+        $null = Compare-WithBefore $clean
+    }
+    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $id -Force"
+    Check ($x.Exit -eq 0 -and $x.Errors -eq 0) 'block: undone'
+    Import-Module (Join-Path $root 'lib\RMMToolkit.Block.psm1') -DisableNameChecking
+    $s = Get-BlockState; Check (-not $s.There -and -not $s.Tools.Count) 'block: nothing of it stays on the PC'
+}
 Complete-Test

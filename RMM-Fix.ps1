@@ -55,7 +55,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Block', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so the report is still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -120,7 +120,9 @@ function Get-Candidates {
         foreach ($x in $dark) { Write-TriageLog "Could not read $($x.Name): $($x.Why)" -Level WARN }; $readErrors.Add('Browser')
     }
     $all = [ordered]@{}
-    foreach ($f in @(Get-FixCandidates -Collected $read) + @(Get-ReportedFiles)) { if ($f -and -not $all.Contains($f.Id)) { $all[$f.Id] = $f } }
+    $rules = @(try { @(Get-BlockCandidates -Results $earlier -Config $cfg) + @(Get-PolicyFindings -Managed (Test-ManagedPC -Watchlist $cfg.Watchlist) | Where-Object { $_.Fix } | ForEach-Object { $_.Fix | Add-Member -NotePropertyName Title -NotePropertyValue $_.Title -Force; $_.Fix }) }
+        catch { Write-TriageLog "Could not read the rules about blocked programs: $($_.Exception.Message)" -Level WARN; $readErrors.Add('Settings') })
+    foreach ($f in @(Get-FixCandidates -Collected $read) + @(Get-ReportedFiles) + $rules) { if ($f -and -not $all.Contains($f.Id)) { $all[$f.Id] = $f } }
     return $all
 }
 
@@ -202,7 +204,7 @@ if (@($readErrors | Where-Object { $needed -contains $_ }).Count -and -not $DryR
 # 1. + 2. Save, then put right
 # ---------------------------------------------------------------------------
 # What starts by itself goes first, files after it (then they aren't in use). Protection comes last, so that the antivirus doesn't get in the way.
-$rank = @{ Service = 0; Task = 1; Wmi = 2; Registry = 3; File = 4; Firewall = 8; Exclusion = 9; Defender = 10 }
+$rank = @{ Service = 0; Task = 1; Wmi = 2; Registry = 3; File = 4; Unblock = 6; Block = 7; Firewall = 8; Exclusion = 9; Defender = 10 }
 $todo = @($wanted | Where-Object { $found.Contains($_) } | ForEach-Object { $found[$_] } | Sort-Object { if ($rank.ContainsKey($_.Kind)) { $rank[$_.Kind] } else { 5 } })
 $gone = @($wanted | Where-Object { -not $found.Contains($_) })
 foreach ($g in $gone) { Write-TriageLog "Not there any more, or changed since the scan: $(Get-Title $g)" -Level WARN }

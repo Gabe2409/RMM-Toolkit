@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.3.0' }
+function Get-ToolkitVersion { '2.4.0' }
 
 function New-Fix {
     <#
@@ -1456,6 +1456,7 @@ function Write-ToolkitResult {
         $Findings = @(),
         $Timeline = @(),
         [string[]]$Story = @(),
+        $Blockable = @(),              # tools that could be kept from running again: Key, Name, Here, Rules
         $Since = $null,                # compared with the scan before: Time, Fresh, Gone
         [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
@@ -1481,6 +1482,7 @@ function Write-ToolkitResult {
                           Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told') } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
+        Blockable   = @($Blockable | Where-Object { $_ })
         Since       = $(if ($Since) { [pscustomobject][ordered]@{ Time = $Since.Time.ToString('o'); Fresh = $Since.Fresh; Gone = $Since.Gone } } else { $null })
         Parts       = @($Parts | Where-Object { $_ })
         NextStep    = $NextStep

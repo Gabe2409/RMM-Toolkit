@@ -90,13 +90,8 @@ if (-not $why) {
     $note = Set-BlockRules -Rules $sets['names']
     $s = Get-BlockState; Write-Host "  note: '$note' | in force: $($s.InForce) | tools: $($s.Tools -join ',') | since $($s.Since)"
     Check ($s.There -and $s.Tools -contains 'anydesk') 'the policy is in place'
-    if (-not $s.InForce) {
-        # Older Windows: a restart is needed. Try Windows' own update call, only to see what the policy does here.
-        try { $r = Invoke-CimMethod -Namespace root\Microsoft\Windows\CI -ClassName PS_UpdateAndCompareCIPolicy -MethodName Update -Arguments @{ FilePath = (Get-BlockPath Policy) } -ErrorAction Stop; Write-Host "  update call: $($r.ReturnValue)" } catch { Write-Host "  update call: $($_.Exception.Message)" }
-        $s = Get-BlockState; Write-Host "  in force now: $($s.InForce)"
-    }
     Write-Host "  renamed copy runs: $(Test-Runs 'invoice.exe')"
-    if ($ciTool) { Check ([bool]$s.InForce) 'in force without a restart' }
+    Check ([bool]$s.InForce) 'in force without a restart'
     if ($s.InForce) {
         Check (-not (Test-Runs 'invoice.exe')) 'renamed copy is refused by its product name'
         Check (-not (Test-Runs 'photos.exe')) 'renamed copy is refused by its original name'
@@ -105,9 +100,25 @@ if (-not $why) {
         Check ((& cmd.exe /c echo ok) -eq 'ok') 'Windows'' own programs run'
         Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 12 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  event $($_.Id): $(("$($_.Message)" -replace '\s+', ' ').Substring(0, [Math]::Min(170, "$($_.Message)".Length)))" }
     }
+    $r = @(Get-RefusedStarts -Since (Get-Date).AddMinutes(-15)); $r | ForEach-Object { Write-Host "  refused $($_.Time) $($_.Path)" }
+    Check (@($r | Where-Object { $_.Path -match 'invoice\.exe$' }).Count -ge 1) 'the refused start is found in the log'
+
+    # By who signed it: any program from another company will do
+    $node = @(Get-Command node.exe, git.exe, gh.exe, 7z.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.Source } | Where-Object { Get-FileMaker $_ })[0]
+    if ($node) {
+        $m = Get-FileMaker $node; Write-Host "  $node is signed by $($m.Name), $($m.Tbs)"
+        $run = { try { $null = & $node --version 2>&1; $LASTEXITCODE -eq 0 } catch { Write-Host "  $($_.Exception.Message)"; $false } }
+        Check (& $run) 'before: a signed program runs'
+        $null = Set-BlockRules -Rules @(@($sets['names']) + (& $rule 'Maker' $m.Name $m.Tbs))
+        Check (-not (& $run)) 'refused by its maker'
+        Check (-not (Test-Runs 'invoice.exe')) 'the rules from before still hold'
+        $null = Set-BlockRules -Rules $sets['names']
+        Check (& $run) 'only this maker allowed again: runs again'
+    } else { Check $false 'a signed program to test with' }
     $note = Set-BlockRules
     $s = Get-BlockState; Write-Host "  lifted: '$note' | there: $($s.There)"
+    Check (-not $note) 'lifted: no restart needed'
     Check (-not $s.There -and -not $s.Tools.Count) 'lifted: policy and list are gone'
-    if ($ciTool -and $build -ge 26100) { Check (Test-Runs 'invoice.exe') 'lifted: it runs again' }
+    Check (Test-Runs 'invoice.exe') 'lifted: it runs again'
 }
 Complete-Test

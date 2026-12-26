@@ -113,7 +113,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -714,4 +714,50 @@ $t = @(Get-KnownAttackTraces -Watchlist $w -Tasks ([pscustomobject]@{ TaskName =
     -Instances ([pscustomobject]@{ ClientId = '0123456789abcdef'; CallbackHost = 'relay.example.test'; ImagePath = '"C:\x.exe" "?e=Access&h=relay.example.test&c=Exploited4"' }) -Events ([pscustomobject]@{ Source = 'Service added'; Time = $now; Message = 'Windows Update Agent (de362a425905bcc4) -> x' }) -Exists { param($p) $p -like '*\RelayTrap' })
 Assert-Equal (($t | ForEach-Object { $_.Kind }) -join ' ') 'Task Run Folder Process Client Connection Event' 'known attack: every kind of trace, each once'
 
-if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
+# 41. Keeping removed tools out
+Import-Module (Join-Path $root 'lib\RMMToolkit.Block.psm1') -Force -DisableNameChecking
+$any = @($sig.vendors | Where-Object { $_.key -eq 'anydesk' })[0]; $tbs = 'A1' * 48
+$rule = { param($kind, $name, $t = '', $tool = 'anydesk') [pscustomobject]@{ Tool = $tool; Kind = $kind; Name = $name; Tbs = $t } }
+Assert-Equal ((@((& $rule 'Product' 'AnyDesk'), (& $rule 'File' 'AnyDesk.exe'), (& $rule 'Maker' 'AnyDesk Software GmbH' $tbs)) | ForEach-Object { Test-BlockRule $_ $any }) -join ' ') 'True True True' 'block: what belongs to the tool'
+Assert-Equal ((@((& $rule 'Product' 'Google Chrome'), (& $rule 'File' 'explorer.exe'), (& $rule 'Maker' 'Microsoft Windows' $tbs), (& $rule 'Maker' 'AnyDesk Software GmbH'), (& $rule 'Maker' 'AnyDesk Software GmbH' 'zz'), (& $rule 'Product' 'AnyDesk*'), (& $rule 'Product' ' '), (& $rule 'Hash' 'AnyDesk'), (& $rule 'Product' 'AnyDesk' $tbs)) |
+    ForEach-Object { Test-BlockRule $_ $any }) -join ' ') 'False False False False False False False False False' 'block: nothing else, whatever a result file says'
+$all = foreach ($v in $sig.vendors) { $b = $v.PSObject.Properties['block']; if ($b) { "$($v.key) $(@($b.Value.PSObject.Properties | ForEach-Object { $_.Value }).Count -eq @(Get-BlockRules -Vendor $v).Count)" } }
+Assert-Equal (@($all | Where-Object { $_ -notlike '* True' }).Count -eq 0 -and @($all).Count -ge 7) $true 'block: every name in the signature list makes a rule'
+Assert-Equal "$(Test-BlockSupport -Build 17763 -Update 9999) | $(Test-BlockSupport -Build 19045 -Update 2006) | $(Test-BlockSupport -Build 19045 -Update 2788)$(Test-BlockSupport -Build 20348 -Update 1)$(Test-BlockSupport -Build 26100 -Update 1)" 'this Windows is too old for it (needs Windows 10 version 2004 or newer) | install the Windows updates first | ' 'block: which Windows can'
+$bytes = New-BlockPolicy -Rules @((& $rule 'File' 'AnyDesk.exe'), (& $rule 'Product' 'AnyDesk'), (& $rule 'Maker' 'AnyDesk Software GmbH' $tbs)) -Info 'anydesk'
+$sha = [Security.Cryptography.SHA256]::Create()       # same bytes as Microsoft's ConvertFrom-CIPolicy makes from these rules, checked on Windows by Block.ps1
+Assert-Equal "$($bytes.Length) $((-join ($sha.ComputeHash([byte[]]$bytes) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16))" '1044 b26545bd45c94575' 'block: the policy file, byte for byte'
+Assert-Equal ([BitConverter]::ToInt32((New-BlockPolicy), 44)) 2 'block: without rules the policy only allows'
+$cfg41 = [pscustomobject]@{ Signatures = $sig; Index = (New-SignatureIndex $sig); Watchlist = [pscustomobject]@{ trustedTools = @('rustdesk'); trustedTenantHosts = @() } }
+$tool = { param($key, $can = $true, $trusted = $false) [pscustomobject]@{ Key = $key; Removable = $can; Trusted = $trusted; Services = @(); Processes = @(); Files = @(); Folders = @() } }
+$b41 = @(Get-Blockable -Tools @((& $tool 'anydesk'), (& $tool 'screenconnect' $false), (& $tool 'rustdesk'), (& $tool 'teamviewer' $true $true), (& $tool 'hoptodesk' $false), (& $tool 'some catalog tool')) -Config $cfg41)
+Assert-Equal (($b41 | ForEach-Object { "$($_.Key) $($_.Here)" }) -join ', ') 'anydesk True, screenconnect True' 'block: only what can be removed, never a trusted tool'
+$cfg41.Watchlist.trustedTenantHosts = @('*.mymsp.example')
+Assert-Equal ((@(Get-Blockable -Tools @((& $tool 'anydesk'), (& $tool 'screenconnect' $false)) -Config $cfg41) | ForEach-Object { $_.Key }) -join ', ') 'anydesk' 'block: ScreenConnect stays allowed for a company that uses it'
+$cfg41.Watchlist.trustedTenantHosts = @()
+$old41 = [pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T10:00:00'; Blockable = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Here = $true; Rules = @((& $rule 'Product' 'AnyDesk'), (& $rule 'File' 'explorer.exe')) }) }
+$b41 = @(Get-Blockable -Tools @() -Config $cfg41 -Earlier @($old41))
+Assert-Equal "$($b41.Count) $($b41[0].Here) $(@($b41[0].Rules | ForEach-Object { $_.Name }) -join ',')" '1 False AnyDesk' 'block: kept from an earlier scan, a smuggled rule is dropped'
+$state = { param($tools, $there, $force, $changed = (Get-Date)) [pscustomobject]@{ Rules = @($tools | ForEach-Object { $r = & $rule 'Product' 'AnyDesk' '' $_; $r | Add-Member -NotePropertyName Since -NotePropertyValue '2026-12-02 09:00'; $r }); Tools = @($tools); There = $there; InForce = $force; Changed = $changed } }
+$boot = (Get-Date).AddHours(-1); $say = { param($list) (@($list) | ForEach-Object { "$($_.Severity) $($_.Category): $(($_.Title -split ',')[0]) [$($_.Fix.Kind) $($_.Fix.On)]" }) -join ' | ' }
+Assert-Equal (& $say (Get-BlockFindings -State (& $state @() $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot)) 'Low Keep out: AnyDesk is gone [Block False]' 'block: offered once the tool is gone'
+Assert-Equal @(Get-BlockFindings -State (& $state @() $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot -Support 'too old').Count 0 'block: not offered on a Windows that can''t'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $true) -Blockable $b41 -Config $cfg41 -Boot $boot)) "Info Keep out: AnyDesk is blocked: Windows won't start it on this PC [Unblock False]" 'block: in place'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $false) -Blockable $b41 -Config $cfg41 -Boot $boot)) "Info Keep out: AnyDesk is blocked: Windows won't start it on this PC [Unblock False]" 'block: waits for the restart'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $false (Get-Date).AddDays(-1)) -Blockable $b41 -Config $cfg41 -Boot $boot)) 'Medium Keep out: AnyDesk should be blocked [Block True]' 'block: Windows does not apply it'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot -Refused ([pscustomobject]@{ Time = (Get-Date); Path = '\Users\Pat\x.exe' }))) 'Medium Keep out: AnyDesk should be blocked [Block True] | Medium Blocked start: Somebody tried to start a blocked remote tool: 1 time [ ]' 'block: rules deleted, a refused start'
+$c41 = @(Get-BlockCandidates -Results @($old41) -Config $cfg41 -State (& $state @() $false $false) -Support '' -Boot $boot)
+Assert-Equal "$($c41.Count) $($c41[0].Kind) $($c41[0].Id -eq (Get-FixId 'Block' 'anydesk')) $(@($c41[0].Data.Rules | Where-Object { $_.Name -eq 'explorer.exe' }).Count) $(@($c41[0].Data.Rules | Where-Object { $_.Name -eq 'AnyDesk.exe' }).Count)" '1 Block True 0 1' 'block: the fix has its own rules, checked again'
+Assert-Equal ((@(Get-BlockCandidates -Results @($old41) -Config $cfg41 -State (& $state 'anydesk' $true $true) -Support '' -Boot $boot) | ForEach-Object { $_.Kind }) -join ',') 'Unblock' 'block: once blocked, only lifting is left'
+$pol = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-pol-$PID"; $act = [IO.Path]::Combine($pol, 'CiPolicies', 'Active'); [void][IO.Directory]::CreateDirectory($act)
+[IO.File]::WriteAllBytes("$act/{11111111-2222-3333-4444-555555555555}.cip", (New-BlockPolicy -Rules @((& $rule 'File' 'MsMpEng.exe'))))
+[IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", (New-BlockPolicy -Rules @((& $rule 'File' 'game.exe'))))
+Assert-Equal ((@(Get-PolicyFindings -Managed $false -Folder $pol) | ForEach-Object { "$($_.Severity) $($_.Fix.On)" }) -join ', ') 'High True, Medium False' 'program rules: one that stops virus protection, one that does not'
+Assert-Equal ((@(Get-PolicyFindings -Managed $true -Folder $pol) | ForEach-Object { "$($_.Severity) $([bool]$_.Fix)" }) -join ', ') 'Info False, Info False' 'program rules: a company''s own'
+Remove-Item -LiteralPath $pol -Recurse -Force
+$job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:00:00'; Verdict = 'Red'; Instances = @(); Tools = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Severity = 'High'; Trusted = $false }); Findings = @(); Sessions = @(); Blockable = $old41.Blockable }
+    [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:10:00'; DryRun = $false; Verdict = 'Green'; Targets = @('anydesk') }, [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:11:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })
+Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-CustomerLetter -Results $job41) -match 'refuses to start AnyDesk' | ForEach-Object { 'letter' } | Select-Object -First 1)" 'AnyDesk letter' 'block: told to the customer'
+Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
+
+if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
