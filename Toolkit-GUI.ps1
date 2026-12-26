@@ -96,6 +96,11 @@ $ui.LstTools.ItemsSource = $tblTools.DefaultView; $ui.LstFind.ItemsSource = $tbl
 # ---------------------------------------------------------------------------
 function Add-LogLine([string]$Text) { $ui.TxtLog.AppendText("$(Get-Date -Format 'HH:mm:ss')  $Text`r`n"); $ui.TxtLog.ScrollToEnd() }
 function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') { [Windows.MessageBox]::Show($win, $Text, 'RMM Toolkit', $Buttons, $Icon) }
+function Limit-ToScreen($Window) {
+    # Many laptops have less room than the window would like, above all with enlarged text: then the buttons at the bottom would be off the screen
+    $room = [Windows.SystemParameters]::WorkArea
+    foreach ($d in 'Width', 'Height') { $Window."Min$d" = [math]::Min($Window."Min$d", $room.$d); $Window.$d = [math]::Min($Window.$d, $room.$d) }
+}
 function Invoke-Safely([scriptblock]$Action) { try { & $Action } catch { Add-LogLine "ERROR: $($_.Exception.Message)"; $ui.Tabs.SelectedItem = $ui.TabLog } }
 
 
@@ -623,6 +628,7 @@ if ($SavePicture) {
     $win.Close(); exit 0
 }
 $timer.Start()
+Limit-ToScreen $win
 Start-UpdateCheck
 $win.Add_ContentRendered({ Invoke-Safely {
     if ($broken) { [void](Show-Message "$(if ($broken.Count -eq 1) { 'This file of the toolkit is' } else { 'These files of the toolkit are' }) not as published:`n`n$(@($broken | Select-Object -First 8 | ForEach-Object { "$($_.Path): $($_.State)" }) -join "`n")`n`nThe stick may be damaged, or something changed them. Copy the whole toolkit folder again before you rely on its results." 'OK' 'Warning') }

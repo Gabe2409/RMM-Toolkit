@@ -137,6 +137,9 @@ Use-Window $out -More "-UpdateSource $url" {
     for ($i = 0; $i -lt 60 -and (& $text 'BtnUpdate') -ne 'Get version 9.9.0'; $i++) { Start-Sleep -Milliseconds 500 }
     Check ((& $text 'BtnUpdate') -eq 'Get version 9.9.0') "window: offers the new version ($(& $text 'BtnUpdate'))"
     Save-Screen 'update-offered'
+    Add-Type -AssemblyName System.Windows.Forms; if (-not ('Rmmtk.Place' -as [type])) { Add-Type -Namespace Rmmtk -Name Place -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, int[] place);' }
+    $at = New-Object int[] 4; $p.Refresh(); [void][Rmmtk.Place]::GetWindowRect($p.MainWindowHandle, $at); $room = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    Check ($at[3] -gt 0 -and $at[1] -ge $room.Top -and $at[3] -le $room.Bottom -and $at[0] -ge $room.Left -and $at[2] -le $room.Right) "window: fits on the screen ($($at -join ', ') in $($room.Width) x $($room.Height))"
     & $click 'BtnUpdate'; Check (& $answer 7) 'window: asks first'; Start-Sleep 1; Check ((Get-FileList $stick).Version -eq '9.8.0') 'window: No changes nothing'
     & $click 'BtnUpdate'; [void](& $answer 6)
     for ($i = 0; $i -lt 180 -and -not $script:new; $i++) { Start-Sleep -Milliseconds 500; $script:new = [Rmmtk.El]::Root().Find('name', "RMM Toolkit 9.9.0 - $env:COMPUTERNAME", $true) }

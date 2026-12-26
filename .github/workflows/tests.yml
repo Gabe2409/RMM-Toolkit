@@ -173,6 +173,15 @@ jobs:
       - name: Install a newer version over an older one
         shell: powershell
         run: ./tests/Run-Guarded.ps1 Update.ps1
+      - name: TEMP picture into the log
+        if: always() && matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem shots\*.png) {
+            $b = [Drawing.Image]::FromFile($f.FullName); $m = New-Object IO.MemoryStream; $b.Save($m, [Drawing.Imaging.ImageFormat]::Png)
+            "PIC $($f.BaseName) $([Convert]::ToBase64String($m.ToArray()))"
+          }
       - name: Keep the pictures of the window
         if: always()
         uses: actions/upload-artifact@v4

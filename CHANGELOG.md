@@ -7,6 +7,7 @@
   off, for example because the stick was pulled out, is finished at the next start.
 - **New lists every week.** GitHub fetches the lists of less common remote tools and dangerous drivers once a
   week, tests them on Windows and offers them as a new version.
+- **Fits small screens.** On laptops with little room or enlarged text the buttons at the bottom were off the screen.
 - **Notices damage.** The window warns when a file of the toolkit is damaged, missing or changed, and says when
   your copy is three months old or more.
 
