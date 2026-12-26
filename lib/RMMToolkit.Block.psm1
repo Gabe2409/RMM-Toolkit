@@ -344,14 +344,19 @@ function Get-BlockFindings {
 }
 
 function Get-RefusedStarts {
-    # Windows' own record of programs that the toolkit's rules stopped
+    # Windows' own record of what the toolkit's rules stopped: programs (3077) and Windows Installer packages (8029)
     param([datetime]$Since)
-    try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077; StartTime = $Since } -MaxEvents 500 -ErrorAction Stop) } catch { return }
-    foreach ($e in $ev) {
-        $h = @{}; foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $h[$d.GetAttribute('Name')] = $d.InnerText }
-        if ("{$($h['PolicyGUID'].Trim('{}'))}" -ne $script:PolicyId) { continue }
-        [pscustomobject]@{ Time = $e.TimeCreated; Path = ($h['File Name'] -replace '^\\Device\\HarddiskVolume\d+', '') }
+    foreach ($q in @(@('Microsoft-Windows-CodeIntegrity/Operational', 3077), @('Microsoft-Windows-AppLocker/MSI and Script', 8029))) {
+        try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = $q[0]; Id = $q[1]; StartTime = $Since } -MaxEvents 500 -ErrorAction Stop) } catch { continue }
+        foreach ($e in $ev) { $p = Get-RefusedPath $e.ToXml(); if ($p) { [pscustomobject]@{ Time = $e.TimeCreated; Path = $p } } }
     }
+}
+
+function Get-RefusedPath([string]$Xml) {
+    # Pure. The file in such an event, or '' when other rules than the toolkit's stopped it
+    $h = @{}; foreach ($d in ([xml]$Xml).Event.EventData.Data) { $h[$d.GetAttribute('Name')] = $d.InnerText }
+    if ("{$("$($h['PolicyGUID'])".Trim('{}'))}" -ne $script:PolicyId) { return '' }
+    return "$($h['File Name'])$($h['FilePath'])" -replace '^\\Device\\HarddiskVolume\d+', ''
 }
 
 function Get-BootMoment { try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime } catch { [datetime]::MaxValue } }
