@@ -22,6 +22,7 @@ if (-not (Test-Path $kit)) {
     Copy-Item (Join-Path $PSScriptRoot 'kit') $kit -Recurse; & attrib.exe -r "$kit\*" /s /d
     Copy-Item $PSCommandPath 'C:\Guest.ps1'; [IO.File]::WriteAllText('C:\step.txt', '0'); if (Test-Path (Join-Path $PSScriptRoot 'only.txt')) { Copy-Item (Join-Path $PSScriptRoot 'only.txt') C:\only.txt }
     Register-ScheduledTask -TaskName 'rmmtk-vm' -RunLevel Highest -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Guest.ps1') -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2)) | Out-Null
+    Register-ScheduledTask -TaskName 'rmmtk-watch' -User SYSTEM -RunLevel Highest -Trigger (New-ScheduledTaskTrigger -AtStartup) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File $kit\tests\vm\Watch.ps1") | Out-Null
     # No updates: after an hour the restart would install years of them and never come back in time
     & reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' /v NoAutoUpdate /t REG_DWORD /d 1 /f | Out-Null; foreach ($s in 'wuauserv', 'UsoSvc') { & sc.exe stop $s | Out-Null; & sc.exe config $s start= disabled | Out-Null }
     & reg.exe add 'HKCU\SOFTWARE\Microsoft\ServerManager' /v DoNotOpenServerManagerAtLogon /t REG_DWORD /d 1 /f | Out-Null
@@ -41,4 +42,5 @@ $code = Run "restart-$step" @("$kit\tests\Run-Guarded.ps1", 'Restart.ps1', '-Ste
 if ($code) { 'x' | Set-Content C:\bad.txt }       # go on: one round shows as much as possible
 if ($step -ge 3) { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
 [IO.File]::WriteAllText('C:\step.txt', "$($step + 1)")
-Restart-Computer -Force
+Say 'now.txt' "$(Get-Date -Format 'HH:mm:ss') restarting: $(try { Restart-Computer -Force -ErrorAction Stop; 'accepted' } catch { "refused, $($_.Exception.Message)" })"
+Start-Sleep 120; Say 'now.txt' "$(Get-Date -Format 'HH:mm:ss') still here two minutes later; once more: $(& shutdown.exe /r /f /t 0 2>&1)"
