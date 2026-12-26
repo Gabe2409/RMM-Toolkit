@@ -133,6 +133,29 @@ to ignore. If another virus protection is in charge, put
 10 days after the download) next to `Launch.bat`; the toolkit starts it only if Microsoft signed it. The toolkit downloads nothing by itself.
 Defender deals with what it finds as always; the Safety Scanner and the scan of ignored folders only list it.
 
+## Staying up to date
+
+When the window opens on a PC with internet, it asks GitHub for the number of the newest version. If yours is
+older, a yellow button **Get version ...** appears at the top. One click downloads it, checks it and puts it over
+the old one; then the window opens again and says what is new. Nothing is ever installed without that click.
+
+- **Update your stick on your own PC**, not on a customer's: something hidden there could interfere.
+- **What stays:** your settings, your `company.json` and every file that isn't part of the toolkit. If you
+  changed another file in `config`, your version is saved next to the new one and the Log tab names it.
+- **What is checked:** the checksum of the download, that it is newer than yours, and that every file fits the
+  list in it. The toolkit also refuses a connection that something on the PC reads along: a virus scanner or
+  company filter can do that, and so can an attacker. Then download the new version on another PC.
+- **Stick pulled out halfway?** The next start finishes the update. You never get a mixture of two versions.
+- **Without internet**, the button says how old your copy is once that is three months or more.
+- Each start compares the toolkit's files with `checksums.txt` and warns if one is damaged or changed. That
+  finds a worn-out stick, not an attacker who changes the list as well.
+
+By hand: unpack the [newest version](https://github.com/Gabe2409/RMM-Toolkit/releases/latest) over the old folder.
+Versions before 2.5.0 can only be updated that way.
+
+GitHub fetches the lists of LOLRMM and LOLDrivers once a week. If there is something new, it builds the next
+version, runs the tests on Windows and opens a pull request. Merging it publishes the version.
+
 ## Files
 
 ```
@@ -145,6 +168,7 @@ RMM-Toolkit\
 |-- RMM-Cleanup.ps1             Removes the other tools you name.
 |-- RMM-Fix.ps1                 Puts ticked findings right, and undoes it.
 |-- Second-Opinion.ps1          Starts Microsoft's virus scanner and reads its answer.
+|-- Update-Toolkit.ps1          Looks for a new version and installs it.
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
@@ -157,15 +181,18 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
+|-- lib\RMMToolkit.Update.psm1  Downloads a new version, checks it and puts it in place.
 |-- lib\RMMToolkit.Report.psm1  The story, the customer letter, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 Every change to the PC goes through this one.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
-|-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
+|-- config\lolrmm-catalog.json  172 less common tools, by name, report only. Generated.
 |-- config\bad-drivers.txt      Fingerprints of dangerous drivers. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
 |-- config\company.json         Where customers report fraud, for the letter.
+|-- checksums.txt               Every file of the download with its checksum.
+|-- tools\Update-Lists.ps1      Refreshes both lists below and makes the next version out of it. Weekly on GitHub.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
 |-- tools\Update-DriverList.ps1 Refreshes the driver list from LOLDrivers.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
@@ -218,6 +245,7 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 .\RMM-Fix.ps1 -Undo                                      # put the last fixes back as they were
 
 .\Second-Opinion.ps1                                     # Microsoft's scanner; -Scan Full for every file, -MaxMinutes 30 to stop earlier
+.\Update-Toolkit.ps1                                     # is there a new version? -Install puts it in place
 ```
 
 `-SkipFileSweep` makes the scan faster but misses downloads and hiding tools.
@@ -236,6 +264,7 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 | 16 | | stopped by an unexpected error |
 
 `Second-Opinion.ps1`: 0 = nothing found, 2 = something found, 1 = didn't finish, 17 = no scanner can be used here.
+`Update-Toolkit.ps1`: 0 = newest version, or it is now, 2 = there is a newer one, 1 = didn't work.
 
 `-ExecutionPolicy Bypass` affects that one process only; machine policy is not changed. `Launch.bat` does
 the same and runs `Unblock-File` on the toolkit folder. A Group Policy execution policy overrides it; on
@@ -329,6 +358,7 @@ virtual machine that can restart. Only the first test is safe on your own PC.
 | `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, another program holding a user's registry open, broken WMI. |
 | `tests\Block.ps1` | Blocks a harmless program, checks that Windows refuses it and nothing else, and lifts it again. The rules must equal those of Microsoft's own command. |
 | `tests\Opinion.ps1` | Asks both scanners of Microsoft, with the harmless EICAR test file. |
+| `tests\Update.ps1` | Builds two versions and installs one over the other, by script and by clicking: damaged download, file in use, stopped halfway, somebody reading along. Also asks the real GitHub. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
 | `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
@@ -337,8 +367,13 @@ virtual machine that can restart. Only the first test is safe on your own PC.
 ### Publishing a version
 
 Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`
-and get both into `main`. Then open **Actions > release** on GitHub and press **Run workflow**, or push a tag such as
-`v2.2.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
+and merge both into `main`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum; everybody's
+toolkit then offers it. Without a new number nothing is published. If something went wrong on the way, open
+**Actions > release** and press **Run workflow**.
+
+The weekly job needs **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests**.
+Without it you get an issue with a link that opens the pull request. GitHub switches weekly jobs off in a
+public repository where nothing happens for 60 days: then press **Enable workflow** under **Actions > lists**.
 
 ## Working with endpoint protection
 

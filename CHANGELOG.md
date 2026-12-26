@@ -1,5 +1,17 @@
 # Changes
 
+## 2.5.0
+
+- **Updates itself.** When a new version is out, a yellow button at the top of the window says so. One click
+  downloads it, checks it and puts it in place. Your settings and your own files stay, and an update that is cut
+  off, for example because the stick was pulled out, is finished at the next start.
+- **New lists every week.** GitHub fetches the lists of less common remote tools and dangerous drivers once a
+  week, tests them on Windows and offers them as a new version.
+- **Notices damage.** The window warns when a file of the toolkit is damaged, missing or changed, and says when
+  your copy is three months old or more.
+
+To get this version, unpack it over the old folder once. From here on the button does it.
+
 ## 2.4.0
 
 - **Block removed tools.** Tick one box and Windows refuses to start the removed remote tools if somebody installs

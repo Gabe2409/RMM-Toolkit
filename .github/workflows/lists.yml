@@ -1,0 +1,87 @@
+name: lists
+
+# Once a week: fetch the lists of LOLRMM and LOLDrivers, make the next version out of what is new, test it on
+# real Windows and ask for approval with a pull request. Merging it publishes the version (see release.yml).
+# Nothing reaches anybody without that. A push that changes this job only rehearses the fetching.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+  push:
+    branches-ignore: [lists-update]
+    paths: ['.github/workflows/lists.yml', 'tools/Update-*.ps1']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lists-${{ github.event_name == 'push' && github.ref || 'weekly' }}
+
+jobs:
+  lists:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write          # the branch lists-update
+      actions: write           # start the tests on it
+      pull-requests: write
+      issues: write            # where GitHub doesn't let a job open a pull request
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+      - name: Fetch the lists
+        shell: pwsh
+        run: ./tools/Update-Lists.ps1 -NotesFile ${{ runner.temp }}/notes.txt
+      - name: Unit tests
+        shell: pwsh
+        run: ./tests/Run-Tests.ps1
+      - name: Anything to do?
+        id: new
+        run: |
+          if [ ! -f "$RUNNER_TEMP/notes.txt" ]; then echo 'Nothing new.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          cat "$RUNNER_TEMP/notes.txt" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then echo 'Only a rehearsal.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # The same as last week, tested and still waiting for approval?
+          if git fetch -q origin lists-update 2>/dev/null && git diff --quiet -I '^# Version ' -I '^ *"version": ' FETCH_HEAD && [ "$(gh pr list --head lists-update --state open --json number --jq length)" != 0 ]; then echo 'Already waiting for approval.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          echo "version=$(head -1 "$RUNNER_TEMP/notes.txt")" >> "$GITHUB_OUTPUT"
+      - name: Put it on the branch lists-update
+        if: steps.new.outputs.version
+        env:
+          VERSION: ${{ steps.new.outputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -q -B lists-update
+          git commit -qam "Version $VERSION: new lists"
+          git push -q --force origin lists-update
+      # A push by a job starts no tests, so start them here. This version is only offered once they have passed.
+      - name: Test it on real Windows
+        if: steps.new.outputs.version
+        run: |
+          sha=$(git rev-parse HEAD)
+          for w in tests.yml real-tools.yml; do gh workflow run $w --ref lists-update; done
+          for w in tests.yml real-tools.yml; do
+            id=''; for i in $(seq 20); do sleep 10; id=$(gh run list --workflow $w --commit "$sha" --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty'); [ -n "$id" ] && break; done
+            [ -n "$id" ] || { echo "::error::$w did not start"; exit 1; }
+            echo "$w: https://github.com/$GH_REPO/actions/runs/$id"
+            while end=$(gh api "repos/$GH_REPO/actions/runs/$id" --jq 'select(.status == "completed").conclusion' || true); [ -z "$end" ]; do sleep 60; done
+            [ "$end" = success ] || { echo "::error::The new lists fail $w ($end): https://github.com/$GH_REPO/actions/runs/$id"; exit 1; }
+          done
+      - name: Ask for approval
+        if: steps.new.outputs.version
+        env:
+          VERSION: ${{ steps.new.outputs.version }}
+        run: |
+          title="Version $VERSION: new lists"
+          { tail -n +2 "$RUNNER_TEMP/notes.txt"; echo; echo 'All tests on Windows have passed. **Merging this publishes the version**, and the toolkit offers it to everybody who uses it.'; } > body.md
+          n=$(gh pr list --head lists-update --state open --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh pr edit "$n" --title "$title" --body-file body.md; exit 0; fi
+          if gh pr create --base main --head lists-update --title "$title" --body-file body.md; then exit 0; fi
+          # Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests" is off
+          { echo; echo "To approve: open https://github.com/$GH_REPO/compare/main...lists-update?expand=1, press **Create pull request** and then **Merge pull request**."; echo 'To get the pull request itself next time, tick "Allow GitHub Actions to create and approve pull requests" under Settings > Actions > General.'; } >> body.md
+          n=$(gh issue list --state open --author 'app/github-actions' --search 'new lists in:title' --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then gh issue edit "$n" --title "$title" --body-file body.md; else gh issue create --title "$title" --body-file body.md; fi

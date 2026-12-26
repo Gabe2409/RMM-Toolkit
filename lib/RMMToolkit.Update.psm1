@@ -57,18 +57,29 @@ function Test-ToolkitFiles([string]$Root) {
 # ---------------------------------------------------------------------------
 # GitHub
 # ---------------------------------------------------------------------------
-function Get-ForeignRoot($Certificate) {
+function Test-KnownRoot([string]$Thumbprint) {
+    # Windows gets the authorities it trusts as a signed list from Microsoft and fetches the certificate itself when it first
+    # needs it. One that somebody put on this PC is in neither place.
+    $key = 'HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot'
+    if (Test-Path -LiteralPath "$key\Certificates\$Thumbprint") { return $true }
+    $list = (Get-Item -LiteralPath "$key\AutoUpdate" -ErrorAction SilentlyContinue)
+    $list = if ($list) { $list.GetValue('EncodedCtl') }
+    return [bool]($list -and [BitConverter]::ToString($list).Replace('-', '').IndexOf("0414$Thumbprint", [StringComparison]::Ordinal) -ge 0)
+}
+function Get-ForeignRoot {
     <#
         Who vouches for this certificate, if it isn't one of the authorities that Windows
         gets from Microsoft. Virus protection, company filters and attackers add their own
         to read along, and whoever reads along can also hand out another toolkit.
     #>
+    [CmdletBinding()] param([Parameter(Mandatory)]$Certificate)
     $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
     $chain.ChainPolicy.RevocationMode = 'NoCheck'
     [void]$chain.Build((New-Object Security.Cryptography.X509Certificates.X509Certificate2 $Certificate))
-    $top = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
-    if (Test-Path -LiteralPath "HKLM:\SOFTWARE\Microsoft\SystemCertificates\AuthRoot\Certificates\$($top.Thumbprint)") { return '' }
-    return $top.GetNameInfo('SimpleName', $true)
+    $all = @($chain.ChainElements | ForEach-Object { $_.Certificate })
+    Write-Verbose (@($all | ForEach-Object { "$($_.Subject) [$($_.Thumbprint), $(Test-KnownRoot $_.Thumbprint)]" }) -join ' < ')
+    if (Test-KnownRoot $all[-1].Thumbprint) { return '' }
+    return $all[-1].GetNameInfo('SimpleName', $true)
 }
 function Open-Address([string]$Url, [string]$Method = 'GET', [switch]$NoRedirect) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072      # TLS 1.2: older Windows would start with less

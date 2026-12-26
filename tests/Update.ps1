@@ -78,7 +78,7 @@ Remove-Item $zip; Check ((Update-Stick) -eq 1 -and (Get-All) -eq $was) 'the down
 & icacls.exe $stick /deny '*S-1-1-0:(WD,AD)' /q *> $null
 Check ((Update-Stick) -eq 1 -and $said -match 'Nothing was changed') 'a folder that can''t be written to'
 & icacls.exe $stick /remove:d '*S-1-1-0' /q *> $null; Check ((Get-All) -eq $was) 'and it is unchanged'
-$hold = [IO.File]::Open("$stick\lib\RMMToolkit.Tools.psm1", 'Open', 'Read', 'None')
+$hold = [IO.File]::Open("$stick\lib\RMMToolkit.Tools.psm1", 'Open', 'Read', 'Read')
 Check ((Update-Stick) -eq 1 -and $said -match 'it finishes that first') 'a file in use'
 $hold.Dispose(); Check ((Update-Stick) -eq 0 -and $said -match 'cut off is finished' -and (& $is '9.9.0')) 'finished once the file is free'
 
@@ -101,15 +101,17 @@ Check ($cut -gt 3 -and -not $mixed) "stopped 12 times, $cut of them while it put
 Write-Host "`n--- Somebody reads along ---"
 $ca = New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation Cert:\LocalMachine\My -FriendlyName 'rmmtk test'
 $st = New-Object Security.Cryptography.X509Certificates.X509Store 'Root', 'LocalMachine'; $st.Open('ReadWrite'); $st.Add($ca)
-& netsh.exe http add sslcert ipport=127.0.0.1:8125 certhash=$($ca.Thumbprint) 'appid={5d3c1b7e-0000-4c0a-9a41-6b8e0f7d2c15}' | Out-Null
+foreach ($ip in '0.0.0.0:8125', '[::]:8125') { & netsh.exe http add sslcert ipport=$ip certhash=$($ca.Thumbprint) 'appid={5d3c1b7e-0000-4c0a-9a41-6b8e0f7d2c15}' | Out-Null }
 $site.Listener.Prefixes.Add('https://localhost:8125/')
 $plain = try { (Invoke-WebRequest 'https://localhost:8125/releases/latest' -MaximumRedirection 0 -UseBasicParsing -ErrorAction SilentlyContinue).StatusCode } catch { $_.Exception.Message }
 New-Stick; $was = Get-All
 Check ($plain -eq 302 -and (Update-Stick -From 'https://localhost:8125/releases') -eq 1 -and $said -match "reads the connection to localhost.+'localhost'" -and (Get-All) -eq $was) "refuses a connection with a certificate that somebody put on this PC (Windows itself accepts it: $plain)"
-$site.Listener.Prefixes.Remove('https://localhost:8125/') | Out-Null; & netsh.exe http delete sslcert ipport=127.0.0.1:8125 | Out-Null; $st.Remove($ca); $st.Close(); Remove-Item "Cert:\LocalMachine\My\$($ca.Thumbprint)"
+$site.Listener.Prefixes.Remove('https://localhost:8125/') | Out-Null; foreach ($ip in '0.0.0.0:8125', '[::]:8125') { & netsh.exe http delete sslcert ipport=$ip | Out-Null }; $st.Remove($ca); $st.Close(); Remove-Item "Cert:\LocalMachine\My\$($ca.Thumbprint)"
 
 Write-Host "`n--- The real GitHub ---"
-$latest = try { Get-LatestVersion } catch { Write-Host "  $($_.Exception.Message)"; '' }
+$q = [Net.WebRequest]::Create('https://github.com/'); $q.Method = 'HEAD'; $q.UserAgent = 'RMM-Toolkit'; $q.GetResponse().Close()
+Check (-not (& (Get-Module RMMToolkit.Update) { param($c) Get-ForeignRoot $c -Verbose 4>&1 | ForEach-Object { if ($_ -is [Management.Automation.VerboseRecord]) { Write-Host "  $_" } else { $_ } } } $q.ServicePoint.Certificate)) 'its certificate comes from an authority that Windows got from Microsoft'
+$latest = try { Get-LatestVersion } catch { Write-Host "  $($_.Exception.Message)"; '0.0.0' }
 Check ($latest -match '^\d+\.\d+\.\d+$' -and [version]$latest -ge [version]'2.4.0') "finds the newest version there: $latest"
 New-Stick; $f = "$stick\checksums.txt"; [IO.File]::WriteAllText($f, ([IO.File]::ReadAllText($f) -replace 'Toolkit 9\.8\.0', 'Toolkit 2.0.0')); $was = Get-All
 $code = Update-Stick -From (Get-ReleasePage)
@@ -128,7 +130,7 @@ Use-Window $out -More "-UpdateSource $url" {
     if ($script:new) {
         $box = $null; for ($i = 0; $i -lt 40 -and -not $box; $i++) { Start-Sleep -Milliseconds 300; $box = $script:new.Find('class', '#32770') }
         $words = if ($box) { @($box.All($false) | ForEach-Object { $_.Name }) -join ' ' }
-        Check ($words -match 'Version 9\.9\.0 is installed.+Headline of the test' -and $words -notmatch 'Older') "window: says what is new ($($words -replace '\s+', ' '))"
+        Check ($words -match '(?s)Version 9\.9\.0 is installed.+Headline of the test' -and $words -notmatch 'Older') "window: says what is new ($($words -replace '\s+', ' '))"
         Check ($p.WaitForExit(10000)) 'window: the old one is closed'
         & taskkill.exe /PID $script:new.ProcessId /T /F *> $null
     }
@@ -139,7 +141,7 @@ Check (& $is '9.9.0') 'window: everything is in place'
 Use-Window $out -More "-UpdateSource $url" {
     $box = $null; for ($i = 0; $i -lt 40 -and -not $box; $i++) { Start-Sleep -Milliseconds 300; $box = $frame.Find('class', '#32770') }
     $words = if ($box) { @($box.All($false) | ForEach-Object { $_.Name }) -join ' ' }
-    Check ($words -match 'not as published.+Tools\.psm1: changed' -and $words -notmatch 'signatures') "window: warns about a changed file ($($words -replace '\s+', ' '))"
+    Check ($words -match '(?s)not as published.+Tools\.psm1: changed' -and $words -notmatch 'signatures') "window: warns about a changed file ($($words -replace '\s+', ' '))"
 }
 $root = $source; $site.Stop = $true; try { $site.Listener.Abort() } catch { }
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
