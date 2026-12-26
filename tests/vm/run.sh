@@ -26,7 +26,7 @@ done
 if [ ! -f "$work/out/done" ]; then
   echo "FAIL  not finished in time. What the screen says, every 10 minutes and at the end:"
   echo "screendump $work/shots/last.png -f png" | socat - unix-connect:"$work/monitor" > /dev/null 2>&1 || true; sleep 2
-  for f in $(ls "$work"/shots/*0.png "$work"/shots/last.png 2>/dev/null); do echo "--- $(basename "$f")"; tesseract "$f" - 2>/dev/null | grep -v '^ *$' | head -25 || true; done
+  for f in $(ls "$work"/shots/*0.png "$work"/shots/last.png 2>/dev/null); do echo "--- $(basename "$f"): $(convert "$f" -resize 1x1 -format 'average colour %[hex:p{0,0}]' info: 2>/dev/null)"; tesseract "$f" - 2>/dev/null | grep -v '^ *$' | head -25 || true; done
   exit 1
 fi
 echo; echo "##### Result"; tail -qn1 "$work"/out/*.txt
