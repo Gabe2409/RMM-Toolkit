@@ -276,6 +276,12 @@ function Get-ProtectionFindings {
         New-SettingFinding $(if ($Managed) { 'Info' } else { 'Medium' }) 'Protection' 'Windows no longer warns about unknown downloaded programs (SmartScreen is off)' "$($s[1]) = $($s[2])" `
             $(if (-not $Managed) { New-Fix -Kind 'Registry' -Target "HKLM\$($s[0])\$($s[1])" -Value "$($s[2])" -Text 'Switch the warning back on' -Data @{ Changes = @($change) } })
     }
+    # Windows' own list of drivers it refuses to load. Not there = on, or a Windows too old to have it.
+    $k = 'SYSTEM\CurrentControlSet\Control\CI\Config'; $v = & $Read 'HKLM' $k
+    if ($v -and $v.ContainsKey('VulnerableDriverBlocklistEnable') -and $v['VulnerableDriverBlocklistEnable'] -eq 0) {
+        New-SettingFinding $(if ($Managed) { 'Info' } else { 'Medium' }) 'Protection' 'Windows no longer refuses dangerous drivers (its blocklist is off)' 'With such a driver a program can switch off any virus protection. Some fan and overclocking programs ask people to switch the list off.' `
+            $(if (-not $Managed) { New-Fix -Kind 'Registry' -Target "HKLM\$k\VulnerableDriverBlocklistEnable" -Value '0' -Text 'Switch the list back on (needs a restart)' -Data @{ Changes = @(@{ Hive = 'HKLM'; Path = $k; Name = 'VulnerableDriverBlocklistEnable'; To = 1; Type = 'DWord' }) } })
+    }
 }
 
 function Get-BlockRuleFindings {
@@ -380,6 +386,7 @@ function Test-UnwantedFile {
     param([string]$Path, $Config)
     $w = $Config.Watchlist; $name = ($Path -split '\\')[-1]
     if (Get-HelperKind $name $w) { return $true }
+    if ($name -like '*.sys') { return [bool](Find-BadDriver $Path) }
     if (@(Get-Prop $w 'knownAttacks' | ForEach-Object { Get-Prop $_ 'folders' } | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_) -ieq $Path }).Count) { return $true }
     if ([IO.Directory]::Exists($Path)) { return $false }
     $dir = [IO.Path]::GetDirectoryName($Path).TrimEnd('\')
@@ -458,6 +465,7 @@ function Get-FixCandidates {
     foreach ($w in $d['Wmi']) { foreach ($x in $w.Consumers) { & $give (New-WmiFix $x) "Hidden WMI startup: $($x.Name)" } }
     foreach ($x in $d['BuiltIn']) { & $give (Get-Prop $x 'Fix') $x.Title }
     foreach ($x in $d['Settings']) { & $give $x.Fix $x.Title }
+    foreach ($x in $d['Drivers']) { & $give $x.Fix $x.Title }
     foreach ($x in $d['Hidden']) { & $give (New-HiddenStartFix $x) (Get-HiddenStartTitle $x) }
     foreach ($x in $d['Browser']) { & $give $(if ($x.Kind -eq 'notifications') { New-NotifyFix $x } else { New-ExtensionFix $x }) "$($x.Browser) $(if ($x.Kind -eq 'notifications') { 'notifications from' } else { 'extension' }) $($x.Name) ($($x.User))" }
     $def = @($d['Defender'])[0]
@@ -484,6 +492,7 @@ function Get-FixWork {
         Settings = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
         Hidden   = { param($Watchlist) Get-HiddenStarts -Watchlist $Watchlist -All }
         Browser  = { Get-BrowserItems }
+        Drivers  = { Get-DriverFindings }
     }
 }
 

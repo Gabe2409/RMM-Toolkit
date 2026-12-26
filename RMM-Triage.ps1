@@ -51,7 +51,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-$modules = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'Block', 'Drivers', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
 $modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
 $ToolkitVersion = Get-ToolkitVersion
@@ -95,6 +95,8 @@ $work['BuiltIn']     = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimIn
 $work['Settings']    = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
 $work['Hidden']      = { param($Watchlist, $DetectDays) Get-HiddenStarts -Watchlist $Watchlist -Since (Get-Date).AddDays(-$DetectDays) }
 $work['Management']  = { param($Watchlist) Get-ManagementFindings -Watchlist $Watchlist }
+$work['Rules']       = { param($Watchlist, $Since) [pscustomobject]@{ State = Get-BlockState; Support = Test-BlockSupport; Boot = Get-BootMoment; Refused = @(Get-RefusedStarts -Since $Since); Others = @(Get-PolicyFindings -Managed (Test-ManagedPC -Watchlist $Watchlist)) } }
+$work['Drivers']     = { Get-DriverFindings }
 $work['Typed']       = { param($Watchlist) Get-SuspiciousTypedCommands -Patterns @($Watchlist.typedCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) }
 $work['Ran']         = { Get-ProgramRuns }
 $work['Events']      = {
@@ -117,7 +119,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -241,6 +243,18 @@ if ($scTool -and $scTool.Hidden -and $scInstances) { Add-Finding 'High' 'Hiding'
 $connections = @(foreach ($t in $found) { foreach ($c in $t.Connections) { [pscustomobject]@{ OwningProcess = $c.OwningProcess; Tool = $t.Name; State = $c.State; RemoteAddress = $c.RemoteAddress; RemotePort = $c.RemotePort } } })
 Save-Raw 'remote-tools' $found
 Save-Raw 'connections' $connections
+
+# Rules about which programs may start: the toolkit's own (blocked tools) and those of others
+$rules = @($d['Rules'])[0]; $blockable = @(); $earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot)
+if ($rules) {
+    $blockable = @(Get-Blockable -Tools @($found | Where-Object { $_.Key -ne 'screenconnect' -or -not $scServer }) -Config $cfg -Earlier $earlier | Where-Object { -not $rules.Support })
+    foreach ($x in (Get-BlockFindings -State $rules.State -Blockable $blockable -Config $cfg -Support $rules.Support -Boot $rules.Boot -Refused $rules.Refused)) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix -Past:($x.Category -eq 'Blocked start') }
+    foreach ($x in $rules.Others) { Add-Finding $x.Severity 'Program rules' $x.Title $x.Detail -Fix $x.Fix }
+}
+
+# What Microsoft's scanner said about this PC lately (Second-Opinion.ps1)
+$opinion = Get-ScannerSummary -Results $earlier
+if ($opinion) { Add-Finding $(if ($opinion.Verdict -eq 'Red') { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($opinion.Verdict -eq 'Red') { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
 
 # Remote access that is part of Windows
 foreach ($b in $d['BuiltIn']) { Add-Finding $b.Severity 'Windows remote access' $b.Title $b.Detail -Fix $b.Fix }
@@ -373,7 +387,7 @@ if ($def -and $def.Available) {
 } else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
 if ($def) { foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in $def.$k) { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
 foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) -Past }
-foreach ($x in $d['Settings']) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix }
+foreach ($x in @($d['Settings']) + @($d['Drivers']) + @(if ($files) { Get-LooseDriverFindings @($files.Drivers | ForEach-Object { $_.FullName }) $d['Drivers'] })) { if ($x) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix } }
 foreach ($x in $d['Typed']) {
     Add-Finding $x.Severity 'Typed command' "Entered in the $($x.Where)$(if ($x.Time) { ' ' + $x.Time.ToString('yyyy-MM-dd HH:mm') }) on $($x.User)'s account: $(if ($x.Command.Length -gt 120) { $x.Command.Substring(0, 120) + '...' } else { $x.Command })" `
         "$(if ($x.Where -eq 'PowerShell') { 'Fetches something from the internet and runs it. Technicians and developers do that too.' } else { 'Nobody types this by hand: a fake "I am not a robot" page or a caller has the victim paste it. Whatever it fetched ran with the rights of that user.' }) Full command: $($x.Command)" -Past
@@ -417,7 +431,6 @@ if ($files) {
 }
 
 # Programs that ran, even if they are deleted since. What this toolkit removed itself is no news.
-$earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot)
 $removed = @($earlier | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun } | ForEach-Object { $_.Targets } | ForEach-Object { if ($_ -like 'sc:*') { 'screenconnect' } else { $_ } })
 $runs = @(Merge-ProgramRuns @($d['Ran']))
 Save-Csv 'programs-run' ($runs | Sort-Object Time -Descending | Select-Object Time, Name, Path, @{ n = 'Users'; e = { $_.Users -join ', ' } }, Product, Company, @{ n = 'Sources'; e = { $_.Sources -join ', ' } })
@@ -568,7 +581,7 @@ Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Cou
 Write-Host ''
 $s | ForEach-Object { Write-Host $_ }
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
-    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
 # For the customer, in plain words. The window writes it again after the removal, with everything that was done.
 New-CustomerLetter -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -Company (Import-CompanyInfo -ConfigDir (Join-Path $PSScriptRoot 'config')) | Set-Content -Path (Join-Path $out 'customer-letter.html') -Encoding UTF8
 Write-ToolkitProgress 100 'Finished'

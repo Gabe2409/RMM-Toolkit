@@ -46,7 +46,7 @@ namespace Rmmtk {
         static IEnumerable<AutomationPeer> Everything() {
             List<Window> all = new List<Window>();
             foreach (PresentationSource s in PresentationSource.CurrentSources) { Window w = s.RootVisual as Window; if (w != null && w.IsVisible) { if (w.Owner != null) all.Insert(0, w); else all.Add(w); } }
-            foreach (Window w in all) foreach (AutomationPeer p in Below(UIElementAutomationPeer.CreatePeerForElement(w))) if (p.IsControlElement()) yield return p;
+            foreach (Window w in all) foreach (AutomationPeer p in Below(UIElementAutomationPeer.CreatePeerForElement(w))) { UIElementAutomationPeer u = p as UIElementAutomationPeer; if (p.IsControlElement() && (u == null || u.Owner.IsVisible)) yield return p; }      // hidden ones are not there for anybody
         }
         static T Can<T>(AutomationPeer p, PatternInterface what) where T : class {
             if (!p.IsEnabled()) throw new InvalidOperationException("'" + p.GetName() + "' is greyed out");

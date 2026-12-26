@@ -1,5 +1,23 @@
 # Changes
 
+## 2.4.0
+
+- **Block removed tools.** Tick one box and Windows refuses to start the removed remote tools if somebody installs
+  them again, also under another file name. It uses App Control, a part of Windows, so nothing of the toolkit has to
+  keep running. Works on Windows 10 (2004 and later, with updates), 11 and Server 2022 and later, usually without a
+  restart, and can be undone. The scan says what is blocked and which starts were refused.
+- **Restore point.** Before the first change Windows saves a restore point, as an extra way back next to the undo.
+  Not on servers, which have none, and not where System Restore is switched off.
+- **Dangerous drivers.** The scan compares every driver with the list of the LOLDrivers project: 1,934 fingerprints
+  of drivers that attackers bring along to switch off virus protection. Works offline. It also says when
+  Windows' own list of refused drivers was switched off.
+- **Second opinion.** A new button lets Microsoft Defender look over the PC, also into folders it was told to
+  ignore, or Microsoft Safety Scanner if you have it on the stick. The answer goes into the report and the letter.
+- **Rules by others.** The scan reports App Control rules that keep virus protection or cleaning tools from starting.
+- When a tool has to be removed by hand and one of its files is still in use, its line in the installed programs now
+  goes at once, not only after another run. Start menu entries that open a tool's text files in another program go too.
+- Tick boxes and filters in the window now also react at once when they are used with a screen reader.
+
 ## 2.3.0
 
 - **SCKit worm (RelayTrap).** This worm spreads through ScreenConnect, from support companies to their customers.

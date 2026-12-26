@@ -113,7 +113,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -263,6 +263,8 @@ Assert-Equal (($mine | ForEach-Object { $_.Name }) -join ',') "AnyDesk,AnyDesk,A
 $busy = { param($p) New-Id 'Foo Inc' 'Foo' $long }
 Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Firewall rule' 'x' 'C:\src\AnyDesk\foo.exe') -Vendor $adv -Index $cfg.Index -Identity $busy) $false 'traces: a folder name alone does not make another program part of the tool'
 Assert-Equal (Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'x' 'C:\Windows\Installer\{11111111-2222-3333-4444-555555555555}\icon.exe') -Vendor $adv -Index $cfg.Index -Codes '{11111111-2222-3333-4444-555555555555}' -Identity $nobody) $true 'traces: shortcut of a Windows Installer product'
+$wd = { param($d) Test-ToolOwnsTrace -Trace (New-Trace 'Shortcut' 'Read Me' 'C:\Program Files\Windows NT\write.exe' '' '' $d) -Vendor $adv -Index $cfg.Index -Folders 'C:\Program Files\AnyDesk' -Identity $nobody }
+Assert-Equal "$(& $wd 'c:\program files\anydesk\') $(& $wd 'C:\Program Files\AnyDesk\doc') $(& $wd 'C:\Program Files\AnyDesk2') $(& $wd '')" 'True True False False' 'traces: a shortcut that works in the tool''s folder'
 $scx = { param($name, $path, $ids, $shared) Test-ScreenConnectTrace -Trace (New-Trace 'Firewall rule' $name $path) -Ids $ids -Shared $shared }
 Assert-Equal (& $scx 'sc-0123456789abcdef' '' '0123456789abcdef' $false) $true 'traces: ScreenConnect link handler of the client'
 Assert-Equal (& $scx 'x' 'C:\Program Files (x86)\ScreenConnect Client (fedcba9876543210)\a.exe' '0123456789abcdef' $false) $false 'traces: another ScreenConnect client is left alone'
@@ -714,4 +716,141 @@ $t = @(Get-KnownAttackTraces -Watchlist $w -Tasks ([pscustomobject]@{ TaskName =
     -Instances ([pscustomobject]@{ ClientId = '0123456789abcdef'; CallbackHost = 'relay.example.test'; ImagePath = '"C:\x.exe" "?e=Access&h=relay.example.test&c=Exploited4"' }) -Events ([pscustomobject]@{ Source = 'Service added'; Time = $now; Message = 'Windows Update Agent (de362a425905bcc4) -> x' }) -Exists { param($p) $p -like '*\RelayTrap' })
 Assert-Equal (($t | ForEach-Object { $_.Kind }) -join ' ') 'Task Run Folder Process Client Connection Event' 'known attack: every kind of trace, each once'
 
-if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
+# 41. Keeping removed tools out
+Import-Module (Join-Path $root 'lib\RMMToolkit.Block.psm1') -Force -DisableNameChecking
+$any = @($sig.vendors | Where-Object { $_.key -eq 'anydesk' })[0]; $tbs = 'A1' * 48
+$rule = { param($kind, $name, $t = '', $tool = 'anydesk') [pscustomobject]@{ Tool = $tool; Kind = $kind; Name = $name; Tbs = $t } }
+Assert-Equal ((@((& $rule 'Product' 'AnyDesk'), (& $rule 'File' 'AnyDesk.exe'), (& $rule 'Maker' 'AnyDesk Software GmbH' $tbs)) | ForEach-Object { Test-BlockRule $_ $any }) -join ' ') 'True True True' 'block: what belongs to the tool'
+Assert-Equal ((@((& $rule 'Product' 'Google Chrome'), (& $rule 'File' 'explorer.exe'), (& $rule 'Maker' 'Microsoft Windows' $tbs), (& $rule 'Maker' 'AnyDesk Software GmbH'), (& $rule 'Maker' 'AnyDesk Software GmbH' 'zz'), (& $rule 'Product' 'AnyDesk*'), (& $rule 'Product' ' '), (& $rule 'Hash' 'AnyDesk'), (& $rule 'Product' 'AnyDesk' $tbs)) |
+    ForEach-Object { Test-BlockRule $_ $any }) -join ' ') 'False False False False False False False False False' 'block: nothing else, whatever a result file says'
+$all = foreach ($v in $sig.vendors) { $b = $v.PSObject.Properties['block']; if ($b) { "$($v.key) $(@($b.Value.PSObject.Properties | ForEach-Object { $_.Value }).Count -eq @(Get-BlockRules -Vendor $v).Count)" } }
+Assert-Equal (@($all | Where-Object { $_ -notlike '* True' }).Count -eq 0 -and @($all).Count -ge 7) $true 'block: every name in the signature list makes a rule'
+Assert-Equal "$(Test-BlockSupport -Build 17763 -Update 9999) | $(Test-BlockSupport -Build 19045 -Update 2006) | $(Test-BlockSupport -Build 19045 -Update 2788)$(Test-BlockSupport -Build 20348 -Update 1)$(Test-BlockSupport -Build 26100 -Update 1)" 'this Windows is too old for it (needs Windows 10 version 2004 or newer) | install the Windows updates first | ' 'block: which Windows can'
+$bytes = New-BlockPolicy -Rules @((& $rule 'File' 'AnyDesk.exe'), (& $rule 'Product' 'AnyDesk'), (& $rule 'Maker' 'AnyDesk Software GmbH' $tbs)) -Info 'anydesk'
+$sha = [Security.Cryptography.SHA256]::Create()       # same bytes as Microsoft's ConvertFrom-CIPolicy makes from these rules, checked on Windows by Block.ps1
+Assert-Equal "$($bytes.Length) $((-join ($sha.ComputeHash([byte[]]$bytes) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16))" '1044 b26545bd45c94575' 'block: the policy file, byte for byte'
+Assert-Equal ([BitConverter]::ToInt32((New-BlockPolicy), 44)) 2 'block: without rules the policy only allows'
+$cfg41 = [pscustomobject]@{ Signatures = $sig; Index = (New-SignatureIndex $sig); Watchlist = [pscustomobject]@{ trustedTools = @('rustdesk'); trustedTenantHosts = @() } }
+$tool = { param($key, $can = $true, $trusted = $false) [pscustomobject]@{ Key = $key; Removable = $can; Trusted = $trusted; Services = @(); Processes = @(); Files = @(); Folders = @() } }
+$b41 = @(Get-Blockable -Tools @((& $tool 'anydesk'), (& $tool 'screenconnect' $false), (& $tool 'rustdesk'), (& $tool 'teamviewer' $true $true), (& $tool 'hoptodesk' $false), (& $tool 'some catalog tool')) -Config $cfg41)
+Assert-Equal (($b41 | ForEach-Object { "$($_.Key) $($_.Here)" }) -join ', ') 'anydesk True, screenconnect True' 'block: only what can be removed, never a trusted tool'
+$cfg41.Watchlist.trustedTenantHosts = @('*.mymsp.example')
+Assert-Equal ((@(Get-Blockable -Tools @((& $tool 'anydesk'), (& $tool 'screenconnect' $false)) -Config $cfg41) | ForEach-Object { $_.Key }) -join ', ') 'anydesk' 'block: ScreenConnect stays allowed for a company that uses it'
+$cfg41.Watchlist.trustedTenantHosts = @()
+$old41 = [pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T10:00:00'; Blockable = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Here = $true; Rules = @((& $rule 'Product' 'AnyDesk'), (& $rule 'File' 'explorer.exe')) }) }
+$b41 = @(Get-Blockable -Tools @() -Config $cfg41 -Earlier @($old41))
+Assert-Equal "$($b41.Count) $($b41[0].Here) $(@($b41[0].Rules | ForEach-Object { $_.Name }) -join ',')" '1 False AnyDesk' 'block: kept from an earlier scan, a smuggled rule is dropped'
+$state = { param($tools, $there, $force, $changed = (Get-Date)) [pscustomobject]@{ Rules = @($tools | ForEach-Object { $r = & $rule 'Product' 'AnyDesk' '' $_; $r | Add-Member -NotePropertyName Since -NotePropertyValue '2026-12-02 09:00'; $r }); Tools = @($tools); There = $there; InForce = $force; Changed = $changed } }
+$boot = (Get-Date).AddHours(-1); $say = { param($list) (@($list) | ForEach-Object { "$($_.Severity) $($_.Category): $(($_.Title -split ',')[0]) [$($_.Fix.Kind) $($_.Fix.On)]" }) -join ' | ' }
+Assert-Equal (& $say (Get-BlockFindings -State (& $state @() $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot)) 'Low Keep out: AnyDesk is gone [Block False]' 'block: offered once the tool is gone'
+Assert-Equal @(Get-BlockFindings -State (& $state @() $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot -Support 'too old').Count 0 'block: not offered on a Windows that can''t'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $true) -Blockable $b41 -Config $cfg41 -Boot $boot)) "Info Keep out: AnyDesk is blocked: Windows won't start it on this PC [Unblock False]" 'block: in place'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $false) -Blockable $b41 -Config $cfg41 -Boot $boot)) "Info Keep out: AnyDesk is blocked: Windows won't start it on this PC [Unblock False]" 'block: waits for the restart'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $true $false (Get-Date).AddDays(-1)) -Blockable $b41 -Config $cfg41 -Boot $boot)) 'Medium Keep out: AnyDesk should be blocked [Block True]' 'block: Windows does not apply it'
+$ev41 = { param($guid, $data) "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><EventData>$data<Data Name='PolicyGUID'>$guid</Data><Data Name='Empty'></Data></EventData></Event>" }
+$ours41 = '{5d3c1b7e-2f64-4c0a-9a41-6b8e0f7d2c15}'
+Assert-Equal "$(Get-RefusedPath (& $ev41 $ours41 "<Data Name='FilePath'>C:\Users\Pat\a &amp; b.msi</Data>")) | $(Get-RefusedPath (& $ev41 $ours41 "<Data Name='File Name'>\Device\HarddiskVolume3\x\y.exe</Data>")) | $(Get-RefusedPath (& $ev41 '{00000000-0000-0000-0000-000000000001}' "<Data Name='FilePath'>C:\z.msi</Data>"))" 'C:\Users\Pat\a & b.msi | \x\y.exe | ' 'block: reads refused programs and installer packages, only of its own rules'
+Assert-Equal (& $say (Get-BlockFindings -State (& $state 'anydesk' $false $false) -Blockable $b41 -Config $cfg41 -Boot $boot -Refused ([pscustomobject]@{ Time = (Get-Date); Path = '\Users\Pat\x.exe' }))) 'Medium Keep out: AnyDesk should be blocked [Block True] | Medium Blocked start: Somebody tried to start a blocked remote tool: 1 time [ ]' 'block: rules deleted, a refused start'
+$c41 = @(Get-BlockCandidates -Results @($old41) -Config $cfg41 -State (& $state @() $false $false) -Support '' -Boot $boot)
+Assert-Equal "$($c41.Count) $($c41[0].Kind) $($c41[0].Id -eq (Get-FixId 'Block' 'anydesk')) $(@($c41[0].Data.Rules | Where-Object { $_.Name -eq 'explorer.exe' }).Count) $(@($c41[0].Data.Rules | Where-Object { $_.Name -eq 'AnyDesk.exe' }).Count)" '1 Block True 0 1' 'block: the fix has its own rules, checked again'
+Assert-Equal ((@(Get-BlockCandidates -Results @($old41) -Config $cfg41 -State (& $state 'anydesk' $true $true) -Support '' -Boot $boot) | ForEach-Object { $_.Kind }) -join ',') 'Unblock' 'block: once blocked, only lifting is left'
+$pol = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-pol-$PID"; $act = [IO.Path]::Combine($pol, 'CiPolicies', 'Active'); [void][IO.Directory]::CreateDirectory($act)
+[IO.File]::WriteAllBytes("$act/{11111111-2222-3333-4444-555555555555}.cip", (New-BlockPolicy -Rules @((& $rule 'File' 'MsMpEng.exe'))))
+$one41 = New-BlockPolicy -Rules @((& $rule 'File' 'game.exe')); [IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", $one41)
+Assert-Equal "$(@(Get-PolicyFindings -Managed $false -Folder $pol).Count) $(Test-OwnPolicy "$pol/SiPolicy.p7b") $(Test-OwnPolicy "$pol/nothing.p7b")" '1 True False' 'program rules: a copy of the toolkit''s own under Windows'' name is not somebody else''s'
+$one41[4] = $one41[4] -bxor 1; [IO.File]::WriteAllBytes("$pol/SiPolicy.p7b", $one41)
+Assert-Equal ((@(Get-PolicyFindings -Managed $false -Folder $pol) | ForEach-Object { "$($_.Severity) $($_.Fix.On)" }) -join ', ') 'High True, Medium False' 'program rules: one that stops virus protection, one that does not'
+Assert-Equal ((@(Get-PolicyFindings -Managed $true -Folder $pol) | ForEach-Object { "$($_.Severity) $([bool]$_.Fix)" }) -join ', ') 'Info False, Info False' 'program rules: a company''s own'
+Remove-Item -LiteralPath $pol -Recurse -Force
+$job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:00:00'; Verdict = 'Red'; Instances = @(); Tools = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Severity = 'High'; Trusted = $false }); Findings = @(); Sessions = @(); Blockable = $old41.Blockable }
+    [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:10:00'; DryRun = $false; Verdict = 'Green'; Targets = @('anydesk') }, [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:11:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })
+Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-CustomerLetter -Results $job41) -match 'refuses to start AnyDesk' | ForEach-Object { 'letter' } | Select-Object -First 1)" 'AnyDesk letter' 'block: told to the customer'
+Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
+
+# ---------------------------------------------------------------------------
+# 42. Drivers that attackers bring along
+# ---------------------------------------------------------------------------
+Import-Module (Join-Path $root 'lib\RMMToolkit.Drivers.psm1') -Force -DisableNameChecking
+$list42 = Get-BadDriverList
+$rows42 = @($list42.Values | Select-Object -Unique)
+Assert-Equal "$($list42.Count -gt 1800) $(@($list42.Keys | Where-Object { $_ -notmatch '^[0-9a-f]{64}$' }).Count) $(@($rows42 | Where-Object { $_.Kind -notin 'm', 'v' -or -not $_.Name -or $_.Id -notmatch '^[0-9a-f-]{36}$' }).Count)" 'True 0 0' 'drivers: the list is complete and readable'
+Assert-Equal @($rows42 | Where-Object { $_.Kind -eq 'v' -and $_.Company -eq 'Microsoft Corporation' }).Count 0 'drivers: none of Windows itself'
+# A small program file; its fingerprints were worked out by other means
+$b42 = New-Object byte[] 1203; $b42[0] = 0x4D; $b42[1] = 0x5A; $b42[0x3C] = 0x80; $b42[0x80] = 0x50; $b42[0x81] = 0x45; $b42[0x98] = 0x0B; $b42[0x99] = 2
+for ($i = 600; $i -lt 1203; $i++) { $b42[$i] = ($i * 7) % 251 }
+[BitConverter]::GetBytes(0x12345678).CopyTo($b42, 0x80 + 88)
+$dir42 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-drv-$PID"; [void][IO.Directory]::CreateDirectory($dir42); $f42 = Join-Path $dir42 'a.sys'; [IO.File]::WriteAllBytes($f42, $b42)
+Assert-Equal (@(Get-DriverPrints $f42) -join ' ') '754535067ceaedd97a0725b184e03cc3549dac1ed7983b00b3fc8d2a990eff9c 1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0' 'drivers: fingerprints of a file without signature'
+# The same with a signature at the end and another checksum: still the same driver
+$s42 = New-Object byte[] 1224; $b42.CopyTo($s42, 0); [BitConverter]::GetBytes(1208).CopyTo($s42, 0x80 + 168); [BitConverter]::GetBytes(16).CopyTo($s42, 0x80 + 172); $s42[1208] = 16; $s42[0x80 + 88] = 1
+[IO.File]::WriteAllBytes($f42, $s42)
+Assert-Equal @(Get-DriverPrints $f42)[1] '1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0' 'drivers: a signature changes nothing'
+[IO.File]::WriteAllText($f42, ('MZ' + ('x' * 600))); Assert-Equal @(Get-DriverPrints $f42).Count 1 'drivers: a broken file causes no error'
+[IO.File]::WriteAllText($f42, 'no program'); Assert-Equal "$(Get-DriverPrints $f42)$(Find-BadDriver $f42)$(Find-BadDriver "$f42.none")" '' 'drivers: other files are nothing'
+$list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'] = [pscustomobject]@{ Kind = 'm'; Name = 'evil.sys'; Company = ''; Id = '0' }; [IO.File]::WriteAllBytes($f42, $s42)
+Assert-Equal (Find-BadDriver $f42).Name 'evil.sys' 'drivers: found by content, whatever it is called'
+$l42 = @(Get-LooseDriverFindings @($f42)); Assert-Equal "$($l42.Count) $($l42[0].Severity) $($l42[0].Title)" '1 High Malicious driver, only the file: evil.sys' 'drivers: a loose file'
+$list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'].Kind = 'v'; Assert-Equal "$(@(Get-LooseDriverFindings @($f42)).Count) $(@(Get-LooseDriverFindings @($f42) @([pscustomobject]@{ Detail = "An honest driver. 'x', loaded now, $f42. More: y" })).Count)" '1 0' 'drivers: a weak one is not told twice'
+$list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'].Kind = 'm'; $same42 = { param($fix) @(Get-LooseDriverFindings @($f42) @([pscustomobject]@{ Detail = "Bad. 'x', loaded now, $f42. More: y"; Fix = $fix })).Count }
+Assert-Equal "$(& $same42 'yes') $(& $same42 $null)" '1 0' 'drivers: the file stays when Windows needs the driver to start'
+$list42.Remove('1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'); Remove-Item -LiteralPath $dir42 -Recurse -Force
+$oldRoot = $env:SystemRoot; $oldDrive = $env:SystemDrive; $env:SystemRoot = 'C:\Windows'; $env:SystemDrive = 'C:'
+Assert-Equal ((@('\SystemRoot\System32\drivers\a.sys', 'System32\drivers\a.sys', '\??\C:\Temp\a.sys', '', '"C:\x y\a.sys"', '\Windows\a.sys') | ForEach-Object { Resolve-DriverPath $_ 'svc' }) -join '|') `
+    'C:\Windows\System32\drivers\a.sys|C:\Windows\System32\drivers\a.sys|C:\Temp\a.sys|C:\Windows\System32\drivers\svc.sys|C:\x y\a.sys|C:\Windows\a.sys' 'drivers: every way of writing the path'
+$env:SystemRoot = $oldRoot; $env:SystemDrive = $oldDrive
+Assert-Equal ((@(@('m', 'C:\Windows\System32\drivers\a.sys', $false), @('v', 'C:\Windows\System32\drivers\a.sys', $false), @('v', 'C:\Program Files\MSI Afterburner\RTCore64.sys', $false), @('v', 'C:\Windows\Temp\cpuz.sys', $false), @('v', 'C:\Program Files\x\a.sys', $true)) |
+    ForEach-Object { Get-DriverRating $_[0] $_[1] $_[2] }) -join ',') 'High,Low,Low,Medium,Medium' 'drivers: rated by kind and place'
+$d42 = { param($start, $name = 'x') [pscustomobject]@{ Name = $name; Path = 'C:\x.sys'; Start = $start } }
+Assert-Equal ((@((New-DriverFix (& $d42 3) @{} -On), (New-DriverFix (& $d42 0) @{}), (New-DriverFix (& $d42 4) @{}), (New-DriverFix (& $d42 3 'kbd') @{ kbd = $true })) | ForEach-Object { "$(if ($_) { "$($_.Kind) $($_.On) $($_.Data.Changes[0].To)" } else { '-' })" }) -join ',') 'Registry True 4,-,-,-' 'drivers: never one that disks or the keyboard need'
+$read42 = { param($hive, $path) if ($path -like '*CI\Config') { @{ VulnerableDriverBlocklistEnable = 0 } } }
+Assert-Equal ((@(Get-ProtectionFindings -Read $read42 -Managed $false) | ForEach-Object { "$($_.Severity) $($_.Fix.Data.Changes[0].To) $($_.Title)" }) -join '|') 'Medium 1 Windows no longer refuses dangerous drivers (its blocklist is off)' 'drivers: Windows'' own list is off'
+
+# ---------------------------------------------------------------------------
+# 43. Second opinion
+# ---------------------------------------------------------------------------
+Import-Module (Join-Path $root 'lib\RMMToolkit.Scanner.psm1') -Force -DisableNameChecking
+# Real output of msert.exe /Q /N, with an older run before it
+$log43 = @'
+Microsoft Safety Scanner v1.467, (build 1.467.178.0)
+Started On Thu Dec 24 10:00:00 2026
+Threat Detected: Virus:DOS/EICAR_Test_File, not removed.
+  Action: NoAction, Result: 0x00000000
+    file://C:\old\eicar.com
+Return code: 7 (0x7)
+---------------------------------------------------------------------------------------
+Microsoft Safety Scanner v1.467, (build 1.467.178.0)
+Started On Sat Dec 26 05:54:07 2026
+Engine: 1.1.26110.10
+Run Mode: Scan Run in Quiet Mode
+Quick Scan Results:
+-------------------
+Threat Detected: Trojan:Win32/Gracing.I, not removed.
+  Action: NoAction, Result: 0x00000000
+    process://pid:2644,ProcessStart:134427380209593943
+    file://C:\Users\Pat\AppData\Local\Temp\setup.exe
+        SigSeq: 0x00038CBDF7AA848B
+Results Summary:
+----------------
+Found Trojan:Win32/Gracing.I, not removed.
+Microsoft Safety Scanner Finished On Sat Dec 26 05:59:49 2026
+Return code: 7 (0x7)
+'@
+$m43 = ConvertFrom-SafetyScannerLog $log43
+Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count) $($m43.Found[0].Name) $($m43.Found[0].Items -join ',') $($m43.Found[0].Running)" 'True 7 1 Trojan:Win32/Gracing.I C:\Users\Pat\AppData\Local\Temp\setup.exe True' 'second opinion: Safety Scanner, what and where, only the last run'
+$m43 = ConvertFrom-SafetyScannerLog "Started On Sat Dec 26 05:54:07 2026`nNo infection found.`nReturn code: 0 (0x0)"
+Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count)" 'True 0 0' 'second opinion: Safety Scanner, nothing found'
+$def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false }
+Assert-Equal ((@((Get-ScannerChoice (& $def43 'Normal') $good43), (Get-ScannerChoice (& $def43 'Passive Mode') $null), (Get-ScannerChoice (& $def43 'Not running' $false) $good43), (Get-ScannerChoice $null $good43), (Get-ScannerChoice (& $def43 'Normal') $good43 'SafetyScanner')) |
+    ForEach-Object { $_.Name }) -join ',') 'Defender,Defender,SafetyScanner,SafetyScanner,SafetyScanner' 'second opinion: which scanner'
+Assert-Equal ((@((Get-ScannerChoice $null $null), (Get-ScannerChoice $null $fake43), (Get-ScannerChoice (& $def43 'Normal') $null 'SafetyScanner'), (Get-ScannerChoice (& $def43 'Normal') $fake43 'SafetyScanner')) | ForEach-Object { "$($_.Name)|$($_.Why -match 'not signed by Microsoft')" }) -join ',') '|False,|True,|False,|True' 'second opinion: a msert.exe of somebody else is never started'
+$t43 = @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found 1 threats.`r`n`r`n<===LIST OF DETECTED THREATS===>`r`n----- Threat information -----`r`nThreat                  : Virus:DOS/EICAR_Test_File`r`nResources               : 2 total`r`n    file                : C:\x\a b.com`r`n    containerfile       : C:\x\c.zip`r`n-----`r`n")
+Assert-Equal "$($t43.Count) $($t43[0].Name) $($t43[0].Items -join '|')" '1 Virus:DOS/EICAR_Test_File C:\x\a b.com|C:\x\c.zip' 'second opinion: reads Defender''s list'
+Assert-Equal @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found no threats.").Count 0 'second opinion: nothing found'
+$ok43 = @([pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T10:00:00'; Verdict = 'Green'; Targets = @() }, [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
+$s43 = Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-02'); Assert-Equal "$($s43.Name) $($s43.Finished) $($s43.Verdict)" 'Microsoft Defender True Green' 'second opinion: the latest one'
+Assert-Equal @(Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-20') | Where-Object { $_ }).Count 0 'second opinion: an old one no longer counts'
+$job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
+Assert-Equal "$((New-CustomerLetter -Results $job43) -match 'Second opinion: Microsoft Defender found nothing')" 'True' 'second opinion: in the customer letter'
+Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
+
+if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

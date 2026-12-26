@@ -6,12 +6,15 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      only: { description: 'Only this group (windows, package, end-to-end, awkward, fixes, block, opinion, window); empty = all', default: '' }
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    if: ${{ !inputs.only || inputs.only == 'windows' }}
     name: ${{ matrix.shell }}
     runs-on: windows-latest
     timeout-minutes: 20
@@ -29,6 +32,7 @@ jobs:
 
   # The zip a technician downloads: build it, unpack it, scan with it, open its window
   package:
+    if: ${{ !inputs.only || inputs.only == 'package' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -54,6 +58,7 @@ jobs:
 
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:
+    if: ${{ !inputs.only || inputs.only == 'end-to-end' }}
     name: end-to-end (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -79,6 +84,7 @@ jobs:
 
   # The same on a PC that doesn't cooperate: files in use, no rights, killed halfway, broken WMI
   awkward:
+    if: ${{ !inputs.only || inputs.only == 'awkward' }}
     name: awkward (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -96,6 +102,7 @@ jobs:
 
   # Changed settings, back doors and bait: found, put right, undone again
   fixes:
+    if: ${{ !inputs.only || inputs.only == 'fixes' }}
     name: fixes (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -111,8 +118,46 @@ jobs:
         shell: powershell
         run: ./tests/Run-Guarded.ps1 Fixes.ps1
 
+  # Keeps a look-alike of a remote tool from starting, with Windows' App Control, and lifts it again
+  block:
+    if: ${{ !inputs.only || inputs.only == 'block' }}
+    name: block (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block, check, lift
+        shell: powershell
+        run: ./tests/Run-Guarded.ps1 Block.ps1
+
+  # A second opinion from Microsoft Defender and from Microsoft Safety Scanner
+  opinion:
+    if: ${{ !inputs.only || inputs.only == 'opinion' }}
+    name: opinion (${{ matrix.part }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+        part: [Defender, SafetyScanner]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask the scanner
+        shell: powershell
+        run: ./tests/Run-Guarded.ps1 Opinion.ps1 -Part ${{ matrix.part }}
+
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
+    if: ${{ !inputs.only || inputs.only == 'window' }}
     name: window (${{ matrix.os }})
     strategy:
       fail-fast: false

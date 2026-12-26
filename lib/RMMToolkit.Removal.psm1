@@ -40,7 +40,7 @@ function Approve-Step([string]$Target, [string]$Operation) {
 function Add-Action([string]$Step, [string]$Target, [string]$Result, [switch]$Quiet) {
     $script:Actions.Add([pscustomobject]@{ Time = Get-Date; Step = $Step; Target = $Target; Result = $Result })
     if ($Quiet) { return }
-    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
+    $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Saved|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
     Write-TriageLog "$Step | $Target | $Result" -Level $lvl
 }
 
@@ -55,6 +55,57 @@ function Test-WaitsForRestart {
         elseif ($Line -match ('(^|: )' + [regex]::Escape($w) + '(\\|$)')) { return $true }
     }
     return $false
+}
+
+# ---------------------------------------------------------------------------
+# Restore point
+# ---------------------------------------------------------------------------
+
+function Get-RestorePoints {
+    # Newest last. Nothing on a server: it has no System Restore.
+    foreach ($p in (Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Sort-Object SequenceNumber)) {
+        $t = [datetime]::MinValue; [void][datetime]::TryParseExact("$($p.CreationTime)".PadRight(14).Substring(0, 14), 'yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture, 'AssumeUniversal', [ref]$t)
+        [pscustomobject]@{ Number = [int]$p.SequenceNumber; Name = [string]$p.Description; Time = $t }
+    }
+}
+
+function Save-RestorePoint {
+    <#
+        An extra way back next to the undo: Windows' own restore point, before the
+        first change. One per job, although a job can be three scripts. Never a
+        reason to stop: when Windows can't, that is said and the work goes on.
+        System Restore that is switched off stays off, it is the customer's setting.
+    #>
+    param([int]$Seconds = 150)
+    $name = 'RMM Toolkit, before the cleanup'
+    if ($script:DryRun) { return }
+    try { if ((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).ProductType -ne 1) { return } } catch { return }
+    $before = @(Get-RestorePoints)
+    if (@($before | Where-Object { $_.Name -eq $name -and $_.Time -gt (Get-Date).AddMinutes(-60) }).Count) { Write-TriageLog 'The restore point of this job is there already.'; return }
+    if (-not (Approve-Step 'Windows System Restore' 'Save a restore point')) { return }
+    # Windows skips a restore point when it made one in the last 24 hours, and still says that all went well. This value turns that off; it is put back below.
+    $path = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'; $value = 'SystemRestorePointCreationFrequency'
+    $now = Get-RegValues HKLM $path; $old = if ($now) { $now[$value] }; $ps = $null; $why = ''
+    try {
+        $k = (Get-RegistryHive HKLM).CreateSubKey($path); try { $k.SetValue($value, 0, 'DWord') } finally { $k.Dispose() }
+        $ps = [powershell]::Create().AddScript({ param($name) (Invoke-CimMethod -Namespace root\default -ClassName SystemRestore -MethodName CreateRestorePoint -Arguments @{ Description = $name; RestorePointType = [uint32]12; EventType = [uint32]100 } -ErrorAction Stop).ReturnValue }).AddArgument($name)
+        $run = $ps.BeginInvoke()
+        if (-not $run.AsyncWaitHandle.WaitOne($Seconds * 1000)) { $why = "Windows did not finish it within $Seconds seconds" }
+        else {
+            $code = @($ps.EndInvoke($run))[-1]
+            if ($code -eq 1058) { $why = 'System Restore is switched off on this PC' } elseif ($code) { $why = "Windows refused, error $code" }
+            else {      # it gets onto the list some seconds later
+                $known = @($before | ForEach-Object { $_.Number }); $there = $false
+                for ($i = 0; $i -lt 45 -and -not $there; $i++) { if ($i) { Start-Sleep -Seconds 1 }; $there = @(Get-RestorePoints | Where-Object { $_.Name -eq $name -and $known -notcontains $_.Number }).Count -gt 0 }
+                if (-not $there) { $why = 'Windows says it made one, but it is not on its list' }
+            }
+        }
+    } catch { $why = $_.Exception.Message }
+    finally {
+        if ($ps -and -not $why) { $ps.Dispose() }      # one that hangs is left alone, waiting for its end would hang here as well
+        try { $k = (Get-RegistryHive HKLM).OpenSubKey($path, $true); if ($k) { try { if ($null -eq $old) { $k.DeleteValue($value, $false) } else { $k.SetValue($value, $old, 'DWord') } } finally { $k.Dispose() } } } catch { Write-TriageLog "Could not put back $($value): $($_.Exception.Message)" -Level WARN }
+    }
+    Add-Action 'Restore point' $name $(if ($why) { "Not saved: $why. Going on without it" } else { 'Saved. Going back to it also brings back what gets removed now' })
 }
 
 # ---------------------------------------------------------------------------
@@ -865,6 +916,15 @@ function Invoke-FixAction {
             $others = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue | ForEach-Object { $_.Filter.Name })
             $filters | Where-Object { $others -notcontains $_.Name } | Remove-CimInstance -ErrorAction Stop
         }
+        { $_ -in 'Block', 'Unblock' } {
+            $old = @((Get-BlockState).Rules); $Back.State = @{ Tool = $d.Tool; Rules = @($old | Where-Object { $_.Tool -eq $d.Tool }) }; & $Save
+            return (Set-BlockRules (@($old | Where-Object { $_.Tool -ne $d.Tool }) + @($d['Rules'])))
+        }
+        'Policy' {
+            $Back.State = Move-ToUndo $d.Path; & $Save
+            Remove-CiPolicy $d.Id $d.Path; if ([IO.File]::Exists($d.Path)) { throw 'the file is still there' }
+            return 'Works after a restart'
+        }
         default { throw "unknown kind of fix: $($Fix.Kind)" }
     }
 }
@@ -995,6 +1055,12 @@ function Undo-Fix {
                 $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy add $s.Family listenport=$p listenaddress=$a connectport=$cp connectaddress=$ca 2>&1; if ($LASTEXITCODE) { throw "$r" }
             }
             'Account' { Enable-LocalUser -SID $s.Sid -ErrorAction Stop }
+            { $_ -in 'Block', 'Unblock' } { $n = Set-BlockRules (@((Get-BlockState).Rules | Where-Object { $_.Tool -ne $s.Tool }) + @($s.Rules)); if ($n) { $note = "; $($n.ToLower())" } }
+            'Policy' {
+                if ([IO.File]::Exists($s.Path)) { throw 'there is something with that name again' }
+                $from = Join-Path $Record.Folder $s.File; if ((Get-FileHashSafe $from) -ne $s.Sha) { throw 'the saved copy was changed' }
+                [IO.File]::Copy($from, $s.Path); $note = '; works after a restart'
+            }
             'Wmi' {
                 $ns = 'root\subscription'
                 # The saved file only knows "a number"; WMI wants exactly the type of number its class has

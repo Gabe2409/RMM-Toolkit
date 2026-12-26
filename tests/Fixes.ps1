@@ -26,8 +26,9 @@ $plants = [ordered]@{}
 $plant = { param($name, $finding, $ticked, $there, $final = $false) $plants[$name] = [pscustomobject]@{ Finding = $finding; Ticked = $ticked; There = $there; Final = $final }; Write-Host "  planted: $name" }
 
 $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
-[IO.File]::AppendAllText($hosts, "`r`n0.0.0.0 ads.tracker.example.com`r`n0.0.0.0 update.microsoft.com`r`n203.0.113.7 www.example-bank.com # x`r`n")
-& $plant 'hosts, blocked updates' 'blocked in the hosts file: update\.microsoft\.com' $false { [IO.File]::ReadAllText($hosts) -match '(?m)^0\.0\.0\.0 update\.microsoft\.com' }
+$stop = if ($defenderOff) { 'update.microsoft.com' } else { 'www.malwarebytes.com' }      # Defender itself empties a hosts file that blocks Microsoft
+[IO.File]::AppendAllText($hosts, "`r`n0.0.0.0 ads.tracker.example.com`r`n0.0.0.0 $stop`r`n203.0.113.7 www.example-bank.com # x`r`n")
+& $plant 'hosts, blocked updates' "blocked in the hosts file: $([regex]::Escape($stop))" $false { [IO.File]::ReadAllText($hosts) -match "(?m)^0\.0\.0\.0 $([regex]::Escape($stop))" }
 & $plant 'hosts, redirected bank' 'sends websites to another address: www\.example-bank\.com' $false { [IO.File]::ReadAllText($hosts) -match '(?m)^203\.0\.113\.7' }
 
 & $set "$hku\$cv\Policies\System" DisableTaskMgr 1 DWord
@@ -110,6 +111,22 @@ Set-Content $psProfile 'Set-Alias ll ls', ('ir' + 'm https://bait.example.test/p
 $rule = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers\0\Paths\{A0B1C2D3-0000-4000-8000-00000000BBBB}'
 & $set $rule 'ItemData' 'C:\rmmtk-none\adwcleaner.exe'
 & $plant 'rule against cleaning tools' 'Rules keep these from starting: C:\\rmmtk-none\\adwcleaner' $false { [bool](& $get $rule 'ItemData') }
+
+# Drivers: harmless ones of Windows itself, put on the toolkit's list for this test. Not loaded, and never as a real attack driver.
+$drvList = Join-Path $root 'config\bad-drivers.txt'; $drvDir = "$env:ProgramData\rmmtk-drv"; New-Item -ItemType Directory $drvDir -Force | Out-Null
+Import-Module (Join-Path $root 'lib\RMMToolkit.Drivers.psm1') -DisableNameChecking
+foreach ($x in @('m', 'null.sys', "$drvDir\helper.sys"), @('v', 'beep.sys', "$env:PUBLIC\fan.sys")) {
+    # One letter of the text at its start is changed, so that Windows' own copy is not on the list as well
+    $b = [IO.File]::ReadAllBytes("$env:SystemRoot\System32\drivers\$($x[1])"); $b[0x50] = $b[0x50] -bxor 1; [IO.File]::WriteAllBytes($x[2], $b)
+    [IO.File]::AppendAllText($drvList, "$($x[0])`trmmtk-$($x[1])`tTest`t00000000-0000-0000-0000-000000000000`t$(@(Get-DriverPrints $x[2])[1])`n")
+}
+& sc.exe create rmmtkdrv type= kernel start= demand binPath= "$drvDir\helper.sys" | Out-Null
+$drvStart = { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\rmmtkdrv').Start }
+& $plant 'attack driver' "Malicious driver: rmmtk-null\.sys \(Test\)" $true { (& $drvStart) -eq 3 }
+& $plant 'attack driver, its file' 'Malicious driver, only the file: rmmtk-null\.sys' $true { Test-Path "$drvDir\helper.sys" }
+& $plant 'driver with a hole, only a file' 'Driver with a known hole, only the file: rmmtk-beep\.sys' $false { Test-Path "$env:PUBLIC\fan.sys" }
+& $set 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable 0 DWord
+& $plant 'driver blocklist off' 'no longer refuses dangerous drivers' $false { (& $get 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable) -eq 0 }
 
 # What the SCKit worm leaves behind
 $wormTask = 'TrapWatch'; $wormDir = "$env:ProgramData\RelayTrap"; New-Item -ItemType Directory $wormDir -Force | Out-Null; 'x' | Set-Content "$wormDir\note.txt"
@@ -197,7 +214,12 @@ Check ($p.Exit -eq 0 -and $p.Errors -eq 0 -and $p.Result.DryRun -and @($p.Result
 Check (-not @(& $state $true)) 'preview: changed nothing'
 
 $hostsBefore = [IO.File]::ReadAllText($hosts)
-$c = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; $c.Text | ForEach-Object { Write-Host "  $_" }
+# Another program made a restore point just before: Windows then silently skips the next one for a day
+$client = (Get-CimInstance Win32_OperatingSystem).ProductType -eq 1
+$points = { @(Get-CimInstance -Namespace root\default -ClassName SystemRestore -ErrorAction SilentlyContinue | Where-Object { $_.Description -like 'RMM Toolkit*' }).Count }
+$often = { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency }
+if ($client) { Enable-ComputerRestore -Drive "$env:SystemDrive\"; Checkpoint-Computer -Description 'Another program' -RestorePointType MODIFY_SETTINGS; $oftenBefore = "$(& $often)" }
+$c = $firstFix = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; $c.Text | ForEach-Object { Write-Host "  $_" }
 Check ($c.Exit -eq 0 -and $c.Errors -eq 0) 'fix: clean result'
 Check (-not @(& $state $false)) 'fix: everything is put right'
 Check ((& $get $logon Userinit) -match '^[A-Z]:\\Windows\\system32\\userinit\.exe,$') "fix: Windows' own sign-in value ($(& $get $logon Userinit))"
@@ -231,6 +253,19 @@ $u = Invoke-Toolkit 'RMM-Fix.ps1' '-Undo -Force'
 Check ($u.Exit -eq 14) 'undo: only once'
 $v = Invoke-Toolkit 'RMM-Fix.ps1' "-VerifyOnly -Id $all"
 Check ($v.Exit -eq 1 -and @($v.Result.Findings | Where-Object Category -eq 'Remaining').Count -eq $ids.Count - $final) "verify: notices that they are back ($(@($v.Result.Findings | Where-Object Category -eq 'Remaining').Count) of $($ids.Count - $final))"
+
+# ---------------------------------------------------------------------------
+# Restore point: only Windows for PCs has it
+# ---------------------------------------------------------------------------
+$said = @($firstFix.Text | Where-Object { $_ -match '\] Restore point \|' })
+if (-not $client) { Check (-not $said) 'restore point: a server has none, and nothing is said about it' }
+else {
+    Check ($said.Count -eq 1 -and "$said" -match 'cleanup \| Saved' -and (& $points) -eq 1) "restore point: saved, although another program made one just before ($($said -replace '^.*Restore point \| '))"
+    Check ("$(& $often)" -eq $oftenBefore) 'restore point: how often Windows makes one is as before'
+    $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($ids['Task Manager blocked']) -Force"
+    Check ("$($x.Text)" -match 'is there already' -and (& $points) -eq 1) 'restore point: only one per job'
+    $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $($ids['Task Manager blocked']) -Force"; Check ($u.Exit -eq 0) 'restore point: as it was before this part'
+}
 
 # ---------------------------------------------------------------------------
 # Things that must not work

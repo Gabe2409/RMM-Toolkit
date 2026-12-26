@@ -27,11 +27,13 @@ holds the next step:
 3. **Disconnect.** Cable out, Wi-Fi off. Removal stays locked while an adapter still has a gateway (VPN
    adapters such as ZeroTier count). The window notices by itself when the PC is offline. If only settings
    are ticked, this step is skipped.
-4. **Remove.** Asks once, saves evidence, then removes and fixes the ticked items.
+4. **Remove.** Asks once, saves evidence and a restore point, then removes and fixes the ticked items. With
+   **Also block the ticked tools**, Windows refuses to start them if somebody installs them again.
 5. **Restart while still offline, then verify.** Open `Launch.bat` again; it remembers where you were.
    Scan once more before the PC goes back online.
-6. **Customer letter.** Prints what was found, what you did and what the customer should do now.
-7. **Save job file.** One zip for your records: reports, letter, logs and saved registry entries, with a
+6. **Second opinion**, if you like: Microsoft's virus scanner looks over the PC as well.
+7. **Customer letter.** Prints what was found, what you did and what the customer should do now.
+8. **Save job file.** One zip for your records: reports, letter, logs and saved registry entries, with a
    checksum for each file. Removed programs stay on the PC. It holds private details of the customer.
 
 The state lives in the output folder, so closing the window or restarting keeps your place. A second scan
@@ -96,6 +98,41 @@ back door on the sign-in screen.
 A fix never relies on the scan's report. It reads the PC again and only touches an item that is still
 exactly what you ticked.
 
+**Restore point.** Before the first change Windows saves a restore point, once per job. Going back to it also brings
+back the removed tools, so use it only if something important stopped working. Servers have none, and System Restore
+that is switched off stays off; the summary says so. `-NoRestorePoint` skips it.
+
+## Blocking removed tools
+
+A scammer who phones again can have the same tool installed again. With the box below the list of remote
+tools ticked, Windows refuses to start them. This uses App Control, which is part of Windows. Nothing of the
+toolkit stays on the PC except the rules.
+
+- A tool is recognised by its product name and original file name, and by who signed it, so renaming the
+  installer doesn't help. A copy without any of these is not recognised.
+- Needs Windows 10 2004 or later with its updates, Windows 11, or Server 2022 or later. Otherwise the box isn't shown.
+- Tools on your trusted list are never blocked. If you use ScreenConnect yourself, it can't be blocked either:
+  Windows can't tell your client from an attacker's.
+- To allow a tool again: scan, tick **X is blocked** under **Findings**, or click **Undo fixes**.
+- The customer letter says what is blocked. PCs whose company already uses App Control keep their own rules as well;
+  there the block may only work after a restart, and the toolkit says so.
+
+## Drivers and the second opinion
+
+**Drivers.** With the right driver, a program can switch off any virus protection. The scan compares the content of every
+installed driver, and of driver files in user folders, with the list of the LOLDrivers project. **High**: made
+for attacks. **Medium**: an honest driver with a known hole, in an unusual place. **Low**: the same in its
+usual place, which is common on PCs with tools for fan speeds, temperatures or overclocking. Update or uninstall that program.
+A driver is only kept from loading at the next start, never stopped in a running Windows, and never when disks
+or the keyboard depend on it.
+
+**Second opinion.** The toolkit knows remote tools, a virus scanner knows malware. The button starts a scan with
+Microsoft Defender, updates it first if the PC is online, and also looks into the folders that Defender was told
+to ignore. If another virus protection is in charge, put
+[Microsoft Safety Scanner](https://learn.microsoft.com/en-us/defender-endpoint/safety-scanner-download) (`msert.exe`, works for
+10 days after the download) next to `Launch.bat`; the toolkit starts it only if Microsoft signed it. The toolkit downloads nothing by itself.
+Defender deals with what it finds as always; the Safety Scanner and the scan of ignored folders only list it.
+
 ## Files
 
 ```
@@ -107,24 +144,30 @@ RMM-Toolkit\
 |-- ScreenConnect-Cleanup.ps1   Removes ScreenConnect clients.
 |-- RMM-Cleanup.ps1             Removes the other tools you name.
 |-- RMM-Fix.ps1                 Puts ticked findings right, and undoes it.
+|-- Second-Opinion.ps1          Starts Microsoft's virus scanner and reads its answer.
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
 |-- lib\RMMToolkit.Settings.psm1 Checks settings and pasted commands, says how to fix them. Read-only.
 |-- lib\RMMToolkit.Hidden.psm1  Hidden startup places, device management, known attacks. Read-only.
+|-- lib\RMMToolkit.Drivers.psm1 Drivers that attackers bring along. Read-only.
+|-- lib\RMMToolkit.Block.psm1   Writes and reads the rules that keep removed tools from starting.
+|-- lib\RMMToolkit.Scanner.psm1 Finds and runs Microsoft's scanners.
 |-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
 |-- lib\RMMToolkit.Report.psm1  The story, the customer letter, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
-|-- lib\RMMToolkit.Removal.psm1 The only module that changes the PC.
+|-- lib\RMMToolkit.Removal.psm1 Every change to the PC goes through this one.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
+|-- config\bad-drivers.txt      Fingerprints of dangerous drivers. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
 |-- config\company.json         Where customers report fraud, for the letter.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
+|-- tools\Update-DriverList.ps1 Refreshes the driver list from LOLDrivers.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
 
@@ -173,6 +216,8 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 .\RMM-Fix.ps1 -VerifyOnly
 
 .\RMM-Fix.ps1 -Undo                                      # put the last fixes back as they were
+
+.\Second-Opinion.ps1                                     # Microsoft's scanner; -Scan Full for every file, -MaxMinutes 30 to stop earlier
 ```
 
 `-SkipFileSweep` makes the scan faster but misses downloads and hiding tools.
@@ -189,6 +234,8 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 | 14 | | no removable tool or valid fix named, or nothing to undo |
 | 15 | | Windows could not list its services or programs |
 | 16 | | stopped by an unexpected error |
+
+`Second-Opinion.ps1`: 0 = nothing found, 2 = something found, 1 = didn't finish, 17 = no scanner can be used here.
 
 `-ExecutionPolicy Bypass` affects that one process only; machine policy is not changed. `Launch.bat` does
 the same and runs `Unblock-File` on the toolkit folder. A Group Policy execution policy overrides it; on
@@ -257,7 +304,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 
 - **Another remote tool:** add a block to `config\rmm-signatures.json`; the fields are explained at the
   top of the file. Folder rules that are too broad are refused when the toolkit starts.
-- **Newer catalogue:** `.\tools\Update-RmmCatalog.ps1`, then run the tests.
+- **Newer catalogue:** `.\tools\Update-RmmCatalog.ps1`, newer driver list: `.\tools\Update-DriverList.ps1`. Then run the tests.
+- **What a tool is blocked by:** the optional `block` field in `config\rmm-signatures.json`, exact product and file names.
 - **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
   `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
   as "setup" or "update".
@@ -279,6 +327,8 @@ virtual machine that can restart. Only the first test is safe on your own PC.
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
 | `tests\Fixes.ps1` | Plants more than 30 changed settings, back doors, hidden startups and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
 | `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, another program holding a user's registry open, broken WMI. |
+| `tests\Block.ps1` | Blocks a harmless program, checks that Windows refuses it and nothing else, and lifts it again. The rules must equal those of Microsoft's own command. |
+| `tests\Opinion.ps1` | Asks both scanners of Microsoft, with the harmless EICAR test file. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
 | `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
@@ -314,10 +364,13 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
   way in, it is the likely one, not proof.
 - Device management: the toolkit reads which server manages the PC, it doesn't disconnect it.
 - Firefox: extensions and policies are checked, sites that may send notifications are not.
+- A block stops programs. It can't stop a customer from being talked into another remote tool.
 
 ## Credits
 
-The catalogue comes from [LOLRMM](https://github.com/magicsword-io/LOLRMM) (Apache-2.0). Artifact
+The catalogue comes from [LOLRMM](https://github.com/magicsword-io/LOLRMM) (Apache-2.0), the driver list from
+[LOLDrivers](https://github.com/magicsword-io/LOLDrivers) (Apache-2.0). The format of App Control rule files was learned from
+[WDACTools](https://github.com/mattifestation/WDACTools) (BSD-3-Clause). Artifact
 locations were checked against [RogueRMM](https://github.com/AakashRaman/RogueRMM) (MIT) and
 [Scam and Remote-Access Toolkit](https://github.com/felzy613/scam-remote-access-toolkit) (MIT). Which hidden
 startup places are worth a look was checked against [PersistenceSniper](https://github.com/last-byte/PersistenceSniper)

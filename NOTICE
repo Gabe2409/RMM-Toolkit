@@ -8,10 +8,23 @@ install folders and signing companies) are derived from:
     Full text: licenses/LOLRMM-Apache-2.0.txt
     Changes: reduced to names, filtered for false positives, converted to this toolkit's format.
 
+config/bad-drivers.txt is derived from:
+
+    LOLDrivers  -  https://www.loldrivers.io  -  https://github.com/magicsword-io/LOLDrivers
+    Licensed under the Apache License, Version 2.0
+    Full text: licenses/LOLDrivers-Apache-2.0.txt
+    Changes: reduced to file name, company and fingerprint of each driver; Windows' own drivers left out.
+
 Log and configuration formats used to read remote sessions and controller addresses follow the
 published research in:
 
     RogueRMM  -  https://github.com/aakashraman/roguermm  -  MIT License, Copyright (c) 2026 Aakash Raman
+
+The binary format of App Control policies, written by lib/RMMToolkit.Block.psm1, was learned from:
+
+    WDACTools  -  https://github.com/mattifestation/WDACTools
+    BSD 3-Clause License, Copyright (c) 2021, Matt Graeber
+    No code was taken; the result was checked against Microsoft's ConvertFrom-CIPolicy.
 
 The checks for Windows' own remote-access features and the PRXY campaign names follow:
 

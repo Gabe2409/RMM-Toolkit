@@ -80,6 +80,13 @@ function Get-IncidentStory {
 # The whole job, from all results of this PC
 # ---------------------------------------------------------------------------
 
+function Get-ScannerSummary {
+    # Pure. The latest second opinion among the results of this PC: Name, Time, Verdict, Text. For reports.
+    param($Results = @(), [int]$Days = 7, [datetime]$Now = (Get-Date))
+    $r = @($Results | Where-Object { $_ -and $_.Tool -eq 'Scanner' -and ([datetime]$_.Time) -gt $Now.AddDays(-$Days) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
+    if ($r) { [pscustomobject]@{ Name = [string]@($r.Targets)[0]; Time = [datetime]$r.Time; Verdict = [string]$r.Verdict; Text = [string]$r.NextStep; Finished = $r.ExitCode -in 0, 2 } }
+}
+
 function Get-JobSummary {
     <#
         One job = everything on this PC in the week before the latest result.
@@ -87,7 +94,7 @@ function Get-JobSummary {
     #>
     param($Results = @(), [int]$Days = 7)
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
-    $job = [pscustomobject]@{ Scan = $null; Last = $null; Removed = @(); Fixed = @(); Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Story = @(); Sessions = @(); Followup = @(); Ask = @() }
+    $job = [pscustomobject]@{ Scan = $null; Last = $null; Removed = @(); Fixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Story = @(); Sessions = @(); Followup = @(); Ask = @() }
     if (-not $all) { return $job }
     $from = ([datetime]$all[-1].Time).AddDays(-$Days)
     $all = @($all | Where-Object { [datetime]$_.Time -ge $from })
@@ -99,7 +106,7 @@ function Get-JobSummary {
     foreach ($s in $scans) {
         foreach ($i in @($s.Instances)) { $name["sc:$($i.Id)"] = "ScreenConnect (connected to $($i.CallbackHost))" }
         foreach ($t in @($s.Tools)) { $name[[string]$t.Key] = [string]$t.Name }
-        foreach ($f in @($s.Findings)) { $x = Get-FindingFix $f; if ($x) { $text[[string]$x.Id] = [string]$f.Title } }
+        foreach ($f in @($s.Findings)) { $x = Get-FindingFix $f; if ($x -and $f.Category -ne 'Keep out') { $text[[string]$x.Id] = [string]$f.Title } }
     }
     $done = @{}; $undone = @{}
     foreach ($r in $all) {
@@ -110,6 +117,10 @@ function Get-JobSummary {
     $tools = @($keys | Where-Object { $_ -notlike 'fix:*' -and ($_ -ne 'sc:*' -or -not @($keys | Where-Object { $_ -like 'sc:?*' -and $_ -ne 'sc:*' }).Count) })
     $job.Removed = @($tools | ForEach-Object { if ($name.ContainsKey($_)) { $name[$_] } elseif ($_ -like 'sc:*') { 'ScreenConnect' } else { $_ } } | Select-Object -Unique)
     $job.Fixed = @($keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) } | ForEach-Object { $text[$_] })
+    $job.Blocked = @($scans | ForEach-Object { Get-Prop $_ 'Blockable' } | Where-Object { $_ } | ForEach-Object {
+            $on = Get-FixId 'Block' ([string]$_.Key); $off = Get-FixId 'Unblock' ([string]$_.Key)
+            if ($keys -contains $on -and -not ($keys -contains $off -and $done[$off] -gt $done[$on])) { [string]$_.Name } } | Select-Object -Unique)
+    $job.Scanner = Get-ScannerSummary -Results $all -Now ([datetime]$all[-1].Time)
     $end = @($done.Keys | Where-Object { $keys -contains $_ } | ForEach-Object { $done[$_] } | Sort-Object)[-1]
     if ($keys) {
         $groups = @($keys | ForEach-Object { Get-ResultGroup $_ } | Select-Object -Unique)
@@ -167,10 +178,11 @@ function New-CustomerLetter {
         if ($j.Story) { & $list $j.Story } else { $h.Add('<p>This usually starts with an email that seems to come from someone you know, for example an invitation, or a web page that asks you to &quot;verify&quot; or &quot;download&quot; something.</p>') }
         if ($j.Sessions) { $h.Add("<p>The computer keeps a record of $($j.Sessions.Count) remote session$(if ($j.Sessions.Count -ne 1) { 's' }). Please tell us $(if ($j.Sessions.Count -eq 1) { 'if you expected it' } else { 'which of them you expected' }):</p>"); & $list @($j.Sessions | Select-Object -First 8 | ForEach-Object { "$($_.Start), $($_.Tool)$(if ($_.Who) { ", $($_.Who)" })" }) }
     }
-    if ($j.Removed -or $j.Fixed) {
+    $second = @(if ($j.Scanner -and $j.Scanner.Finished) { "Second opinion: $($j.Scanner.Text)" })
+    if ($j.Removed -or $j.Fixed -or $j.Blocked -or $second) {
         $h.Add('<h2>What we did</h2>')
-        & $list (@($j.Removed | ForEach-Object { "Removed: $_" }) + @($j.Fixed | Select-Object -First 15 | ForEach-Object { "Put right: $_" }) + @(if ($j.Fixed.Count -gt 15) { "and $($j.Fixed.Count - 15) more settings" }) +
-                 @(if ($j.Checked) { 'Checked again after the removal: everything is gone' }) + @(if ($j.CleanAfter) { 'Scanned the whole computer once more' }))
+        & $list (@($j.Removed | ForEach-Object { "Removed: $_" }) + @(if ($j.Blocked) { "Blocked: this computer now refuses to start $(& $some $j.Blocked). Tell us if you ever need it" }) + @($j.Fixed | Select-Object -First 15 | ForEach-Object { "Put right: $_" }) + @(if ($j.Fixed.Count -gt 15) { "and $($j.Fixed.Count - 15) more settings" }) +
+                 @(if ($j.Checked) { 'Checked again after the removal: everything is gone' }) + @(if ($j.CleanAfter) { 'Scanned the whole computer once more' }) + $second)
     }
     if ($j.SomeoneIn) {
         $h.Add('<h2>What you should do now</h2>')

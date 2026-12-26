@@ -168,8 +168,9 @@ function Get-ShortcutTraces {
         $deep = $r -notmatch '\\Desktop$'
         foreach ($f in (Get-ChildItem -LiteralPath $r -Recurse:$deep -File -Force -ErrorAction SilentlyContinue)) {
             if ($f.Extension -ne '.lnk' -or $f.FullName -match '\\Start Menu\\Programs\\Startup\\') { continue }
-            $target = try { [string]$shell.CreateShortcut($f.FullName).TargetPath } catch { '' }
-            if ($target) { New-Trace 'Shortcut' $f.BaseName $target $f.FullName }
+            $l = try { $shell.CreateShortcut($f.FullName) } catch { $null }
+            # The working folder too: a tool's "Read me" may open in WordPad
+            if ($l -and $l.TargetPath) { New-Trace 'Shortcut' $f.BaseName ([string]$l.TargetPath) $f.FullName '' ([string]$l.WorkingDirectory) }
         }
     }
 }
@@ -283,6 +284,7 @@ function Test-ToolOwnsTrace {
     switch ($Trace.Kind) {
         'Driver package'  { return (& $named $Trace.Name @('signers', 'names', 'products')) }
         'Printer'         { return (& $named $Trace.Detail @('names', 'products')) -or (& $named $Trace.Name @('names', 'products')) }
+        'Shortcut'        { foreach ($f in $Folders) { if ($f -and $Trace.Detail -and "$($Trace.Detail.TrimEnd('\'))\".StartsWith("$($f.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase)) { return $true } } }
         'Safe Mode start' { return $Services -contains $Trace.Name -or (& $named $Trace.Name @('services')) }
         'Component'       { if ($Trace.Detail -like 'assembly:*') { $a = $Trace.Detail.Substring(9); foreach ($f in $Folders) { foreach ($x in 'dll', 'exe') { if (Test-Path -LiteralPath "$f\$a.$x" -PathType Leaf) { return $true } } }; return $false } }
         'Event source'    {

@@ -2,7 +2,8 @@
 <#
 .SYNOPSIS
     What only a real restart can show: files in use really go, half-deleted services
-    vanish, and a tool that something puts back while Windows starts is noticed.
+    vanish, and a tool that something puts back while Windows starts is noticed. Where
+    Windows can block a tool: Windows still starts with the block, and it still holds.
     For THROW-AWAY Windows machines that can restart; tests\vm runs it in a virtual machine.
 .PARAMETER Step
     1 = plant, remove, restart. 2 = the tool came back: find out why, remove again, restart. 3 = all gone.
@@ -17,6 +18,14 @@ $uac = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services'
 function Show-Bad($Run) { $Run.Text | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED|RESTART|REMAINING|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
 function Get-Title { $script:title = ''; [void](Use-Window $outRoot { [void](& $wait 'Restart|Check that|still there|is gone|Scan this' 30); Start-Sleep 1; $script:title = & $text 'TxtTitle' }); $script:title }
+
+# Can Windows block here, and does it? The copy has another name, as attackers do it.
+foreach ($m in 'Common', 'Block') { Import-Module (Join-Path $root "lib\RMMToolkit.$m.psm1") -DisableNameChecking }
+$canBlock = -not (Test-BlockSupport); $copy = 'C:\rmmtk-copy\Invitation.exe'; if (-not $canBlock) { Write-Host "  Blocking: $(Test-BlockSupport)" }
+function Test-CopyStarts {
+    $i = New-Object Diagnostics.ProcessStartInfo $copy; $i.UseShellExecute = $false
+    try { $p = [Diagnostics.Process]::Start($i); if (-not $p.WaitForExit(3000)) { $p.Kill() }; $true } catch { Write-Host "  $($_.Exception.Message)"; $false }
+}
 
 # A small program that is a proper Windows service, so it really runs again after a restart
 function New-ServiceExe([string]$Path) {
@@ -47,6 +56,7 @@ if ($Step -eq 1) {
 
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
     $f = @($r.Result.Findings)
+    New-Item -ItemType Directory (Split-Path $copy) -Force | Out-Null; Copy-Item "$vnc\tvnserver.exe" $copy
     $lua = @($f | Where-Object { $_.Title -match 'User Account Control' })[0]
     Check ($r.Exit -eq 2 -and $lua.Fix.Id) "scan: finds the tools and the switched-off setting (exit $($r.Exit))"
     $r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc,meshagent -Force'; Show-Bad $r
@@ -55,9 +65,15 @@ if ($Step -eq 1) {
     Check ((Test-Path "$vnc\held.dat") -and (Test-Path "$svcKey\tvnserver") -and -not (Test-Path $mesh)) 'removal: file and service in use are still there, everything else is gone'
     $r = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($lua.Fix.Id) -Force"; Show-Bad $r
     Check ($r.Exit -eq 0 -and (Get-ItemProperty $uac).EnableLUA -eq 1) "fix: User Account Control on again (exit $($r.Exit))"
+    if ($canBlock) {
+        Check (Test-CopyStarts) 'block: a copy of the removed tool still starts'
+        $r = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $(Get-FixId 'Block' 'tightvnc') -Force"; Show-Bad $r
+        Check ($r.Exit -eq 0 -and -not (Test-CopyStarts)) "block: refused at once (exit $($r.Exit))"
+    }
     $t = Get-Title; Check ($t -match '^Restart') "window: asks for the restart ($t)"
 }
 if ($Step -eq 2) {
+    if ($canBlock) { Check (-not (Test-CopyStarts) -and (Get-BlockState).InForce) 'block: Windows started with it, and it still holds' }
     $t = Get-Title; Check ($t -match '^Check that') "window: noticed the restart ($t)"
     Check (-not (Test-Path $vnc) -and -not (Test-Path "$svcKey\tvnserver")) 'after the restart: file, folder and service that were in use are gone'
     Check (((& whoami.exe /groups) -join ' ') -match 'Mandatory Label' -and (Get-ItemProperty $uac).EnableLUA -eq 1) 'after the restart: User Account Control is on'
@@ -83,6 +99,12 @@ if ($Step -eq 3) {
     $r = Invoke-Toolkit 'RMM-Triage.ps1' ''; Show-Bad $r
     # That it was installed and ran here once is worth knowing and stays listed
     $left = @($r.Result.Findings | Where-Object { $_.Title -match 'MeshAgent|TightVNC|System Helper|User Account Control' }); $left | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title)" }
-    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' -and -not ($_.Category -eq 'New service' -and $_.Severity -eq 'Low') }).Count -eq 0) 'scan: nothing left to report about any of it, except that it was here'
+    Check (@($left | Where-Object { $_.Category -ne 'Ran earlier' -and -not ($_.Category -eq 'New service' -and $_.Severity -eq 'Low') -and -not ($_.Category -eq 'Keep out' -and $_.Severity -in 'Low', 'Info') }).Count -eq 0) 'scan: nothing left to report about any of it, except that it was here'
+    Check (-not @($r.Result.Findings | Where-Object { $_.Category -eq 'Program rules' }).Count) 'scan: the toolkit''s own rules are not taken for somebody else''s'
+    if ($canBlock) {
+        Check (-not (Test-CopyStarts)) 'block: holds after the second restart too'
+        $r = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $(Get-FixId 'Block' 'tightvnc') -Force"; Show-Bad $r
+        Check ($r.Exit -eq 0 -and (Test-CopyStarts) -and -not (Get-BlockState).There) "block: lifted, starts again (exit $($r.Exit))"
+    }
 }
 Complete-Test

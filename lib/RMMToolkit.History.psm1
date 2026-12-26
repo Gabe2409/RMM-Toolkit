@@ -165,7 +165,7 @@ function Compare-WithEarlierScan {
     if (-not $Earlier) { return }
     $before = if ($Earlier.PSObject.Properties['Parts']) { @($Earlier.Parts) } else { @('Files', 'Browser') }
     $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
-    $apart = @('Not checked') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
+    $apart = @('Not checked', 'Keep out') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
     $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category) { 'Info' } else { $f.Severity }) } }
     $now = @{}
     foreach ($f in $Findings) {

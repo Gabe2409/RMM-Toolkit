@@ -227,6 +227,9 @@
             <Border x:Name="LsaBox" DockPanel.Dock="Bottom" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
               <CheckBox x:Name="ChkLsa" Content="Also remove the ScreenConnect sign-in component (backed up first)"/>
             </Border>
+            <Border x:Name="BlockBox" DockPanel.Dock="Bottom" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
+              <CheckBox x:Name="ChkBlock" Content="Also block the ticked tools: Windows then refuses to start them if they are installed again (can be undone)"/>
+            </Border>
             <ListBox x:Name="LstTools" Margin="0,0,0,7" Style="{StaticResource List}">
               <ListBox.ItemTemplate>
                 <DataTemplate>
@@ -386,7 +389,8 @@
       <Button x:Name="BtnUndo" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Undo fixes" Visibility="Collapsed"/>
       <WrapPanel>
         <Button x:Name="BtnScan" Style="{StaticResource Btn}" Content="Scan again" Margin="0,0,8,0"/>
-        <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,20,0"/>
+        <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,8,0"/>
+        <Button x:Name="BtnSecond" Style="{StaticResource Btn}" Content="Second opinion" Margin="0,0,20,0" ToolTip="Let Microsoft Defender look over this PC too, and add its answer to the report"/>
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Technician report" Margin="0,0,8,0"/>
         <Button x:Name="BtnCustomer" Style="{StaticResource Btn}" Content="Customer letter" Margin="0,0,8,0"/>
         <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>

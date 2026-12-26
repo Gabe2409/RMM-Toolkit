@@ -31,6 +31,9 @@
     Put back what an earlier run changed. Without -Id: everything from the last
     run that has something left to undo.
 
+.PARAMETER NoRestorePoint
+    Don't have Windows save a restore point before the first change.
+
 .EXAMPLE
     .\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f -WhatIf         # preview
     .\RMM-Fix.ps1 -Id fix:1a2b3c4d5e6f                 # asks per step
@@ -48,6 +51,7 @@ param(
     [switch]$List,
     [switch]$VerifyOnly,
     [switch]$Undo,
+    [switch]$NoRestorePoint,
     [switch]$Force,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
@@ -55,7 +59,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Hidden', 'Tools', 'Traces', 'Browser', 'Block', 'Drivers', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so the report is still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -81,7 +85,7 @@ if ($isAdmin) {
 
 $earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot | Sort-Object { [datetime]$_.Time } -Descending)
 $wanted = @($Id | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -match '^fix:[0-9a-f]{12}$' } | Select-Object -Unique)
-$needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Hidden', 'Browser', 'Virus protection'      # without these an item could look gone
+$needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Hidden', 'Browser', 'Drivers', 'Virus protection'      # without these an item could look gone
 
 function Get-ReportedFiles {
     <#
@@ -108,7 +112,7 @@ $readErrors = [System.Collections.Generic.List[string]]::new()
 function Get-Candidates {
     # Everything on this PC a fix exists for, id -> fix, read from Windows now
     $readErrors.Clear()
-    $mods = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+    $mods = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'Drivers' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
     $read = Invoke-ParallelCollect -Work (Get-FixWork) -Modules $mods -Arguments @{ Watchlist = $cfg.Watchlist } -TimeoutSeconds 120
     foreach ($k in $read.Errors.Keys) { Write-TriageLog "Could not read $($k): $($read.Errors[$k])" -Level WARN; $readErrors.Add($k) }
     # Same for a browser profile that can't be read or a Defender that doesn't answer, when that is what this is about
@@ -120,7 +124,9 @@ function Get-Candidates {
         foreach ($x in $dark) { Write-TriageLog "Could not read $($x.Name): $($x.Why)" -Level WARN }; $readErrors.Add('Browser')
     }
     $all = [ordered]@{}
-    foreach ($f in @(Get-FixCandidates -Collected $read) + @(Get-ReportedFiles)) { if ($f -and -not $all.Contains($f.Id)) { $all[$f.Id] = $f } }
+    $rules = @(try { @(Get-BlockCandidates -Results $earlier -Config $cfg) + @(Get-PolicyFindings -Managed (Test-ManagedPC -Watchlist $cfg.Watchlist) | Where-Object { $_.Fix } | ForEach-Object { $_.Fix | Add-Member -NotePropertyName Title -NotePropertyValue $_.Title -Force; $_.Fix }) }
+        catch { Write-TriageLog "Could not read the rules about blocked programs: $($_.Exception.Message)" -Level WARN; $readErrors.Add('Settings') })
+    foreach ($f in @(Get-FixCandidates -Collected $read) + @(Get-ReportedFiles) + $rules) { if ($f -and -not $all.Contains($f.Id)) { $all[$f.Id] = $f } }
     return $all
 }
 
@@ -202,10 +208,11 @@ if (@($readErrors | Where-Object { $needed -contains $_ }).Count -and -not $DryR
 # 1. + 2. Save, then put right
 # ---------------------------------------------------------------------------
 # What starts by itself goes first, files after it (then they aren't in use). Protection comes last, so that the antivirus doesn't get in the way.
-$rank = @{ Service = 0; Task = 1; Wmi = 2; Registry = 3; File = 4; Firewall = 8; Exclusion = 9; Defender = 10 }
+$rank = @{ Service = 0; Task = 1; Wmi = 2; Registry = 3; File = 4; Unblock = 6; Block = 7; Firewall = 8; Exclusion = 9; Defender = 10 }
 $todo = @($wanted | Where-Object { $found.Contains($_) } | ForEach-Object { $found[$_] } | Sort-Object { if ($rank.ContainsKey($_.Kind)) { $rank[$_.Kind] } else { 5 } })
 $gone = @($wanted | Where-Object { -not $found.Contains($_) })
 foreach ($g in $gone) { Write-TriageLog "Not there any more, or changed since the scan: $(Get-Title $g)" -Level WARN }
+if ($todo -and -not $NoRestorePoint) { Write-ToolkitProgress 25 'Saving a restore point'; Save-RestorePoint }
 $n = 0
 foreach ($f in $todo) { Write-ToolkitProgress (30 + [int](50 * $n++ / $todo.Count)) "$(if ($DryRun) { 'Preparing' } else { 'Fixing' }) $n of $($todo.Count)"; Invoke-Fix -Fix $f -Title $f.Title }
 

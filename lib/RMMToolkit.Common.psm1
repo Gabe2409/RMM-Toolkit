@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.3.0' }
+function Get-ToolkitVersion { '2.4.0' }
 
 function New-Fix {
     <#
@@ -949,6 +949,16 @@ function Test-NetworkEventTrigger {
     return $Subscription -match 'Microsoft-Windows-(NetworkProfile|NCSI|WLAN-AutoConfig|Dhcp)'
 }
 
+function Get-OnlineAdapters {
+    # Online = an adapter that is up and has a gateway (Wi-Fi, cable, phone, VPN). If that can't be read, say so rather than guess.
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
+            if (@($n.GetIPProperties().GatewayAddresses | Where-Object { $_.Address -and "$($_.Address)" -notin '0.0.0.0', '::' }).Count) { $n.Name }
+        }
+    } catch { 'unknown (the network could not be checked)' }
+}
+
 function Get-NetworkTriggeredServices {
     # Services Windows starts when the PC gets an IP address (SERVICE_TRIGGER_TYPE_IP_ADDRESS_AVAILABILITY = 2)
     $root = 'SYSTEM\CurrentControlSet\Services'
@@ -1297,7 +1307,7 @@ function Invoke-FileSweep {
     $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
     $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
     $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
-        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $queue = New-Object System.Collections.Queue
     $visited = @{}
@@ -1320,7 +1330,8 @@ function Invoke-FileSweep {
                 }
                 $files++
                 if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
-                if ($rxProg.IsMatch($name)) {
+                if ($name.EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase)) { $out.Drivers.Add($e) }
+                elseif ($rxProg.IsMatch($name)) {
                     if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
                     if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
                 } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name) -and -not (Test-EmbeddedBrowserProfile $full)) { $out.BrowserData.Add($e) }
@@ -1328,7 +1339,7 @@ function Invoke-FileSweep {
         } catch { }   # folder not readable or gone meanwhile
     }
     $out.Folders = $folders; $out.Files = $files
-    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData') { $out.$p = $out.$p.ToArray() }
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData', 'Drivers') { $out.$p = $out.$p.ToArray() }
     return $out
 }
 
@@ -1443,7 +1454,7 @@ function Write-VerificationReport {
 function Write-ToolkitResult {
     param(
         [Parameter(Mandatory)][string]$Folder,
-        [Parameter(Mandatory)][ValidateSet('Triage','Cleanup','Verify','Undo')][string]$Tool,
+        [Parameter(Mandatory)][ValidateSet('Triage','Cleanup','Verify','Undo','Scanner')][string]$Tool,
         [int]$ExitCode,
         [Parameter(Mandatory)][ValidateSet('Red','Amber','Green')][string]$Verdict,
         [bool]$DryRun = $false,
@@ -1456,6 +1467,7 @@ function Write-ToolkitResult {
         $Findings = @(),
         $Timeline = @(),
         [string[]]$Story = @(),
+        $Blockable = @(),              # tools that could be kept from running again: Key, Name, Here, Rules
         $Since = $null,                # compared with the scan before: Time, Fresh, Gone
         [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
@@ -1481,6 +1493,7 @@ function Write-ToolkitResult {
                           Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told') } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
+        Blockable   = @($Blockable | Where-Object { $_ })
         Since       = $(if ($Since) { [pscustomobject][ordered]@{ Time = $Since.Time.ToString('o'); Fresh = $Since.Fresh; Gone = $Since.Gone } } else { $null })
         Parts       = @($Parts | Where-Object { $_ })
         NextStep    = $NextStep

@@ -40,9 +40,14 @@ Check ($r.Errors -eq 0) 'odd paths: no PowerShell errors'
 Write-Host "`n##### A file that stays in use"
 if (-not (Test-Path $svcKey)) { $p = New-Fake }; 'x' | Set-Content "$dir\held.dat"
 $held = [IO.File]::Open("$dir\held.dat", 'Open', 'Read', 'None')
+$entry = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\TightVNC_is1'; New-Item $entry -Force | Out-Null
+foreach ($x in @('DisplayName', 'TightVNC 2.8'), @('InstallLocation', "$dir\"), @('UninstallString', "`"$dir\unins000.exe`"")) { New-ItemProperty $entry -Name $x[0] -Value $x[1] -Force | Out-Null }
+$menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\TightVNC"; New-Item -ItemType Directory $menu -Force | Out-Null
+$l = (New-Object -ComObject WScript.Shell).CreateShortcut("$menu\Read Me.lnk"); $l.TargetPath = "$env:SystemRoot\System32\notepad.exe"; $l.Arguments = 'README.txt'; $l.WorkingDirectory = $dir; $l.Save()
 $r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
 $queue = @((Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').GetValue('PendingFileRenameOperations')) -join "`n"
 Check ($r.Exit -eq 0 -and $r.Result.Verdict -eq 'Amber' -and $r.Result.NextStep -match 'while Windows restarts') "file in use: says that the restart finishes it (exit $($r.Exit), $($r.Result.Verdict))"
+Check (-not (Test-Path $entry) -and -not (Test-Path "$menu\Read Me.lnk")) 'file in use: its line in the installed programs and its "Read Me" are gone already'
 Check ($queue -match 'TightVNC\\held\.dat' -and $queue -match '(?m)TightVNC\r?$') 'file in use: Windows was told to delete file and folder'
 $held.Dispose()
 $r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'

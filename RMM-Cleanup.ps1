@@ -31,6 +31,9 @@
 .PARAMETER IncludeTrusted
     Also allow tools listed under trustedTools in config\ioc-watchlist.json.
 
+.PARAMETER NoRestorePoint
+    Don't have Windows save a restore point before the first change.
+
 .EXAMPLE
     .\RMM-Cleanup.ps1 -List
     .\RMM-Cleanup.ps1 -Tool anydesk,atera -WhatIf      # preview
@@ -48,6 +51,7 @@ param(
     [switch]$VerifyOnly,
     [switch]$IncludeTrusted,
     [switch]$SkipEvidenceArchive,
+    [switch]$NoRestorePoint,
     [switch]$Force,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
@@ -180,6 +184,7 @@ Save-TraceEvidence @($targets | ForEach-Object { $mine[$_] } | Where-Object { $_
 # ---------------------------------------------------------------------------
 # 2. Stop   3. Uninstall
 # ---------------------------------------------------------------------------
+if ($todo -and -not $NoRestorePoint) { Write-ToolkitProgress 32 'Saving a restore point'; Save-RestorePoint }
 Write-ToolkitProgress 40 'Stopping the tools'
 Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
 foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      # before its programs end, so that no task starts them again
@@ -225,9 +230,10 @@ foreach ($k in $targets) {
     foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
     foreach ($f in $t.Files)    { if (@($t.Folders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { Move-ToEvidence -Path $f } }
     foreach ($u in $t.Uninstall) {
-        # Keep the entry while its program is still there: it is the way to uninstall it later
+        # Keep the entry while its program is still there: it is the way to uninstall it later. What goes at the restart counts as gone.
         $loc = ([string]$u.InstallLocation).Trim('" '); $exe = Get-CommandTargetPath $u.UninstallString
-        if ($DryRun -or $exe -match 'msiexec' -or ($loc -and (Test-Path -LiteralPath $loc)) -or ($exe -match '\\' -and (Test-Path -LiteralPath $exe))) { continue }
+        $stays = { param($p) (Test-Path -LiteralPath $p) -and -not (Test-WaitsForRestart $p) }
+        if ($DryRun -or $exe -match 'msiexec' -or ($loc -and (& $stays $loc)) -or ($exe -match '\\' -and (& $stays $exe))) { continue }
         Remove-UninstallEntry $u
     }
 }
