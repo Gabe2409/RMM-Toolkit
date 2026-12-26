@@ -55,7 +55,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Settings', 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Tools', 'Traces', 'Browser', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so the report is still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -81,18 +81,20 @@ if ($isAdmin) {
 
 $earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot | Sort-Object { [datetime]$_.Time } -Descending)
 $wanted = @($Id | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -match '^fix:[0-9a-f]{12}$' } | Select-Object -Unique)
-$needed = 'Services', 'Tasks', 'RunKeys', 'Settings'      # without these an item could look gone
+$needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Browser', 'Virus protection'      # without these an item could look gone
 
 function Get-ReportedFiles {
     <#
-        Files the last scan reported. The path comes from its report, so the
+        Files a scan reported, not only the last one: that may have been a fast
+        scan, which skips files. The path comes from its report, so the
         file has to prove itself again: right id, a place where a fix may move
         files, and still judged the same way by name and content.
     #>
-    $scan = @($earlier | Where-Object { $_.Tool -eq 'Triage' })[0]
-    foreach ($f in @(Get-Prop $scan 'Findings')) {
+    $seen = @{}
+    foreach ($f in @($earlier | Where-Object { $_.Tool -eq 'Triage' } | ForEach-Object { Get-Prop $_ 'Findings' })) {
         $x = Get-FindingFix $f
-        if (-not $x -or (Get-Prop $x 'Kind') -ne 'File') { continue }
+        if (-not $x -or (Get-Prop $x 'Kind') -ne 'File' -or $seen[$x.Id]) { continue }
+        $seen[$x.Id] = $true
         $path = [string](Get-Prop $x 'Target')
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $fix = New-FileFix $path
@@ -106,9 +108,17 @@ $readErrors = [System.Collections.Generic.List[string]]::new()
 function Get-Candidates {
     # Everything on this PC a fix exists for, id -> fix, read from Windows now
     $readErrors.Clear()
-    $mods = @('Common', 'Settings', 'Tools' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+    $mods = @('Common', 'Settings', 'Tools', 'Browser' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
     $read = Invoke-ParallelCollect -Work (Get-FixWork) -Modules $mods -Arguments @{ Watchlist = $cfg.Watchlist } -TimeoutSeconds 120
     foreach ($k in $read.Errors.Keys) { Write-TriageLog "Could not read $($k): $($read.Errors[$k])" -Level WARN; $readErrors.Add($k) }
+    # Same for a browser profile that can't be read or a Defender that doesn't answer, when that is what this is about
+    $about = { param($kind) @($earlier | ForEach-Object { Get-Prop $_ 'Findings' } | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and (Get-Prop $_ 'Kind') -eq $kind -and $wanted -contains $_.Id }).Count -gt 0 }
+    $def = @($read.Data['Defender'])[0]
+    if ($def -and $def.Busy) { Write-TriageLog "Defender did not answer: $($def.Error)" -Level WARN; if (& $about 'Defender') { $readErrors.Add('Virus protection') } }
+    $dark = @($read.Data['Browser'] | Where-Object { $_ -and $_.Kind -eq 'unreadable' })
+    if ($dark -and (& $about 'Notify')) {
+        foreach ($x in $dark) { Write-TriageLog "Could not read $($x.Name): $($x.Why)" -Level WARN }; $readErrors.Add('Browser')
+    }
     $all = [ordered]@{}
     foreach ($f in @(Get-FixCandidates -Collected $read) + @(Get-ReportedFiles)) { if ($f -and -not $all.Contains($f.Id)) { $all[$f.Id] = $f } }
     return $all

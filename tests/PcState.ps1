@@ -10,7 +10,7 @@ if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Se
 $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-real'
 $script:fail = 0
-function Check([bool]$Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
+function Check($Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 
 function Get-PcState {
     # One line per thing Windows knows about. Deliberately simple and independent of the toolkit.
@@ -50,7 +50,7 @@ function Get-PcState {
     return ,$s
 }
 # Things that change by themselves or belong to the package manager
-$noise = 'chocolatey|\\Temp\b|ChocolateyGui|\\winget|WinGet|Microsoft\.DesktopAppInstaller|\\Microsoft\\(EdgeUpdate|Windows Defender)|MicrosoftEdge|\\Package Cache|C:\\Windows\\(Prefetch|SoftwareDistribution|Logs|CbsTemp)|\\USOShared|perf[ch]\d{3}\.dat|PerfStringBackup|\\Installer$|GoogleUpdater|Windows Error Reporting' +
+$noise = 'chocolatey|\\AppData\\Local\\tw-[0-9a-f-]+\.tmp|\\Temp\b|ChocolateyGui|\\winget|WinGet|Microsoft\.DesktopAppInstaller|\\Microsoft\\(EdgeUpdate|Windows Defender)|MicrosoftEdge|\\Package Cache|C:\\Windows\\(Prefetch|SoftwareDistribution|Logs|CbsTemp)|\\USOShared|perf[ch]\d{3}\.dat|PerfStringBackup|\\Installer$|GoogleUpdater|Windows Error Reporting' +
     '|Classes\\(\.all|AppX\w+|AppUserModelId|windowsdefender)$|(?-i:Mana|mana_bus|mana)(\.sys)?$|\bKslD(\.sys)?$|SOFTWARE\\volatile$|\\Mozilla$|Microsoft-Azure|SOFTWARE\\SendMenu|PeerDistRepub|C:\\Config\.Msi|AppData\\Local\\Programs(\\Common)?$|CERT .*Microsoft|\\SOFTWARE\\(WOW6432Node\\)?Caphyon' +
     '|\\Uninstall\\\{0f419cc6-8ba2-43e7-94cb-71ee59abb08b\}$' +      # an empty marker without a name that NoMachine's installer leaves
     '|EventLog\\Application\\Service1$|SOFTWARE\\Apple Inc\.|wintun|WireGuard LLC'      # shared parts other programs use as well: left on purpose

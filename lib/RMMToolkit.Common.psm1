@@ -12,6 +12,7 @@
 #>
 
 Set-StrictMode -Version 2.0
+Import-Module (Join-Path $PSScriptRoot 'RMMToolkit.MySettings.psm1') -Force -DisableNameChecking -Global
 
 # ---------------------------------------------------------------------------
 # Logging / output folder / live progress
@@ -80,7 +81,8 @@ function New-Finding {
         [string]$Vendor = '',
         [string]$Detail = '',
         $Data = $null,
-        $Fix = $null
+        $Fix = $null,
+        [switch]$Past          # about something that happened, nothing on the PC to change
     )
     [pscustomobject][ordered]@{
         Category = $Category
@@ -90,6 +92,7 @@ function New-Finding {
         Detail   = $Detail
         Data     = $Data
         Fix      = $Fix
+        Past     = [bool]$Past
     }
 }
 
@@ -102,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.1.0' }
+function Get-ToolkitVersion { '2.2.0' }
 
 function New-Fix {
     <#
@@ -155,7 +158,7 @@ function Get-Prop {
 # Config
 # ---------------------------------------------------------------------------
 
-$script:RequiredLists = 'hidingToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
+$script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
     'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages'
 $script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
@@ -173,13 +176,14 @@ function Import-ToolkitConfig {
         $list = @(Get-Prop $ioc $p | Where-Object { $_ -and $_ -notlike '_comment*' })
         $ioc | Add-Member -NotePropertyName $p -NotePropertyValue $list -Force
     }
+    Merge-MySettings -Watchlist $ioc -Settings (Get-MySettings -ConfigDir $ConfigDir)
     foreach ($p in $ioc.PSObject.Properties) {
         if ($p.Name -notmatch 'Pattern|FileNames|ToolFiles|knownBadHosts|protectedSites|knownDns') { continue }
         foreach ($rx in @($p.Value)) { Assert-Pattern $rx "ioc-watchlist.json, $($p.Name)" }
     }
     $known = @($sig.vendors | ForEach-Object { $_.key })
     foreach ($t in $ioc.trustedTools) {
-        if ($known -notcontains $t) { throw "ioc-watchlist.json, trustedTools: '$t' is not a tool key from rmm-signatures.json." }
+        if ($known -notcontains $t) { throw "trustedTools in ioc-watchlist.json or my-settings.json: '$t' is not a tool key from rmm-signatures.json." }
     }
     $catalogFile = Join-Path $ConfigDir 'lolrmm-catalog.json'
     $catalog = if (Test-Path -LiteralPath $catalogFile) { New-CatalogIndex (Get-Content -Raw -Encoding UTF8 -Path $catalogFile | ConvertFrom-Json) } else { $null }
@@ -554,6 +558,51 @@ function Mount-UserHives {
     [pscustomobject]@{ Loaded = $ok; Failed = $bad }
 }
 
+function Close-HeldHive {
+    <#
+        Some service still looks into a registry we loaded, and might until the next
+        restart. Windows closes a user's registry by force when it signs them out;
+        this does the same. Not while another run of the toolkit has it open.
+    #>
+    param([Parameter(Mandatory)][string]$Name)
+    if (-not ('RmmToolkit.Hive' -as [type])) {
+        Add-Type -Namespace RmmToolkit -Name Hive -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] struct Text { public ushort Length, Max; public IntPtr Chars; }
+[StructLayout(LayoutKind.Sequential)] struct Target { public int Size; public IntPtr Root, Name; public uint Attributes; public IntPtr A, B; }
+[DllImport("ntdll.dll")] static extern uint NtQueryOpenSubKeysEx(ref Target key, int length, IntPtr buffer, out int needed);
+[DllImport("ntdll.dll")] static extern uint NtUnloadKey2(ref Target key, uint flags);
+[DllImport("ntdll.dll")] static extern uint RtlAdjustPrivilege(int right, [MarshalAs(UnmanagedType.U1)] bool on, [MarshalAs(UnmanagedType.U1)] bool thread, [MarshalAs(UnmanagedType.U1)] out bool before);
+delegate uint Work(ref Target key);
+static uint With(string name, Work work) {
+    bool before; RtlAdjustPrivilege(18, true, false, out before);
+    string path = "\\REGISTRY\\USER\\" + name; Text t = new Text(); t.Length = t.Max = (ushort)(path.Length * 2); t.Chars = Marshal.StringToHGlobalUni(path);
+    IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(t)); Marshal.StructureToPtr(t, p, false);
+    Target k = new Target(); k.Size = Marshal.SizeOf(k); k.Name = p; k.Attributes = 0x40;
+    try { return work(ref k); } finally { Marshal.FreeHGlobal(p); Marshal.FreeHGlobal(t.Chars); }
+}
+// Process numbers of everything that has a key in it open. Null when Windows does not say.
+public static int[] Holders(string name) {
+    int[] found = null; int size = 65536;
+    for (int i = 0; i < 4 && found == null; i++) {
+        int needed = 0; IntPtr buffer = Marshal.AllocHGlobal(size);
+        uint r = With(name, delegate(ref Target k) { return NtQueryOpenSubKeysEx(ref k, size, buffer, out needed); });
+        if (r == 0) { found = new int[Marshal.ReadInt32(buffer)]; for (int n = 0; n < found.Length; n++) found[n] = (int)Marshal.ReadIntPtr(buffer, IntPtr.Size + n * 3 * IntPtr.Size); }
+        Marshal.FreeHGlobal(buffer);
+        if (r != 0 && needed <= size) break;
+        size = needed + 4096;
+    }
+    return found;
+}
+public static uint Close(string name) { return With(name, delegate(ref Target k) { return NtUnloadKey2(ref k, 1); }); }
+'@
+    }
+    $ids = [RmmToolkit.Hive]::Holders($Name)
+    if ($null -eq $ids) { return }
+    $who = @($ids | Where-Object { $_ -ne $PID } | Select-Object -Unique | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    if ($who | Where-Object { $_.Name -match '^(powershell|pwsh)' }) { return }
+    $names = @($who | ForEach-Object { $w = $_; $of = if ($w.Name -eq 'svchost') { @(Get-CimInstance Win32_Service -Filter "ProcessId = $($w.Id)" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ' }; "$($w.Name)$(if ($of) { " ($of)" })" }) -join '; '
+    if ([RmmToolkit.Hive]::Close($Name) -eq 0) { Write-TriageLog "The registry of a user who is not signed in was still held by $(if ($names) { $names } else { 'Windows' }). Closed it the way Windows does at sign-out." }
+}
 function Dismount-UserHives {
     # Also takes away what an interrupted run left loaded. True when nothing of ours is loaded any more.
     $ours = { @((Get-RegistryHive HKU).GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk' -or $_ -like '*.rmmtk_Classes' }) }
@@ -561,6 +610,7 @@ function Dismount-UserHives {
         [GC]::Collect(); [GC]::WaitForPendingFinalizers()      # an open key would keep the file busy
         foreach ($k in (& $ours)) { & "$env:SystemRoot\System32\reg.exe" unload "HKU\$k" *> $null }
         if (& $ours) { Start-Sleep -Milliseconds (300 * $try) }
+        if ($try -ge 3) { foreach ($k in (& $ours)) { try { Close-HeldHive $k } catch { Write-TriageLog "A user's registry could not be closed: $($_.Exception.Message)" } } }
     }
     if ($script:HiveCopies) { Remove-Item -LiteralPath $script:HiveCopies -Recurse -Force -ErrorAction SilentlyContinue; $script:HiveCopies = '' }
     foreach ($d in [IO.Directory]::GetDirectories("$env:SystemRoot\Temp", 'rmmtk-users-*')) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
@@ -1072,28 +1122,51 @@ function Get-LocalAdminInventory {
     [pscustomobject]@{ Administrators = $members; LocalUsers = $users }
 }
 
+function Get-DefenderExclusions {
+    <#
+        What Defender is told to ignore: ExclusionPath, ExclusionProcess, ExclusionExtension.
+        Defender gives no answer for some seconds while it updates or restarts itself,
+        so its settings in the registry count as well (only administrators can read
+        them). Not when another antivirus is in charge: old exclusions do nothing then.
+    #>
+    param($Preference, [scriptblock]$Read = { param($k) Get-RegValues HKLM $k })
+    $service = & $Read 'SYSTEM\CurrentControlSet\Services\WinDefend'; $on = $service -and $service['Start'] -eq 2
+    $keys = [ordered]@{ ExclusionPath = 'Paths'; ExclusionProcess = 'Processes'; ExclusionExtension = 'Extensions' }; $o = [ordered]@{ InCharge = [bool]$on }
+    foreach ($k in $keys.Keys) {
+        $list = @(Get-Prop $Preference $k)
+        if ($on) { $v = & $Read "SOFTWARE\Microsoft\Windows Defender\Exclusions\$($keys[$k])"; if ($v) { $list += @($v.Keys) } }
+        $o[$k] = @($list | Where-Object { $_ -and $_ -notlike 'N/A*' } | Sort-Object -Unique)
+    }
+    [pscustomobject]$o
+}
+
 function Get-DefenderStatus {
-    $o = [ordered]@{ Available = $false }
+    # Busy = Defender is in charge but did not answer; what it is told to ignore is known even then
+    $o = [ordered]@{ Available = $false; Busy = $false; Error = ''; ExclusionPath = @(); ExclusionProcess = @(); ExclusionExtension = @() }
     if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) { return [pscustomobject]$o }
-    try {
-        $s = Get-MpComputerStatus -ErrorAction Stop
-        $p = Get-MpPreference -ErrorAction Stop
+    $s = $null; $p = $null; $ex = Get-DefenderExclusions
+    for ($try = 1; ; $try++) {
+        try { $p = Get-MpPreference -ErrorAction Stop; $s = Get-MpComputerStatus -ErrorAction Stop; break }
+        catch { if ($try -ge 3 -or -not $ex.InCharge) { $o.Error = $_.Exception.Message; $o.Busy = $ex.InCharge; break }; Start-Sleep -Seconds 2 }
+    }
+    if ($p) { $ex = Get-DefenderExclusions $p }
+    foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { $o[$k] = @($ex.$k) }
+    if ($s) {
         $o.Available                 = $true
-        # 'Normal' = Defender is the active AV; 'Passive'/'EDR Block Mode' = another AV is primary
-        $o.AMRunningMode             = if ($s.PSObject.Properties['AMRunningMode']) { [string]$s.AMRunningMode } else { $null }
-        $o.AMServiceEnabled          = $s.AMServiceEnabled
-        $o.AntivirusEnabled          = $s.AntivirusEnabled
-        $o.RealTimeProtectionEnabled = $s.RealTimeProtectionEnabled
-        $o.BehaviorMonitorEnabled    = $s.BehaviorMonitorEnabled
-        $o.IsTamperProtected         = $s.IsTamperProtected
-        $o.SignatureAge              = $s.AntivirusSignatureAge
-        $o.SignatureLastUpdated      = $s.AntivirusSignatureLastUpdated
-        $o.DisableRealtimeMonitoring = $p.DisableRealtimeMonitoring
-        $o.ExclusionPath             = @($p.ExclusionPath)
-        $o.ExclusionProcess          = @($p.ExclusionProcess)
-        $o.ExclusionExtension        = @($p.ExclusionExtension)
-        $o.PUAProtection             = $p.PUAProtection
-    } catch { $o.Error = $_.Exception.Message }
+        # 'Normal' = Defender is the active AV; 'Passive'/'EDR Block Mode' = another AV is primary.
+        # Get-Prop, because older versions of Defender lack some of these (this one, and IsTamperProtected).
+        $o.AMRunningMode             = [string](Get-Prop $s 'AMRunningMode')
+        if (-not $o.AMRunningMode -and (Get-Prop $s 'AMServiceEnabled')) { $o.AMRunningMode = 'Normal' }
+        $o.AMServiceEnabled          = Get-Prop $s 'AMServiceEnabled'
+        $o.AntivirusEnabled          = Get-Prop $s 'AntivirusEnabled'
+        $o.RealTimeProtectionEnabled = Get-Prop $s 'RealTimeProtectionEnabled'
+        $o.BehaviorMonitorEnabled    = Get-Prop $s 'BehaviorMonitorEnabled'
+        $o.IsTamperProtected         = Get-Prop $s 'IsTamperProtected'
+        $o.SignatureAge              = Get-Prop $s 'AntivirusSignatureAge'
+        $o.SignatureLastUpdated      = Get-Prop $s 'AntivirusSignatureLastUpdated'
+        $o.DisableRealtimeMonitoring = Get-Prop $p 'DisableRealtimeMonitoring'
+        $o.PUAProtection             = Get-Prop $p 'PUAProtection'
+    }
     [pscustomobject]$o
 }
 
@@ -1379,6 +1452,8 @@ function Write-ToolkitResult {
         $Findings = @(),
         $Timeline = @(),
         [string[]]$Story = @(),
+        $Since = $null,                # compared with the scan before: Time, Fresh, Gone
+        [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
         [ValidateSet('','Triage','DryRun','Cleanup','Verify')][string]$NextAction = '',
         [string]$SummaryPath = ''
@@ -1399,9 +1474,11 @@ function Write-ToolkitResult {
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
-                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }) } })      # a missing else would be saved as {} by Windows PowerShell
+                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told') } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
+        Since       = $(if ($Since) { [pscustomobject][ordered]@{ Time = $Since.Time.ToString('o'); Fresh = $Since.Fresh; Gone = $Since.Gone } } else { $null })
+        Parts       = @($Parts | Where-Object { $_ })
         NextStep    = $NextStep
         NextAction  = $NextAction
         SummaryPath = $SummaryPath

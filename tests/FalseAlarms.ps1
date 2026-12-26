@@ -31,11 +31,19 @@ if ($Packages -match 'chrome') {
     foreach ($b in $places.Keys) { foreach ($at in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs") { if (-not $exe[$b] -and (Test-Path "$at\$($places[$b])")) { $exe[$b] = "$at\$($places[$b])" } } }
     foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
     Start-Sleep 40
+    # Chrome fetches its own extension in the background, some time after the start
+    $folders = { Get-Item "$env:LOCALAPPDATA\*\*\User Data\Default\Extensions\*\*\manifest.json", "$env:LOCALAPPDATA\*\User Data\Default\Extensions\*\*\manifest.json", "$env:APPDATA\Opera Software\*\Default\Extensions\*\*\manifest.json" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Parent.Name -match '^[a-p]{32}$' } }
+    for ($i = 0; $i -lt 24 -and -not (& $folders); $i++) { Start-Sleep 5 }
+    Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
+    $look = & (Get-Module RMMToolkit.Browser) { $script:Browsers }
+    $held = { @($opened.Keys | Where-Object { $b = $_; $at = @($look | Where-Object { $_[0] -eq $b })[0]; $at -and (Test-BrowserOpen (Join-Path $env:USERPROFILE $at[1])) } | Sort-Object) -join ', ' }
+    $running = @($opened.Keys | Where-Object { $_ -ne 'Firefox' -and (Get-Process ($opened[$_] -replace '\.exe$') -ErrorAction SilentlyContinue) } | Sort-Object) -join ', '; $is = & $held
+    Check ($is -eq $running) "notices which browsers are open ($is; running: $running)"
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x *> $null }; Start-Sleep 8
     foreach ($x in $opened.Values) { & taskkill.exe /IM $x /F *> $null }; Start-Sleep 3
     Write-Host "Opened once: $($opened.Keys -join ', ')"
     # Does each one keep its settings where the toolkit looks?
-    $look = & (Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking -PassThru) { $script:Browsers }
+    $is = & $held; Check (-not $is) "notices that they are closed ($is)"
     foreach ($b in $opened.Keys) {
         $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
         $f = @(foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue })
@@ -61,7 +69,22 @@ Check ($t.Errors -eq 0) 'no PowerShell errors'
 if ($opened.Count) {
     $web = @(Import-Csv (Join-Path $t.Dir 'browser.csv') -ErrorAction SilentlyContinue)
     $web | ForEach-Object { Write-Host "  $($_.Browser) [$($_.Profile)] $($_.Kind): $($_.Name) | from $($_.From), added $($_.Added), active $($_.Active)" }
-    Check (@($web | Where-Object Kind -eq 'extension').Count -gt 0) "extensions that come with the browsers are listed ($(@($web | ForEach-Object Browser | Select-Object -Unique) -join ', '))"
+    # Left out on purpose: what a browser's own settings call a part of the browser (5, 10), and folders no profile knows, which nothing loads
+    foreach ($b in $look) { foreach ($n in 'Secure Preferences', 'Preferences') {
+        $f = "$env:USERPROFILE\$($b[1])\Default\$n"; if (-not (Test-Path $f)) { continue }
+        $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($f))) 'extensions'
+        if ($o) { Write-Host "  $($b[0]) $n, extensions: $(@($o.Keys | ForEach-Object { "$_$(if ($o[$_] -is [Collections.IDictionary]) { "($(@($o[$_].Keys | Where-Object { $_ -match '^[a-p]{32}$' }).Count))" })" }) -join ', ')" }
+    } }
+    $on = @(& $folders); $known = @($web | ForEach-Object { "$($_.Browser) $($_.Id)" }); $missed = @()
+    foreach ($m in $on) {
+        $id = $m.Directory.Parent.Name; $prof = $m.Directory.Parent.Parent.Parent.FullName; $of = @($look | Where-Object { $prof -like "*\$($_[1])\*" })[0][0]
+        if ($known -contains "$of $id") { continue }
+        $loc = @(foreach ($n in 'Secure Preferences', 'Preferences') { if (Test-Path "$prof\$n") { $o = ConvertFrom-JsonText ([IO.File]::ReadAllText("$prof\$n")); foreach ($l in 'settings', 'opsettings') { Get-Node $o 'extensions' $l $id 'location' } } }) | Where-Object { $null -ne $_ } | Select-Object -First 1
+        $what = "$of $id '$((Get-Content -Raw $m.FullName -Encoding UTF8 | ConvertFrom-Json).name)', $(if ($null -eq $loc) { 'in no settings' } else { "location $loc" })"
+        Write-Host "  not listed: $what"; if ($null -ne $loc -and $loc -notin 5, 10) { $missed += $what }
+    }
+    if ($on) { Check (-not $missed) "every extension on the disk is listed, except parts of the browsers ($($on.Count) folders, listed: $(@($web | Where-Object Kind -eq 'extension').Count))$(if ($missed) { ", missed: $($missed -join '; ')" })" }
+    else { Write-Host 'SKIP  no browser brought an extension along this time' }
     Check (@($web | Where-Object Kind -eq 'unreadable').Count -eq 0) 'every profile could be read'
     Check (@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' }).Count -eq 0) "nothing in a new browser stands out $(@($t.Result.Findings | Where-Object { $_.Category -eq 'Browser' } | ForEach-Object { $_.Title }) -join ' / ')"
 }
@@ -73,6 +96,48 @@ $steps = @($c.Text | Where-Object { $_ -match 'WHATIF' })
 $steps | ForEach-Object { Write-Host "  $_" }
 Check ($c.Exit -eq 0 -and $c.Errors -eq 0) "preview of all $(($keys -split ',').Count) tools works"
 Check ($steps.Count -eq 0) 'preview would remove nothing at all'
+
+# A real browser keeps what the fix wrote
+$prefs = "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Preferences"
+if ($opened['Chrome'] -and (Test-Path $prefs)) {
+    $utf = New-Object Text.UTF8Encoding $false; $site = 'https://pop.example.test:443,*'
+    $o = ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs)); $at = $o
+    foreach ($k in 'profile', 'content_settings', 'exceptions', 'notifications') {
+        if (-not $at.ContainsKey($k)) { Write-Host "  Chrome's settings have no '$k' yet, only: $($at.Keys -join ', ')"; $at[$k] = @{} }
+        $at = $at[$k]
+    }
+    $at[$site] = @{ last_modified = '13442693423014008'; setting = 1 }
+    $js = New-Object Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = [int]::MaxValue; $js.RecursionLimit = 1000
+    [IO.File]::WriteAllText($prefs, $js.Serialize($o), $utf)
+    $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+    $f = @($t.Result.Findings | Where-Object { $_.Title -match 'Chrome lets this site send notifications: https://pop\.example\.test' })
+    Check ($f.Count -eq 1 -and $f[0].Fix) 'Chrome: site with notifications found'
+    if ($f) {
+        $start = { Start-Process $exe['Chrome'] '--no-first-run --no-default-browser-check about:blank'; Start-Sleep 12 }
+        $stop = { & taskkill.exe /IM chrome.exe *> $null; Start-Sleep 5; & taskkill.exe /IM chrome.exe /F *> $null; Start-Sleep 2 }
+        & $start; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; & $stop
+        Check ("$($x.Text)" -match 'left alone: Chrome is open') 'Chrome: left alone while it is open'
+        $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match 'Fix|ERROR' } | ForEach-Object { Write-Host "  $_" }
+        Check ($x.Exit -eq 0 -and $x.Errors -eq 0) 'Chrome: site blocked'
+        & $start; & $stop
+        $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs))) 'profile' 'content_settings' 'exceptions' 'notifications' $site 'setting'
+        Check ($o -eq 2) "Chrome: still blocked after it ran again ($o)"
+    }
+}
+# Opera keeps its extensions under a name of its own: is one from a folder found there?
+if ($exe -and $exe['Opera']) {
+    $dir = 'C:\Users\Public\rmmtk-ext'; [void](New-Item -ItemType Directory $dir -Force)
+    '{"manifest_version":3,"name":"Rmmtk Helper","version":"1.0"}' | Set-Content "$dir\manifest.json" -Encoding ASCII
+    Start-Process $exe['Opera'] "--no-first-run --no-default-browser-check --load-extension=$dir about:blank"; Start-Sleep 25
+    & taskkill.exe /IM opera.exe *> $null; Start-Sleep 6; & taskkill.exe /IM opera.exe /F *> $null; Start-Sleep 2
+    $has = @('Secure Preferences', 'Preferences' | Where-Object { $f = "$env:APPDATA\Opera Software\Opera Stable\Default\$_"; (Test-Path $f) -and [IO.File]::ReadAllText($f).Contains('rmmtk-ext') })
+    if ($has) {
+        $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+        $f = @($t.Result.Findings | Where-Object { $_.Title -match '^Opera extension from outside the store: Rmmtk Helper' })
+        Check ($f.Count -eq 1) "Opera: extension from a folder found (written in $($has -join ', '))"
+    } else { Write-Host 'SKIP  Opera did not keep an extension loaded from a folder' }
+    Remove-Item $dir -Recurse -Force
+}
 $s = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-AllInstances -WhatIf'
 $s.Text | Where-Object { $_ -match 'WHATIF|FullyQ' } | ForEach-Object { Write-Host "  $_" }
 Check (@($s.Text | Where-Object { $_ -match 'WHATIF' }).Count -eq 0) 'preview of ScreenConnect would remove nothing'

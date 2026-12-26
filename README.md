@@ -2,7 +2,7 @@
 
 Technician toolkit for Windows PCs hit by phishing that installs remote-access software: a fake
 invitation, a fake CAPTCHA, an installer, and someone has unattended access. It finds ScreenConnect
-and almost 70 other remote tools, shows how they got in and who connected, removes the ones you pick and
+and about 70 other remote tools, shows how they got in and who connected, removes the ones you pick and
 puts changed settings right.
 
 The scan is read-only. Nothing is changed unless you tick it, preview it and confirm it.
@@ -31,8 +31,11 @@ holds the next step:
 5. **Restart while still offline, then verify.** Open `Launch.bat` again; it remembers where you were.
    Scan once more before the PC goes back online.
 6. **Customer letter.** Prints what was found, what you did and what the customer should do now.
+7. **Save job file.** One zip for your records: reports, letter, logs and saved registry entries, with a
+   checksum for each file. Removed programs stay on the PC. It holds private details of the customer.
 
-The state lives in the output folder, so closing the window or restarting keeps your place.
+The state lives in the output folder, so closing the window or restarting keeps your place. A second scan
+marks what is new since the one before and says how much is gone.
 
 ## How tools are rated
 
@@ -41,6 +44,10 @@ The state lives in the output folder, so closing the window or restarting keeps 
 | **High** | Something shows it was meant to go unnoticed: hidden from the installed-programs list or the service list, renamed, several new tools at once, a new tool running from Downloads, a known-bad address, or a ScreenConnect client for an address you don't trust. Starts ticked. |
 | **Medium** | A remote tool that is installed or running. May well be the customer's own, so ask. |
 | **Low / Info** | Leftovers of a removed tool, one of the less common tools, or on your trusted list. |
+
+**Programs that ran and are gone.** Windows remembers which programs were started, also after they were
+deleted. The scan reads those records, so a remote tool that was used once and removed, or a program that
+copies saved passwords, still shows up. Servers keep fewer of these records than Windows 10 and 11.
 
 A file is identified by its signature and product name first, and by its file name second. So
 `Party_Invitation.exe` is reported as AnyDesk, and an unrelated program that happens to be called
@@ -65,10 +72,14 @@ Offered, but unticked, because there can be a good reason:
 - firewall, SmartScreen or account control off, antivirus exclusions
 - local accounts, Remote Desktop and other ways in that are part of Windows
 
+- sites that may send notifications, the usual source of fake virus warnings: the site is blocked, so it
+  can't ask again. Close the browser first, it would write its old settings back. (Not for Firefox.)
+- a browser extension that was loaded from a folder instead of the store
+
 On a PC that belongs to a company network, policies are only mentioned.
 
-Browser extensions are only reported: one that was loaded from a folder instead of the store stands out, and
-so do new ones. Remove them on the browser's own extensions page, or they come back with the next sync.
+Other new extensions are only reported. Remove them on the browser's own extensions page, or they come back
+with the next sync.
 
 **Fixes can be undone** with the **Undo fixes** button or `RMM-Fix.ps1 -Undo`. Files come back too: they are
 moved to the evidence folder, not deleted. The way back is stored where only administrators can write, and
@@ -84,7 +95,7 @@ exactly what you ticked.
 RMM-Toolkit\
 |-- Launch.bat                  START HERE. Asks for admin once, opens the window.
 |-- Toolkit-GUI.ps1             The window. No detection or removal logic of its own.
-|-- ui\MainWindow.xaml          Its layout.
+|-- ui\                         Its layout, and the settings window.
 |-- RMM-Triage.ps1              The scan. READ-ONLY.
 |-- ScreenConnect-Cleanup.ps1   Removes ScreenConnect clients.
 |-- RMM-Cleanup.ps1             Removes the other tools you name.
@@ -94,30 +105,44 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
 |-- lib\RMMToolkit.Settings.psm1 Checks settings and pasted commands, says how to fix them. Read-only.
 |-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
+|-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
+|-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
+|-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
 |-- lib\RMMToolkit.Report.psm1  The story, the customer letter, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 The only module that changes the PC.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
-|-- config\ioc-watchlist.json   Your trusted hosts and tools, known-bad hosts, bait words, hiding tools.
-|-- config\company.json         Your name and phone number for the customer letter.
+|-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
+|-- config\ioc-watchlist.json   Bait words, hiding tools, password tools, known DNS servers.
+|-- config\company.json         Where customers report fraud, for the letter.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
 
 ## Set up for your company
 
-In `config\ioc-watchlist.json`:
+Click **Settings** at the top of the window:
 
-- `trustedTenantHosts`: your own ScreenConnect relay. Exact hostname or a wildcard such as
-  `*.mymsp.com`, not regex, so lookalike hosts can't pass. Reported as Info and left alone.
-- `trustedTools`: tools you install on customer PCs, by key from `rmm-signatures.json`
-  (for example `"ninjaone", "splashtop"`).
-- `knownBadHosts`: confirmed attacker addresses. Always High.
-- `knownDnsServers`, `protectedSites`: DNS servers that are normal, sites that must not be blocked.
+![The settings window (example data)](docs/settings.png)
 
-In `config\company.json`: your company name, phone, email and website for the customer letter, and where
-your customers report fraud (`reportTo`; the two that are in it are for the United States).
+- **Your company**: name, phone, email and website for the customer letter.
+- **Your own ScreenConnect addresses**: clients that connect there are reported as yours and never ticked.
+  Exact address, or a wildcard such as `*.my-company.com`. An address that many companies share, such as
+  `*.screenconnect.com`, is refused: it would trust attackers as well.
+- **Remote tools your company installs**: reported as expected on every PC.
+- **Known-bad addresses**: whatever connects there is High.
+
+The buttons in a row, **My company uses this** and **Attacker: remember this address**, do the same for the
+tool in front of you. Then scan again.
+
+All of it is saved in `config\my-settings.json`. The download doesn't contain that file, so your settings
+stay when you copy a new version over the old folder. Copy the file to give your colleagues the same settings.
+
+Rarely needed: `config\ioc-watchlist.json` has the same lists for a toolkit you hand out yourself
+(`trustedTenantHosts`, `trustedTools`, `knownBadHosts`), and `knownDnsServers` and `protectedSites`, DNS
+servers that are normal and sites that must not be blocked. `config\company.json` has `reportTo`, where your
+customers report fraud; the two that are in it are for the United States.
 
 ## Without the window
 
@@ -215,6 +240,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
 - `installed-programs.csv`, `recent-programs.csv` (new programs and scripts in user folders)
 - `recent-opened.csv`: files Windows recorded as opened, names only; the files are not read
+- `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail
 - removals and fixes add `actions.csv`, `cleanup-summary.txt` and `evidence\`; fixes keep the way back in `evidence\undo\`
 - `result.json`: what the window reads
@@ -224,7 +250,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - **Another remote tool:** add a block to `config\rmm-signatures.json`; the fields are explained at the
   top of the file. Folder rules that are too broad are refused when the toolkit starts.
 - **Newer catalogue:** `.\tools\Update-RmmCatalog.ps1`, then run the tests.
-- **New bait wording or hiding tool:** `lureFileNames`, `hidingToolFiles`. Leave out everyday words such
+- **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
+  `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
   as "setup" or "update".
 - **New check:** add a read-only function to a module and a line to `$work` in `RMM-Triage.ps1`, so it
   is read alongside the others.
@@ -232,15 +259,17 @@ A ScreenConnect **server** on the PC is reported and never touched.
 ### Tests
 
 GitHub Actions runs these on throw-away machines: Windows 11, Server 2022 and Server 2025 for the fake tools,
-Server 2025 for real tools and everyday software. Only the first test is safe on your own PC.
+Server 2025 for real tools and everyday software, and Server 2019, which has the same core as Windows 10, in a
+virtual machine that can restart. Only the first test is safe on your own PC.
 
 | Test | What it does |
 |---|---|
 | `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
 | `tests\Fixes.ps1` | Plants 21 changed settings, back doors and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
-| `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, broken WMI. |
+| `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, another program holding a user's registry open, broken WMI. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
+| `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
 | `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |
 
@@ -248,7 +277,7 @@ Server 2025 for real tools and everyday software. Only the first test is safe on
 
 Raise the number in `Get-ToolkitVersion` in `lib\RMMToolkit.Common.psm1`, describe the changes in `CHANGELOG.md`
 and get both into `main`. Then open **Actions > release** on GitHub and press **Run workflow**, or push a tag such as
-`v2.1.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
+`v2.2.0`. GitHub runs the unit tests and publishes the zip with its SHA256 checksum.
 
 ## Working with endpoint protection
 

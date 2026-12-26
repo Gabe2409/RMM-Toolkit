@@ -1,5 +1,25 @@
 # Changes
 
+## 2.2.0
+
+- **Programs that ran and are gone.** The scan reads Windows' records of started programs, so a remote tool
+  that was used once and deleted, or a program that copies saved passwords, still shows up.
+- **New since the last scan.** A second scan marks what is new and says how much is gone. Findings about the
+  past that you have already seen no longer make a clean PC look infected.
+- **Settings window.** Your company, your own addresses and tools, known-bad addresses. Saved in a file of
+  its own, so a new version keeps it. Two buttons in each row do the same for the tool in front of you.
+- **Browser clean-up.** Blocks sites that send fake virus warnings as notifications, and removes extensions that
+  were loaded from a folder. Both can be undone.
+- **Job file.** Reports, letter, logs and saved registry entries of one job in one zip, with checksums.
+- Three more tools seen in scams: MSP360, Faronics Deploy and Nvalt.
+- Programs that hide the screen, switch off Defender or read saved passwords are recognised by name.
+- Fixed: extensions in Opera and Opera GX were not checked.
+- Fixed: the window did not open on Windows 10 1809 and Server 2019 without .NET 4.8.
+- Fixed: files that Defender is told to ignore were missed in the seconds in which Defender updates itself.
+- Fixed on Windows 10: with an older version of Defender, the list of files it is told to ignore was not checked.
+- Fixed: when a service kept a signed-out user's registry open, the PC had to be restarted before that user could sign in.
+- Windows' own accounts, made while Windows is installed, are no longer reported as new accounts.
+
 ## 2.1.0
 
 - **Fixes with undo.** The scan now finds, and `RMM-Fix.ps1` puts right, what visitors leave behind besides

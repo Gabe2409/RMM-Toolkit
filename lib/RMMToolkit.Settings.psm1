@@ -347,11 +347,22 @@ function New-FileFix {
     New-Fix -Kind 'File' -Target $Path -Text $Text -Data @{ Path = $Path } -On:$On
 }
 
+function Get-HelperKind {
+    # What a helper program that scammers bring along is for, judged by its file name. Nothing for everything else.
+    param([string]$Name, $Watchlist)
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.passwordToolFiles)) { return [pscustomobject]@{ Category = 'Snooping'; What = 'Program that reads passwords and browser data'; Why = 'Treat every password saved on this PC as stolen, unless you ran it yourself.' } }
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.defenderToolFiles)) { return [pscustomobject]@{ Category = 'Defender'; What = 'Program that switches the virus protection off'; Why = 'Check that virus protection is on, and run a full scan.' } }
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.coverToolFiles)) { return [pscustomobject]@{ Category = 'Hiding'; What = 'Program that covers up what a visitor does, or asks for the PIN'; Why = 'It hides the mouse or the remote tool''s banner, or shows a fake Windows question. Treat the Windows PIN and password as known.' } }
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.hidingToolFiles)) { return [pscustomobject]@{ Category = 'Hiding'; What = 'Tool that hides programs from the uninstall list'; Why = 'Programs may be installed that the list doesn''t show.' } }
+}
+
+function Get-HelperPatterns($Watchlist) { @($Watchlist.hidingToolFiles) + @($Watchlist.passwordToolFiles) + @($Watchlist.coverToolFiles) + @($Watchlist.defenderToolFiles) }
+
 function Test-UnwantedFile {
     # Would the scan report this file or folder again? Judged by its name, place and signature.
     param([string]$Path, $Config)
     $w = $Config.Watchlist; $name = ($Path -split '\\')[-1]
-    if (Test-PatternMatch -Text $name -Patterns @($w.hidingToolFiles)) { return $true }
+    if (Get-HelperKind $name $w) { return $true }
     if ([IO.Directory]::Exists($Path)) { return $false }
     $dir = [IO.Path]::GetDirectoryName($Path).TrimEnd('\')
     if (@($w.suspiciousDropLocations | Where-Object { $_.TrimEnd('\') -ieq $dir }).Count -and (Test-PatternMatch -Text $name -Patterns @($w.suspiciousDropFileNames))) { return $true }
@@ -429,10 +440,11 @@ function Get-FixCandidates {
     foreach ($w in $d['Wmi']) { foreach ($x in $w.Consumers) { & $give (New-WmiFix $x) "Hidden WMI startup: $($x.Name)" } }
     foreach ($x in $d['BuiltIn']) { & $give (Get-Prop $x 'Fix') $x.Title }
     foreach ($x in $d['Settings']) { & $give $x.Fix $x.Title }
+    foreach ($x in $d['Browser']) { & $give $(if ($x.Kind -eq 'notifications') { New-NotifyFix $x } else { New-ExtensionFix $x }) "$($x.Browser) $(if ($x.Kind -eq 'notifications') { 'notifications from' } else { 'extension' }) $($x.Name) ($($x.User))" }
     $def = @($d['Defender'])[0]
-    if ($def -and $def.Available) {
-        foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($n in (Get-Prop $def $k)) { if ($n -and $n -notmatch '^N/A') { & $give (New-ExclusionFix $k $n) "Defender is told to ignore: $n" } } }
-        if (-not $def.RealTimeProtectionEnabled) { & $give (New-DefenderFix) 'Virus protection (Defender real-time) is off' }
+    if ($def) {
+        foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($n in $def.$k) { & $give (New-ExclusionFix $k $n) "Defender is told to ignore: $n" } }
+        if ($def.Available -and -not $def.RealTimeProtectionEnabled) { & $give (New-DefenderFix) 'Virus protection (Defender real-time) is off' }
     }
     $inUse = Get-SidsInUse
     foreach ($a in $d['Accounts']) { foreach ($u in $a.LocalUsers) { & $give (New-AccountFix $u $inUse) "Account '$($u.Name)'" } }
@@ -451,6 +463,7 @@ function Get-FixWork {
         Accounts = { Get-LocalAdminInventory }
         BuiltIn  = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
         Settings = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
+        Browser  = { Get-BrowserItems }
     }
 }
 

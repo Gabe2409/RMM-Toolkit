@@ -1,0 +1,47 @@
+name: restart
+
+# The other tests can't restart their machine. This one starts Windows in a virtual machine: Microsoft's
+# evaluation disk of Server 2019, which has the same core as Windows 10 (version 1809).
+on:
+  push:
+    paths: ['lib/**', '*.ps1', 'config/rmm-signatures.json', 'tests/Restart.ps1', 'tests/vm/**', '.github/workflows/restart.yml']
+  workflow_dispatch:
+    inputs:
+      only: { description: 'Only these, for example: probe, window, fixes, restart (empty = everything)', type: string, default: '' }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restart-${{ github.ref }}-${{ inputs.only }}
+  cancel-in-progress: true
+
+jobs:
+  windows-10-generation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    env:
+      # From https://www.microsoft.com/en-us/evalcenter/download-windows-server-2019 (VHD, 64-bit, English)
+      DISK: https://go.microsoft.com/fwlink/p/?linkid=2195334&clcid=0x409&culture=en-us&country=us
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Windows and the virtual machine
+        run: |
+          df -h / /mnt; sudo mkdir -p /mnt/vm; sudo chown "$USER" /mnt/vm
+          curl -fsSL --retry 3 -o /mnt/vm/windows.vhd "$DISK" & load=$!
+          sudo apt-get update -qq; sudo apt-get install -yqq --no-install-recommends qemu-system-x86 qemu-utils genisoimage socat tesseract-ocr imagemagick > /dev/null
+          sudo chmod 666 /dev/kvm
+          wait $load; qemu-img info -f vpc /mnt/vm/windows.vhd
+      - name: Test, restart, test
+        env:
+          ONLY: ${{ inputs.only }}
+        run: tests/vm/run.sh /mnt/vm/windows.vhd /mnt/vm/work
+      - name: Keep the pictures of the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen
+          path: |
+            /mnt/vm/work/shots
+            /mnt/vm/work/out
+          if-no-files-found: ignore

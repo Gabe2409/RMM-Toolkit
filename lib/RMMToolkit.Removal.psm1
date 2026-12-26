@@ -838,6 +838,11 @@ function Invoke-FixAction {
             [IO.File]::Copy($d.Path, (Join-Path (Get-UndoFolder) 'hosts-before.txt'), $true)
             Edit-Hosts $d.Path { param($lines) $lines | Where-Object { $d.Lines -notcontains $_ } }
         }
+        'Notify' {
+            if (Test-BrowserOpen $d.Root) { throw "left alone: $($d.Browser) is open. Close it (it may still run next to the clock), then fix again" }
+            $Back.State = @{ File = $d.File; Site = $d.Site; Root = $d.Root; Browser = $d.Browser }; & $Save
+            Set-SiteNotification $d.File $d.Site 1 2
+        }
         'PortProxy' {
             $Back.State = @{ Family = $d.Family; Listen = $d.Listen; Connect = $d.Connect }; & $Save
             $a, $p = $d.Listen -split '/'; $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy delete $d.Family listenport=$p listenaddress=$a 2>&1; if ($LASTEXITCODE) { throw "$r" }
@@ -887,6 +892,18 @@ function Edit-Hosts([string]$Path, [scriptblock]$Change) {
     $lines = @(& $Change ([IO.File]::ReadAllLines($Path, $enc)))
     try { [IO.File]::SetAttributes($Path, 'Normal'); [IO.File]::WriteAllLines($Path, [string[]]$lines, $enc) } finally { [IO.File]::SetAttributes($Path, $old) }
     & "$env:SystemRoot\System32\ipconfig.exe" /flushdns *> $null
+}
+
+function Set-SiteNotification([string]$File, [string]$Site, [int]$From, [int]$To) {
+    # 1 = allowed, 2 = blocked. One digit in the browser's settings; everything else stays byte for byte as it is.
+    $why = Test-FixFile $File; if ($why) { throw "left alone: $why" }
+    $enc = [Text.Encoding]::GetEncoding(28591)
+    $text = $enc.GetString([IO.File]::ReadAllBytes($File))
+    $new = Edit-JsonNumber -Text $text -Path 'profile', 'content_settings', 'exceptions', 'notifications', $Site, 'setting' -From "$From" -To "$To"
+    if (-not $new) { throw "the browser's settings changed meanwhile" }
+    # Written next to it and swapped, so that a power cut leaves either the old or the new file. The swap keeps owner and permissions.
+    $tmp = "$File.rmmtk"
+    try { [IO.File]::WriteAllBytes($tmp, $enc.GetBytes($new)); [IO.File]::Replace($tmp, $File, [NullString]::Value) } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
 function Invoke-Fix {
@@ -969,6 +986,10 @@ function Undo-Fix {
             'Firewall' { if (-not @($s.Registry | Where-Object { $_ -and $_.Existed }).Count) { Set-NetFirewallProfile -Name $s.Profile -Enabled False -ErrorAction Stop } }
             'Dns' { Set-DnsList $s.Guid $s.Family @($s.Servers) }
             'Hosts' { Edit-Hosts $s.Path { param($lines) @($lines) + @($s.Lines | Where-Object { $lines -notcontains $_ }) } }
+            'Notify' {
+                if (Test-BrowserOpen $s.Root) { throw "$($s.Browser) is open: close it first" }
+                Set-SiteNotification $s.File $s.Site 2 1
+            }
             'PortProxy' {
                 $a, $p = $s.Listen -split '/'; $ca, $cp = $s.Connect -split '/'
                 $r = & "$env:SystemRoot\System32\netsh.exe" interface portproxy add $s.Family listenport=$p listenaddress=$a connectport=$cp connectaddress=$ca 2>&1; if ($LASTEXITCODE) { throw "$r" }

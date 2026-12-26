@@ -42,11 +42,11 @@ function Get-IncidentStory {
     $say = [System.Collections.Generic.List[string]]::new(); $dated = [System.Collections.Generic.List[object]]::new()
     $note = { param($t, $text) $dated.Add([pscustomobject]@{ Time = $t; Text = $text }) }
     $on = { param($t) $t.ToString($(if ($t.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })) }
-    $causes = @($Timeline | Where-Object { $_.Source -in 'Download', 'Typed command' })
+    $causes = @($Timeline | Where-Object { $_.Source -in 'Download', 'Download run', 'Typed command' })
     $tell = {
         param($c)
         $who = if ($c.User) { " on $($c.User)'s account" } else { '' }
-        if ($c.Source -eq 'Download') { "$(& $on $c.Time): $($c.Item) was downloaded$(if ($c.From) { " from $($c.From)" })$who." } else { "$(& $on $c.Time): a suspicious command was entered in the $($c.Item)$who." }
+        if ($c.Source -eq 'Download run') { "$(& $on $c.Time): $($c.Item) was run$who and deleted later." } elseif ($c.Source -eq 'Download') { "$(& $on $c.Time): $($c.Item) was downloaded$(if ($c.From) { " from $($c.From)" })$who." } else { "$(& $on $c.Time): a suspicious command was entered in the $($c.Item)$who." }
     }
     # Two clients of the same tool are one line
     $seen = @{}; $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time | Where-Object { -not $seen[$_.Name]; $seen[$_.Name] = $true })
@@ -68,7 +68,7 @@ function Get-IncidentStory {
     if ($visits) { & $note $visits[0].Time "$(& $on $visits[0].Time): first recorded remote session$(if ($visits[0].User) { " ($($visits[0].User))" })$(if ($visits.Count -gt 1) { "; $($visits.Count) sessions in total, the last on $(& $on $visits[-1].Time)" })." }
     foreach ($x in ($dated | Sort-Object Time)) { $say.Add($x.Text) }
     if ($list.Count -gt 4) { $say.Add("$($list.Count - 4) more remote tools followed.") }
-    $more = @(foreach ($x in @('Account created', 'user account', 'was created'), @('Private file opened', 'private-looking file', 'opened'), @('Protection', 'protection setting', 'changed')) {
+    $more = @(foreach ($x in @('Helper program run', 'helper program', 'run'), @('Account created', 'user account', 'was created'), @('Private file opened', 'private-looking file', 'opened'), @('Protection', 'protection setting', 'changed')) {
         $n = @($after | Where-Object { $_.Source -eq $x[0] }).Count
         if ($n) { "$n $($x[1])$(if ($n -ne 1) { 's were' } else { ' was' }) $($x[2] -replace '^was ')" }
     })
@@ -176,7 +176,7 @@ function New-CustomerLetter {
         $h.Add('<h2>What you should do now</h2>')
         & $list @('Use another device you trust, such as your phone. Change the password of your email account first and turn on two-step verification.'
                   'In your email account, check for forwarding rules you did not make and for a recovery phone or address that is not yours.'
-                  $(if ($j.Followup -contains 'passwords') { 'Passwords saved in your browser were copied. Treat every one of them as stolen and change them, starting with banking.' } else { 'Change the passwords for banking and for every site you used on this computer lately.' })
+                  $(if ($j.Followup -contains 'passwords') { 'Passwords saved on this computer were read or copied. Treat every one of them as stolen and change them, starting with banking.' } else { 'Change the passwords for banking and for every site you used on this computer lately.' })
                   'Call your bank on the number on your card if you were signed in, paid something, or showed card or account details.'
                   'Tell your contacts that a message in your name may be fake.'
                   'Watch your bank and card statements for the next months.') 'ol'
@@ -211,9 +211,14 @@ function New-CustomerLetter {
 }
 
 function Import-CompanyInfo {
-    # Optional config\company.json. A mistake in it must never stop the work: the letter just goes without.
+    # config\company.json, and over it what was entered in the window. A mistake must never stop the work: the letter just goes without.
     param([string]$ConfigDir = (Join-Path $PSScriptRoot '..\config'))
-    try { return Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $ConfigDir 'company.json') -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+    $c = $null; $mine = $null
+    try { $c = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $ConfigDir 'company.json') -ErrorAction Stop | ConvertFrom-Json } catch { }
+    try { $mine = (Get-MySettings -ConfigDir $ConfigDir).company } catch { }
+    if (-not $c) { return $mine }
+    if ($mine) { foreach ($n in 'name', 'phone', 'email', 'website') { if ($mine.$n) { $c | Add-Member -NotePropertyName $n -NotePropertyValue $mine.$n -Force } } }
+    return $c
 }
 
 # ---------------------------------------------------------------------------

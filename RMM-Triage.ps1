@@ -51,7 +51,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-$modules = @('Common', 'Settings', 'Tools', 'Browser', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules = @('Common', 'Settings', 'Tools', 'Browser', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
 $modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
 $ToolkitVersion = Get-ToolkitVersion
@@ -68,8 +68,8 @@ $findings = [System.Collections.Generic.List[object]]::new()
 function Save-Raw([string]$Name, $Object) { ConvertTo-Json -InputObject $Object -Depth 6 | Set-Content -Path (Join-Path $rawDir "$Name.json") -Encoding UTF8 }
 function Save-Csv([string]$Name, $Rows) { @($Rows) | Where-Object { $_ } | Export-Csv -Path (Join-Path $out "$Name.csv") -NoTypeInformation -Encoding UTF8 }
 function Add-Finding {
-    param([string]$Severity, [string]$Category, [string]$Title, [string]$Detail = '', [string]$Vendor = '', $Fix = $null)
-    $findings.Add((New-Finding -Severity $Severity -Category $Category -Title $Title -Detail $Detail -Vendor $Vendor -Fix $Fix))
+    param([string]$Severity, [string]$Category, [string]$Title, [string]$Detail = '', [string]$Vendor = '', $Fix = $null, [switch]$Past)
+    $findings.Add((New-Finding -Severity $Severity -Category $Category -Title $Title -Detail $Detail -Vendor $Vendor -Fix $Fix -Past:$Past))
     Write-TriageLog "[$Severity] ${Category}: $Title" -Level $(switch ($Severity) { 'High' { 'HIGH' } 'Medium' { 'WARN' } default { 'INFO' } })
 }
 function Test-SuspiciousCommand([string]$cmd) { Test-PatternMatch -Text $cmd -Patterns @($wl.suspiciousCommandPatterns) }
@@ -94,6 +94,7 @@ $work['Opened']      = { param($Since) Get-RecentOpenedItems -Since $Since }
 $work['BuiltIn']     = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
 $work['Settings']    = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
 $work['Typed']       = { param($Watchlist) Get-SuspiciousTypedCommands -Patterns @($Watchlist.typedCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) }
+$work['Ran']         = { Get-ProgramRuns }
 $work['Events']      = {
     param($Since)
     $get = { param($f) try { Get-WinEvent -FilterHashtable $f -MaxEvents 2000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound') { throw } } }
@@ -114,12 +115,12 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Typed = 'typed commands'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
     Since = $since; DetectDays = [Math]::Max($RecentDays, 30); HistorySince = (Get-Date).AddDays(-[Math]::Max($RecentDays, 90))
-    Hiding = @($wl.hidingToolFiles); Programs = @($wl.recentProgramFileNames); BrowserData = @($wl.browserDataFileNames); Exclude = $wl.recentProgramExcludePattern; Watchlist = $wl
+    Hiding = @(Get-HelperPatterns $wl); Programs = @($wl.recentProgramFileNames); BrowserData = @($wl.browserDataFileNames); Exclude = $wl.recentProgramExcludePattern; Watchlist = $wl
 } -OnProgress {
     param($done, $total, $open)
     Write-ToolkitProgress ([int](3 + 62 * $done / $total)) $(if ($open) { 'Reading ' + ((@($open | ForEach-Object { $labels[$_] }) | Select-Object -First 3) -join ', ') } else { 'Everything read' }) -NoLog
@@ -330,7 +331,8 @@ foreach ($u in @(if ($admins) { $admins.LocalUsers })) {
     $member = @($admins.Administrators | Where-Object { $_.SID -eq $u.SID -or $_.Name -like "*\$($u.Name)" }).Count
     if ($member -and $u.Enabled -and $u.SID -notmatch '-500$') { Add-Finding $(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { 'Low' } else { 'Info' }) 'Accounts' "Administrator account: $($u.Name)$(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { ' (password set recently)' })" "Last sign-in $($u.LastLogon); password set $($u.PasswordLastSet)" -Fix (New-AccountFix $u $inUse) }
 }
-foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
+# Numbers below 1000 are Windows' own accounts (WDAGUtilityAccount and the like), made while Windows is installed or updated
+foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 -and [string]$_.Values[2] -notmatch '-\d{3}$' })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
 $def = @($d['Defender'])[0]
 if ($def -and $def.Available) {
     if (-not $def.RealTimeProtectionEnabled) {
@@ -338,13 +340,14 @@ if ($def -and $def.Available) {
         else { Add-Finding 'Info' 'Defender' "Defender is not the active antivirus (mode: $($def.AMRunningMode))" 'Another antivirus is likely in charge. Check that it is installed and running.' }
     }
     if ($def.IsTamperProtected -eq $false) { Add-Finding 'Low' 'Defender' 'Tamper Protection is off' }
-    foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in @($def.$k)) { if ($ex -and $ex -notmatch '^N/A') { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
+} elseif ($def -and $def.Busy) { Add-Finding 'Low' 'Not checked' 'Microsoft Defender did not answer' "It may be updating itself. Scan again in a few minutes, or look in Windows Security whether virus protection is on. $($def.Error)"
 } else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
-foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) }
+if ($def) { foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in $def.$k) { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
+foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) -Past }
 foreach ($x in $d['Settings']) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix }
 foreach ($x in $d['Typed']) {
     Add-Finding $x.Severity 'Typed command' "Entered in the $($x.Where)$(if ($x.Time) { ' ' + $x.Time.ToString('yyyy-MM-dd HH:mm') }) on $($x.User)'s account: $(if ($x.Command.Length -gt 120) { $x.Command.Substring(0, 120) + '...' } else { $x.Command })" `
-        "$(if ($x.Where -eq 'PowerShell') { 'Fetches something from the internet and runs it. Technicians and developers do that too.' } else { 'Nobody types this by hand: a fake "I am not a robot" page or a caller has the victim paste it. Whatever it fetched ran with the rights of that user.' }) Full command: $($x.Command)"
+        "$(if ($x.Where -eq 'PowerShell') { 'Fetches something from the internet and runs it. Technicians and developers do that too.' } else { 'Nobody types this by hand: a fake "I am not a robot" page or a caller has the victim paste it. Whatever it fetched ran with the rights of that user.' }) Full command: $($x.Command)" -Past
 }
 Save-Raw 'security' ([pscustomobject]@{ Admins = $admins; Defender = $def; Detections = $d['Detections'] })
 
@@ -352,10 +355,10 @@ Save-Raw 'security' ([pscustomobject]@{ Admins = $admins; Defender = $def; Detec
 # 7. Files: hiding tools, downloads, new programs, copied browser data
 # ---------------------------------------------------------------------------
 if ($files) {
-    $hide = @($files.Hiding) + @(foreach ($r in 'C:\', 'C:\Users') { Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue | Where-Object { Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles) } })
-    foreach ($h in $hide) { Add-Finding 'High' 'Hiding' "Tool that hides programs from the uninstall list: $($h.FullName)" "Created $($h.CreationTime)$(if ($h -is [IO.FileInfo]) { "; SHA256 $(Get-FileHashSafe $h.FullName)" })" -Fix (New-FileFix $h.FullName -On) }
+    $hide = @($files.Hiding) + @(foreach ($r in 'C:\', 'C:\Users') { Get-ChildItem -LiteralPath $r -Force -ErrorAction SilentlyContinue | Where-Object { Get-HelperKind $_.Name $wl } })
+    foreach ($h in $hide) { $kind = Get-HelperKind $h.Name $wl; Add-Finding 'High' $kind.Category "$($kind.What): $($h.FullName)" "Created $($h.CreationTime)$(if ($h -is [IO.FileInfo]) { "; SHA256 $(Get-FileHashSafe $h.FullName)" }). $($kind.Why)" -Fix (New-FileFix $h.FullName -On) }
     foreach ($loc in @($wl.suspiciousDropLocations)) {
-        foreach ($x in (Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and -not (Test-PatternMatch -Text $_.Name -Patterns @($wl.hidingToolFiles)) -and (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) })) {
+        foreach ($x in (Get-ChildItem -LiteralPath $loc -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and -not (Get-HelperKind $_.Name $wl) -and (Test-PatternMatch -Text $_.Name -Patterns @($wl.suspiciousDropFileNames)) })) {
             Add-Finding 'Medium' 'Files' "New program or archive directly in ${loc}: $($x.Name)" "Modified $($x.LastWriteTime); SHA256 $(Get-FileHashSafe $x.FullName)" -Fix (New-FileFix $x.FullName)
         }
     }
@@ -384,13 +387,22 @@ if ($files) {
     foreach ($b in $files.BrowserData) { Add-Finding 'High' 'Snooping' "Browser password data outside the browser: $($b.FullName)" "Created $($b.CreationTime). Typical of a copy made to steal saved logins." }
 }
 
+# Programs that ran, even if they are deleted since. What this toolkit removed itself is no news.
+$earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot)
+$removed = @($earlier | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun } | ForEach-Object { $_.Targets } | ForEach-Object { if ($_ -like 'sc:*') { 'screenconnect' } else { $_ } })
+$runs = @(Merge-ProgramRuns @($d['Ran']))
+Save-Csv 'programs-run' ($runs | Sort-Object Time -Descending | Select-Object Time, Name, Path, @{ n = 'Users'; e = { $_.Users -join ', ' } }, Product, Company, @{ n = 'Sources'; e = { $_.Sources -join ', ' } })
+$ran = @(Get-RunVerdicts -Runs $runs -Index $cfg.Index -Watchlist $wl -Present (@($found | ForEach-Object { $_.Key }) + $removed) -Trusted $wl.trustedTools -Since $since)
+$helpers = @{}; if ($files) { foreach ($h in $hide) { $helpers[$h.Name] = $true } }
+foreach ($x in $ran) { if ($x.Severity -and -not ($x.Source -eq 'Helper program run' -and $helpers[$x.Name])) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail $x.Tool -Past } }
+
 # Windows doesn't record who opened a file, so anything opened after the remote tool arrived is worth asking about
 $opened = @($d['Opened'] | Where-Object { $_ })
 Save-Csv 'recent-opened' $opened
 $firstIn = @(@($scArrived) + @($others | Where-Object { -not $_.Trusted -and ($_.Running -or $_.Installed) } | ForEach-Object { $_.InstalledOn }) | Where-Object { $_ -and $_ -ge $since } | Sort-Object | Select-Object -First 1)
 foreach ($o in ($opened | Where-Object { Test-PatternMatch -Text "$($_.Item) $($_.Target)" -Patterns @($wl.sensitiveFileNames) } | Select-Object -First 25)) {
     $afterwards = $firstIn -and $o.Opened -ge $firstIn[0]
-    Add-Finding $(if ($afterwards) { 'Medium' } else { 'Low' }) 'Snooping' "Private-looking file opened $($o.Opened.ToString('yyyy-MM-dd HH:mm')) on $($o.User)'s account: $($o.Item)" "$($o.Target)$(if ($afterwards) { ' (after a remote tool arrived)' })"
+    Add-Finding $(if ($afterwards) { 'Medium' } else { 'Low' }) 'Snooping' "Private-looking file opened $($o.Opened.ToString('yyyy-MM-dd HH:mm')) on $($o.User)'s account: $($o.Item)" "$($o.Target)$(if ($afterwards) { ' (after a remote tool arrived)' })" -Past
 }
 if ($opened) { Add-Finding 'Info' 'Snooping' "$($opened.Count) files and folders opened in the last $RecentDays days" 'Ask the customer about any they do not recognise (recent-opened.csv).' }
 
@@ -403,11 +415,12 @@ if ($IncludeBrowser) {
     foreach ($x in $browser) {
         $who = "$($x.User)$(if ($x.Profile -and $x.Profile -ne 'Default') { ", $($x.Profile)" })"
         if ($x.Kind -eq 'unreadable') { Add-Finding 'Low' 'Not checked' "Could not read the settings of $($x.Browser) ($who)" "$($x.Name): $($x.Why)"; continue }
-        if ($x.Kind -eq 'notifications') { Add-Finding $x.Severity 'Browser' "$($x.Browser) lets this site send notifications: $($x.Name) ($who)" $x.Why; continue }
+        if ($x.Kind -eq 'notifications') { Add-Finding $x.Severity 'Browser' "$($x.Browser) lets this site send notifications: $($x.Name) ($who)" $x.Why -Fix (New-NotifyFix $x); continue }
         $new = $x.Added -and $x.Added -ge $since -and -not $x.Quiet
         if ($x.Severity -ne 'Medium' -and -not $new) { continue }
+        $fix = if ($x.Severity -eq 'Medium') { New-ExtensionFix $x }
         Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' "$($x.Browser) extension $(if ($x.Severity -eq 'Medium') { 'from outside the store' } else { 'added recently' }): $($x.Name) ($who)" `
-            "$($x.Id)$(if ($x.Added) { "; added $($x.Added.ToString('yyyy-MM-dd HH:mm'))" })$(if ($x.From) { "; from $($x.From)" })$(if ($x.Severity -eq 'Medium' -and $x.Path) { ": $($x.Path)" })$(if (-not $x.Active) { '; switched off' }). $(if ($x.Why) { "$($x.Why) " })Remove it on the browser's extensions page if the customer doesn't know it."
+            "$($x.Id)$(if ($x.Added) { "; added $($x.Added.ToString('yyyy-MM-dd HH:mm'))" })$(if ($x.From) { "; from $($x.From)" })$(if ($x.Severity -eq 'Medium' -and $x.Path) { ": $($x.Path)" })$(if (-not $x.Active) { '; switched off' }). $(if ($x.Why) { "$($x.Why) " })$(if ($x.Severity -ne 'Info') { "Remove it$(if (-not $fix) { " on the browser's extensions page" }) if the customer doesn't know it." })" -Fix $fix
     }
 }
 
@@ -447,13 +460,18 @@ $timeline = @(
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
     foreach ($x in $d['Typed']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Typed command' -User $x.User -Message "$($x.Where): $($x.Command)" -Item $x.Where -Key:($x.Severity -eq 'High') } }
     foreach ($x in $d['Detections']) { New-TimelineEntry -Time $x.InitialDetectionTime -Source 'Defender found something' -Message ([string]$x.Resources) -Key }
+    foreach ($x in $ran) { if ($x.Time) { New-TimelineEntry -Time $x.Time -Source $x.Source -User $x.User -Message $(if ($x.Tool -and $x.Tool -ne $x.Name) { "$($x.Tool) ($($x.Name))" } else { $x.Name }) -Item $x.Name -Key:$x.Key } }
     foreach ($x in $opened) { if (Test-PatternMatch -Text "$($x.Item) $($x.Target)" -Patterns @($wl.sensitiveFileNames)) { New-TimelineEntry -Time $x.Opened -Source 'Private file opened' -User $x.User -Message $x.Item } }
 )
 $timeline = @($timeline | Where-Object { $_.Time -ge $since } | Sort-Object Time)
 Save-Csv 'timeline' ($timeline | Select-Object Time, Source, User, Message)
 $story = @(Get-IncidentStory -Arrivals @($arrivals | Where-Object { $_.Bad -and $_.Time -ge $since }) -Timeline $timeline)
 
-$high = @($sorted | Where-Object { $_.Severity -eq 'High' }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' })
+# Compared with the scan before. What happened stays on record, but is no new alarm once an earlier scan told it.
+$parts = @($(if (-not $SkipFileSweep) { 'Files' }), $(if ($IncludeBrowser) { 'Browser' }) | Where-Object { $_ })
+$compared = Compare-WithEarlierScan -Findings $sorted -Parts $parts -Earlier (@($earlier | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time })[-1])
+$told = @($sorted | Where-Object { $_.Told -and $_.Severity -in 'High', 'Medium' })
+$high = @($sorted | Where-Object { $_.Severity -eq 'High' -and -not $_.Told }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' -and -not $_.Told })
 $badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) })
 $badTools = @($toolRows | Where-Object { $_.Severity -eq 'High' })
 $askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -ne 'sc:*' })
@@ -467,6 +485,7 @@ $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($
         elseif (@($sorted | Where-Object { $_.Fix -and $_.Fix.On })) { 'No remote tool to remove, but some settings need fixing. Check the ticked findings, then preview.', 'DryRun' }
         elseif ($high) { 'No remote tool to remove, but review the High findings. Tick what should be fixed.', '' }
         elseif ($medium) { 'Go through the findings with the customer. Tick what should be fixed.', '' }
+        elseif ($told) { 'Nothing left to do on this PC. What happened earlier stays listed under Findings: make sure the customer has changed their passwords.', '' }
         else { 'Nothing to do. Keep the report on file.', '' }
 
 $abuse = New-AbuseReport -Clients @($badSc | ForEach-Object { $f = $_.InstallFolder; $_ | Select-Object *, @{ n = 'Arrived'; e = { if ($f -and [IO.Directory]::Exists($f)) { [IO.Directory]::GetCreationTime($f) } } } }) -Others $badTools -Downloads @($downloads | Where-Object { $_.Bad }) -Sessions $sessions
@@ -481,6 +500,7 @@ $s.Add("Signed-in user  : $(if ($computer) { $computer.UserName })")
 $s.Add("Date/time       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), took $([int]$clock.Elapsed.TotalSeconds) s")
 $s.Add("Toolkit version : $ToolkitVersion (signatures $($cfg.Signatures.version))")
 $s.Add("Verdict         : $(if ($someoneIn) { 'REMOTE ACCESS FOUND' } elseif ($high) { 'SERIOUS FINDINGS' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'No significant signs' })  [High=$($high.Count) Medium=$($medium.Count)]")
+if ($compared) { $s.Add("Since last scan : $($compared.Fresh) new, $($compared.Gone) gone (compared with $($compared.Time.ToString('yyyy-MM-dd HH:mm')))") }
 $s.Add("Next step       : $($next[0])")
 if ($story) { & $block 'WHAT HAPPENED' $story }
 & $block 'SCREENCONNECT CLIENTS' @(foreach ($i in $scInstances) {
@@ -490,7 +510,7 @@ if ($story) { & $block 'WHAT HAPPENED' $story }
 & $block 'OTHER REMOTE TOOLS' @(foreach ($t in $toolRows) { "[$($t.Severity)] $($t.Name): $($t.Why)$(if ($t.Controller) { "; reports to $($t.Controller)" })"; foreach ($x in $t.Items) { "    $x" } })
 & $block 'LIVE CONNECTIONS OF REMOTE TOOLS' @($connections | ForEach-Object { "$($_.Tool), PID $($_.OwningProcess) -> $($_.RemoteAddress):$($_.RemotePort) [$($_.State)]" })
 & $block 'WHO CONNECTED (newest 25, all in sessions.csv)' @($sessions | Select-Object -First 25 | ForEach-Object { "$($_.Start.ToString('yyyy-MM-dd HH:mm'))  $($_.Tool): $($_.Who) $($_.How)" })
-& $block 'HIGH AND MEDIUM FINDINGS' @(foreach ($f in ($high + $medium)) { "[$($f.Severity)] $($f.Category): $($f.Title)"; if ($f.Detail) { "         $($f.Detail)" }; if ($f.Fix) { "         Fix: $($f.Fix.Text) ($($f.Fix.Id))" } })
+& $block 'HIGH AND MEDIUM FINDINGS' @(foreach ($f in ($high + $medium + $told)) { "[$($f.Severity)] $(if ($f.Fresh) { 'NEW ' } elseif ($f.Told) { 'EARLIER ' })$($f.Category): $($f.Title)"; if ($f.Detail) { "         $($f.Detail)" }; if ($f.Fix) { "         Fix: $($f.Fix.Text) ($($f.Fix.Id))" } })
 & $block "SERVICES ADDED IN THE LAST $RecentDays DAYS" @($sorted | Where-Object { $_.Category -eq 'New service' } | ForEach-Object { "[$($_.Severity)] $($_.Title)"; "         $($_.Detail)" })
 & $block 'NOT CHECKED' @($sorted | Where-Object { $_.Category -eq 'Not checked' } | ForEach-Object { "$($_.Title). $($_.Detail)" })
 & $block 'RECOMMENDED FOLLOW-UP' @(
@@ -502,19 +522,19 @@ if ($story) { & $block 'WHAT HAPPENED' $story }
         '- Treat anything typed or shown during the remote sessions as seen. Call the bank if financial sites were open.'
         if ($abuse) { '- Send abuse-report.txt to the maker of the tool, who can close the attacker''s account.' }
     }
-    if (@($high | Where-Object { $_.Category -eq 'Snooping' })) { '- Browser password data was copied: treat every saved password as stolen and change it from a clean device.' }
+    if (@($high + $told | Where-Object { $_.Category -eq 'Snooping' -and $_.Severity -eq 'High' })) { '- Saved passwords were read or copied: treat every saved password as stolen and change it from a clean device.' }
     if (@($high | Where-Object { $_.Category -in 'Startup', 'Screen blocker', 'Sign-in' })) { '- Something is set to take over the screen or the sign-in: tick it under Findings, or name its fix id to RMM-Fix.ps1.' }
-    if (@($high | Where-Object { $_.Category -eq 'Typed command' })) { '- Somebody was tricked into running a command: treat saved browser passwords as stolen, even without a remote tool.' }
-    if ($high) { '- Run a full Defender (or equivalent) scan and an offline scan after the cleanup.' }
-    if ($code -eq 0) { '- No action required based on this scan. Keep this report on file.' })
-$s.Add(''); $s.Add('Files: customer-letter.html, findings.csv, sessions.csv, timeline.csv, autostart.csv, recent-programs.csv, recent-opened.csv, installed-programs.csv, technician-log.txt, raw\*.json')
+    if (@($high + $told | Where-Object { $_.Category -eq 'Typed command' -and $_.Severity -eq 'High' })) { '- Somebody was tricked into running a command: treat saved browser passwords as stolen, even without a remote tool.' }
+    if ($high -or $told) { '- Run a full Defender (or equivalent) scan and an offline scan after the cleanup.' }
+    if ($code -eq 0 -and -not $told) { '- No action required based on this scan. Keep this report on file.' })
+$s.Add(''); $s.Add('Files: customer-letter.html, findings.csv, sessions.csv, timeline.csv, autostart.csv, recent-programs.csv, recent-opened.csv, programs-run.csv, installed-programs.csv, technician-log.txt, raw\*.json')
 $s | Set-Content -Path (Join-Path $out 'incident-summary.txt') -Encoding UTF8
 
 Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Count) Medium=$($medium.Count). Summary: $(Join-Path $out 'incident-summary.txt')" -Level OK
 Write-Host ''
 $s | ForEach-Object { Write-Host $_ }
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
-    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
 # For the customer, in plain words. The window writes it again after the removal, with everything that was done.
 New-CustomerLetter -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -Company (Import-CompanyInfo -ConfigDir (Join-Path $PSScriptRoot 'config')) | Set-Content -Path (Join-Path $out 'customer-letter.html') -Encoding UTF8
 Write-ToolkitProgress 100 'Finished'

@@ -16,6 +16,9 @@ function New-Fake {
 function Show-Steps($Run) { $Run.Text | Where-Object { $_ -match ' \| |RESTART|REMAINING|Could not|Read in|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
 function Get-OurHives { @([Microsoft.Win32.Registry]::Users.GetSubKeyNames() | Where-Object { $_ -like '*.rmmtk*' }) }
 
+# An earlier test leaves TightVNC alone on purpose, so it may still be here
+Get-Process tvnserver -ErrorAction SilentlyContinue | Stop-Process -Force; & sc.exe stop tvnserver *> $null; Start-Sleep 1; & sc.exe delete tvnserver *> $null; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+
 # A second user, neither administrator nor signed in
 $cred = New-Object Management.Automation.PSCredential('rmmtk-other', (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword)
 New-LocalUser $cred.UserName -Password $cred.Password | Out-Null
@@ -77,6 +80,22 @@ Check ($r.Exit -eq 0 -and -not (Test-Path $dir) -and -not (Test-Path $svcKey)) "
 Check (@(Get-OurHives).Count -eq 0) 'killed: the registry of the other user is closed again'
 $signIn = Start-Process cmd.exe -ArgumentList '/c exit 7' -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -WindowStyle Hidden -PassThru
 Check ($signIn.ExitCode -eq 7) 'killed: that user can still sign in'
+
+# ---------------------------------------------------------------------------
+Write-Host "`n##### Another program keeps looking into the other user's registry"
+$looker = "$env:ProgramData\rmmtk-looker.exe"
+Add-Type -OutputType ConsoleApplication -OutputAssembly $looker -TypeDefinition @'
+using Microsoft.Win32;
+public class Looker { public static void Main() { for (;;) { foreach (string n in Registry.Users.GetSubKeyNames()) if (n.EndsWith(".rmmtk")) { RegistryKey k = Registry.Users.OpenSubKey(n + "\\Software"); if (k != null) { System.Threading.Thread.Sleep(600000); System.GC.KeepAlive(k); } } System.Threading.Thread.Sleep(20); } } }
+'@
+$p = New-Fake; $j = Start-Process $looker -PassThru -WindowStyle Hidden; Start-Sleep 1
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool tightvnc -Force'; Show-Steps $r
+$r.Text | Where-Object { $_ -match 'registry of a user|could not be closed' } | ForEach-Object { Write-Host "  $_" }
+Check ($r.Exit -eq 0 -and -not (Test-Path $dir)) "held registry: removal works (exit $($r.Exit))"
+Check (-not $j.HasExited -and @(Get-OurHives).Count -eq 0 -and "$($r.Text)" -match 'still held by [^.]*rmmtk-looker') 'held registry: closed all the same, and the log names who held it'
+if (-not $j.HasExited) { $j.Kill(); $j.WaitForExit() }; Remove-Item $looker -Force -ErrorAction SilentlyContinue
+$signIn = Start-Process cmd.exe -ArgumentList '/c exit 7' -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -WindowStyle Hidden -PassThru
+Check ($signIn.ExitCode -eq 7) 'held registry: that user can still sign in'
 
 # ---------------------------------------------------------------------------
 Write-Host "`n##### Windows Management Instrumentation broken"

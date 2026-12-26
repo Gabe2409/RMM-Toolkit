@@ -12,6 +12,17 @@
     "^hide_from_cp.*"
   ],
 
+  "_helperComment": "Programs that visitors bring along, by file name. passwordToolFiles read passwords and browser data, coverToolFiles hide what they do or show a fake PIN question, defenderToolFiles switch the virus protection off. Names from Microsoft's report of 2026-09-29 and from NirSoft's password tools.",
+  "passwordToolFiles": [
+    "^(WebBrowser|Chrome|Opera|Vault|Bullets|VNC|Mail)PassView", "^VaultPasswordView", "^(ChromePass|PasswordFox|mailpv|netpass|iepv|pspv|rdpv|Dialupass|SniffPass|WirelessKeyView|CredentialsFileView|EncryptedRegView|DataProtectionDecryptor)\\b",
+    "^(WebBrowserBookmarksView|BrowsingHistoryView|ChromeCookiesView)\\b", "^(lazagne|mimikatz|SharpChrom(e|ium)|SharpWeb|HackBrowserData)", "^Passwords?\\.exe$"
+  ],
+  "coverToolFiles": [
+    "^WindowsSecurity_(PIN|Password)", "^WindowsPassKey", "^PIN\\.exe$", "^WindVerify", "^SCHider", "^(Mouse|Banner)Hider", "^Hide(Mouse|Cursor)", "^phonelink(update|prompt)", "^open_phone_link"
+  ],
+  "defenderToolFiles": [
+    "^(DefenderControl|dControl|DefenderDT|defendnot)\\b", "^(Defender.?Remover|Disable.?(Windows.?)?Defender)"
+  ],
   "suspiciousDropFileNames": [
     "\\.(exe|msi|zip|bat|cmd|ps1|vbs|js|hta|lnk)$"
   ],

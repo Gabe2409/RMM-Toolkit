@@ -17,17 +17,19 @@
 param(
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$SavePicture = '',
-    [ValidateSet('Tools', 'Find', 'Story', 'Who', 'Log')][string]$PictureTab = 'Tools'
+    [ValidateSet('Tools', 'Find', 'Story', 'Who', 'Log', 'Settings')][string]$PictureTab = 'Tools'
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Data, System.Xml
-foreach ($m in 'Common', 'Report') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Report', 'JobFile') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+$configDir = Join-Path $PSScriptRoot 'config'
+. (Join-Path $PSScriptRoot 'ui\SettingsWindow.ps1')
 
 try {
     $xml = New-Object Xml.XmlDocument; $xml.Load((Join-Path $PSScriptRoot 'ui\MainWindow.xaml'))
     $win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xml))
-    $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $PSScriptRoot 'config')
+    $cfg = Import-ToolkitConfig -ConfigDir $configDir
 } catch {
     [void][Windows.MessageBox]::Show("The toolkit can't start:`n`n$($_.Exception.Message)`n`nCopy the whole toolkit folder again, or fix the file named above.", 'RMM Toolkit', 'OK', 'Error')
     exit 1
@@ -52,8 +54,8 @@ function New-Table([Collections.IDictionary]$Columns) {
     foreach ($c in $Columns.Keys) { [void]$t.Columns.Add($c, $Columns[$c]) }
     return ,$t
 }
-$tblTools = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Severity = [string]; Name = [string]; Why = [string]; Connects = [string]; Arrived = [string]; Items = [string]; Trusted = [bool] })
-$tblFind  = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Fix = [string]; Severity = [string]; Category = [string]; Title = [string]; Detail = [string] })
+$tblTools = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Severity = [string]; Name = [string]; Why = [string]; Connects = [string]; Arrived = [string]; Items = [string]; Trusted = [bool]; CanTrust = [bool]; CanBad = [bool]; Address = [string] })
+$tblFind  = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Fix = [string]; Severity = [string]; Category = [string]; Title = [string]; Detail = [string]; Mark = [string] })
 $tblWho   = New-Table ([ordered]@{ Start = [string]; Tool = [string]; Who = [string]; How = [string] })
 $tblTime  = New-Table ([ordered]@{ Time = [string]; Source = [string]; Message = [string]; User = [string]; Key = [bool] })
 $ui.LstTime.ItemsSource = $tblTime.DefaultView
@@ -98,27 +100,31 @@ function Show-Scan($r) {
     $live = @{}; foreach ($c in @($r.Connections)) { if ($c.State -eq 'Established') { $live[[string](Get-Prop $c 'Tool')] = $true } }
     $rows = [Collections.Generic.List[object]]::new()
     $row = {
-        param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted)
+        param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted, $address)
         if ($key -notmatch '^[\w.:*-]+$') { $can = $on = $false }      # a ticked key becomes part of a command line
         if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
         if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }
-        $rows.Add([pscustomobject]@{ On = $on; Can = $can; Key = $key; Severity = $sev; Name = $name; Why = $why; Connects = $connects; Arrived = $arrived; Items = $items; Trusted = $trusted })
+        $rows.Add([pscustomobject]@{ On = $on; Can = $can; Key = $key; Severity = $sev; Name = $name; Why = $why; Connects = $connects; Arrived = $arrived; Items = $items; Trusted = $trusted; Address = [string]$address })
     }
     foreach ($i in @($r.Instances)) {
         $f = @($r.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and "$($_.Detail)" -like "Client $($i.Id);*" })[0]
         $why = if ($f -and $f.Title -match '\((.+)\)$') { $Matches[1] } else { '' }
-        & $row "sc:$($i.Id)" $true (-not $i.Trusted) $(if ($f) { $f.Severity } else { 'High' }) "ScreenConnect client $($i.Id)" "$why$(if ($live.Count -and $live.Keys -match 'ScreenConnect') { '; connected right now' })" "$($i.CallbackHost):$($i.CallbackPort)" $(if ($f -and $f.Detail -match 'installed (\d{4}-\d\d-\d\d)') { $Matches[1] } else { 'unknown' }) $(if ($f) { $f.Detail } else { '' }) ([bool]$i.Trusted)
+        & $row "sc:$($i.Id)" $true (-not $i.Trusted) $(if ($f) { $f.Severity } else { 'High' }) "ScreenConnect client $($i.Id)" "$why$(if ($live.Count -and $live.Keys -match 'ScreenConnect') { '; connected right now' })" "$($i.CallbackHost):$($i.CallbackPort)" $(if ($f -and $f.Detail -match 'installed (\d{4}-\d\d-\d\d)') { $Matches[1] } else { 'unknown' }) $(if ($f) { $f.Detail } else { '' }) ([bool]$i.Trusted) (ConvertTo-HostEntry $i.CallbackHost)
     }
     foreach ($t in @($r.Tools)) {
         $can = [bool]$t.Removable
         # Pre-ticked only when something shows it was meant to go unnoticed. Everything else is the customer's call.
         $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -eq 'sc:*')
         $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
-        & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted)
+        & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted) $(if ($t.Controller) { Get-OwnRelay $t.Controller })
     }
     # Worst first; ScreenConnect before others of the same weight; removed ones last
     $rank = @{ High = 0; Medium = 1; Low = 2; Info = 3; Gone = 4 }
-    foreach ($x in ($rows | Sort-Object { $rank[[string]$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)) { [void]$tblTools.Rows.Add($x.On, $x.Can, $x.Key, $x.Severity, $x.Name, $x.Why, $x.Connects, $x.Arrived, $x.Items, $x.Trusted) }
+    foreach ($x in ($rows | Sort-Object { $rank[[string]$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)) {
+        # ScreenConnect is trusted by its address, the others as a tool; a relay that all customers of a tool share says nothing about an attacker
+        $isSc = $x.Key -like 'sc:*'; $known = if ($isSc) { [bool]$x.Address } else { [bool]($cfg.Signatures.vendors | Where-Object { $_.key -eq $x.Key -and $_.name -notmatch 'attacks|\bfake\b' }) }
+        [void]$tblTools.Rows.Add($x.On, $x.Can, $x.Key, $x.Severity, $x.Name, $x.Why, $x.Connects, $x.Arrived, $x.Items, $x.Trusted, ($known -and -not $x.Trusted -and $x.Severity -ne 'Gone'), ([bool]$x.Address -and -not $x.Trusted), $x.Address)
+    }
     foreach ($s in @($r.Sessions)) { [void]$tblWho.Rows.Add([string]$s.Start, [string]$s.Tool, $(if ($s.Who) { [string]$s.Who } else { 'not recorded' }), [string]$s.How) }
     $tblTime.Clear(); foreach ($x in @(Get-Prop $r 'Timeline')) { if ($x) { [void]$tblTime.Rows.Add([string]$x.Time, [string]$x.Source, [string]$x.Message, [string]$x.User, [bool]$x.Key) } }
     $story = @(Get-Prop $r 'Story' | Where-Object { $_ })
@@ -147,7 +153,7 @@ function Show-Findings($list) {
         $x = Get-FindingFix $f; $id = if ($x) { [string]$x.Id } else { '' }
         $can = $id -and $script:ticks.ContainsKey($id) -and $script:scan -and $r.Time -eq $script:scan.Time -and $done -notcontains $id
         $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id) { 'Put right' } else { '' }
-        [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'))
+        [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'), $(if (Get-Prop $f 'Fresh') { 'New since the last scan' } elseif (Get-Prop $f 'Told') { 'Known from the last scan' } else { '' }))
     } }
     foreach ($s in 'High', 'Medium', 'Low', 'Info') { $ui["Tgl$s"].Content = "$s $(@($tblFind.Rows | Where-Object { $_.Severity -eq $s }).Count)" }
     $isScan = $script:shown.Count -and $script:shown[0].Tool -eq 'Triage'
@@ -156,7 +162,8 @@ function Show-Findings($list) {
     if ($script:shown.Count) {
         $r = $script:shown[0]
         $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
-        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))"
+        $since = Get-Prop $r 'Since'
+        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })"
     } else { $ui.TxtShown.Text = 'No results yet' }
     $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. Ask the customer about the others.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
     $ui.BtnBack.Visibility = if ($script:shown.Count -and -not $isScan -and $script:scan) { 'Visible' } else { 'Collapsed' }
@@ -217,9 +224,9 @@ function Update-Window {
     $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
     $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
     $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
-    foreach ($b in 'BtnScan', 'BtnVerify') { $ui[$b].IsEnabled = -not $busy }
+    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings') { $ui[$b].IsEnabled = -not $busy }
     $ui.BtnScan.Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
-    foreach ($b in 'BtnReport', 'BtnCustomer') { $ui[$b].IsEnabled = [bool]$script:scan }
+    foreach ($b in 'BtnReport', 'BtnCustomer', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
     foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
     $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy
     # Ticks on the other tab must not go unnoticed
@@ -387,13 +394,56 @@ function Get-FixTitle([string]$Id) {
 function Open-CustomerLetter {
     # Written new each time, so it always covers the whole job. Explorer opens it in the user's own browser, not in one with administrator rights.
     $f = Join-Path (Split-Path -Parent $script:scan.SummaryPath) 'customer-letter.html'
-    [IO.File]::WriteAllText($f, (New-CustomerLetter -Results $script:results -Company (Import-CompanyInfo -ConfigDir (Join-Path $PSScriptRoot 'config'))), (New-Object Text.UTF8Encoding $true))
+    [IO.File]::WriteAllText($f, (New-CustomerLetter -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir)), (New-Object Text.UTF8Encoding $true))
     Start-Process explorer.exe -ArgumentList "`"$f`""
 }
 function Open-ReportFile([string]$Name) {
     $f = if ($script:scan) { Join-Path (Split-Path -Parent $script:scan.SummaryPath) $Name }
     if ($f -and (Test-Path -LiteralPath $f)) { Start-Process notepad.exe -ArgumentList "`"$f`"" } else { [void](Show-Message 'Scan first: there is no report yet.') }
 }
+function Save-JobFile {
+    $d = New-Object Microsoft.Win32.SaveFileDialog
+    $d.Title = 'Save job file'; $d.Filter = 'Zip file|*.zip'; $d.InitialDirectory = $PSScriptRoot; $d.FileName = "$env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd').zip"
+    if (-not $d.ShowDialog($win)) { return }
+    $r = New-JobFile -OutputRoot $OutputRoot -Path $d.FileName -Letter (New-CustomerLetter -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir))
+    Add-LogLine "Job file: $($d.FileName), $($r.Files) files, $($r.LeftOut) left out"
+    [void](Show-Message "Saved $($d.FileName).`n`nReports, letter, logs and saved registry entries of this job, $($r.Files) files.$(if ($r.LeftOut) { " $($r.LeftOut) removed programs and large files stay on this PC; not-included.txt lists them." })`n`nIt holds private details of the customer: keep it where you keep their other records.")
+}
+
+# ---------------------------------------------------------------------------
+# Settings: your company, what you trust, known-bad addresses
+# ---------------------------------------------------------------------------
+function Update-Settings([string]$What) {
+    $script:cfg = Import-ToolkitConfig -ConfigDir $configDir
+    Add-LogLine $What
+    if ($script:scan -and -not $script:run -and (Show-Message "$What`n`nThe list still shows the last scan. Scan again now?" 'YesNo' 'Question') -eq 'Yes') { Invoke-Step 'Scan' }
+}
+function Invoke-RowButton([string]$Tag, $Row) {
+    $s = Get-MySettings -ConfigDir $configDir
+    if ($Tag -eq 'trust') {
+        $isSc = $Row.Key -like 'sc:*'
+        $what = if ($isSc) { "Every ScreenConnect client that connects to $($Row.Address)" } else { "$($Row.Name)" }
+        if ((Show-Message "Does your company use this?`n`n$what will be reported as expected on every PC you check with this copy of the toolkit. Only do this if it is really yours: attackers use the same tools." 'YesNo' 'Warning') -ne 'Yes') { return }
+        if ($isSc) { $s.trustedTenantHosts = @($s.trustedTenantHosts) + $Row.Address; $s.knownBadHosts = @($s.knownBadHosts | Where-Object { $_ -ne $Row.Address }) } else { $s.trustedTools = @($s.trustedTools) + $Row.Key }
+        $note = "Trusted from now on: $(if ($isSc) { $Row.Address } else { $Row.Name })."
+    } else {
+        if ((Show-Message "Remember $($Row.Address) as an attacker's address?`n`nWhatever connects there will be reported as High on every PC you check with this copy of the toolkit." 'YesNo' 'Question') -ne 'Yes') { return }
+        $s.knownBadHosts = @(@($s.knownBadHosts) + $Row.Address | Select-Object -Unique)
+        $note = "Remembered as an attacker's address: $($Row.Address)."
+    }
+    $wrong = @(Test-MySettings $s); if ($wrong) { [void](Show-Message "$($wrong[0])." 'OK' 'Warning'); return }
+    Save-MySettings -ConfigDir $configDir -Settings $s
+    Update-Settings $note
+}
+function Save-WindowPicture($Window, $Root, [string]$Path) {
+    $Window.UpdateLayout(); $Window.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $scale = 2
+    $bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap(([int]($Root.ActualWidth * $scale)), ([int]($Root.ActualHeight * $scale)), (96 * $scale), (96 * $scale), [Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($Root)
+    $png = New-Object Windows.Media.Imaging.PngBitmapEncoder; $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $fs = [IO.File]::Create($Path); $png.Save($fs); $fs.Dispose()
+}
+
 function Stop-Scan {
     if (-not $script:run -or $script:run.Kind -ne 'Scan') { return }
     $script:run.Cancelled = $true; $script:queue.Clear()
@@ -409,6 +459,10 @@ $ui.BtnReport.Add_Click({ Invoke-Safely { Open-ReportFile 'incident-summary.txt'
 $ui.BtnCustomer.Add_Click({ Invoke-Safely { Open-CustomerLetter } })
 $ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-ReportFile 'abuse-report.txt' } })
 $ui.BtnUndo.Add_Click({ Invoke-Safely { Invoke-Step 'Undo' } })
+$ui.BtnJob.Add_Click({ Invoke-Safely { Save-JobFile } })
+$ui.BtnSettings.Add_Click({ Invoke-Safely { if (Show-SettingsWindow -Owner $win -ConfigDir $configDir -Vendors $cfg.Signatures.vendors) { Update-Settings 'Settings saved.' } } })
+$ui.LstTools.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] { param($s, $e)
+    $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Invoke-RowButton ([string]$b.Tag) $b.DataContext.Row } } })
 $ui.BtnBack.Add_Click({ Invoke-Safely { Show-Findings @($script:scan); Update-Window } })
 $ui.ChkAll.Add_Click({ Invoke-Safely { Update-TimeFilter } })
 $ui.BtnFolder.Add_Click({ Invoke-Safely {
@@ -465,15 +519,10 @@ Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors)
 Update-All
 
 if ($SavePicture) {
+    if ($PictureTab -eq 'Settings') { [void](Show-SettingsWindow -ConfigDir $configDir -Vendors $cfg.Signatures.vendors -SavePicture $SavePicture); exit 0 }
     $ui.Tabs.SelectedItem = $ui["Tab$PictureTab"]
     if ($PictureTab -eq 'Tools') { $ui.LstTools.SelectedIndex = 0 }
-    $win.Show(); $win.UpdateLayout()
-    $win.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-    $scale = 2; $root = $ui.Root
-    $bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap(([int]($root.ActualWidth * $scale)), ([int]($root.ActualHeight * $scale)), (96 * $scale), (96 * $scale), [Windows.Media.PixelFormats]::Pbgra32)
-    $bmp.Render($root)
-    $png = New-Object Windows.Media.Imaging.PngBitmapEncoder; $png.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
-    $fs = [IO.File]::Create($SavePicture); $png.Save($fs); $fs.Dispose()
+    $win.Show(); Save-WindowPicture $win $ui.Root $SavePicture
     $win.Close(); exit 0
 }
 $timer.Start()

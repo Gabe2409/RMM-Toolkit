@@ -113,7 +113,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -508,17 +508,131 @@ Assert-Equal (New-AbuseReport) '' 'abuse report: nothing to report'
 Import-Module (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -Force -DisableNameChecking
 $sample = { param($f) ConvertFrom-JsonText ([IO.File]::ReadAllText((Join-Path $root "tests\samples\$f"))) }
 $o = & $sample 'chrome-preferences.json'
-$x = @(ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions' 'settings') | Sort-Object Severity)
+$x = @(ConvertFrom-ChromiumExtensions (Get-Node $o 'extensions') | Sort-Object Severity)
+Assert-Equal @(ConvertFrom-ChromiumExtensions @{ opsettings = (Get-Node $o 'extensions' 'settings') }).Count 2 'browser: Opera keeps its extensions under another name'
 Assert-Equal (@($x | ForEach-Object { "$($_.Name)|$($_.From)|$($_.Severity)" }) -join ' / ') 'Google Translate|the store| / |a folder on this PC|Medium' 'browser: extensions, without the ones that are part of the browser'
 Assert-Equal "$($x[1].Path) $($x[1].Active) $($x[1].Added.ToUniversalTime().ToString('yyyy-MM-dd'))" 'C:\Users\Public\rmmtk-ext True 2026-12-25' 'browser: where it is and when it came'
 Assert-Equal (@(ConvertFrom-ChromiumNotifications (Get-Node $o 'profile' 'content_settings' 'exceptions' 'notifications')) | ForEach-Object { $_.Name }) 'https://alerts.example.test:443' 'browser: only sites that are allowed'
 $x = @(ConvertFrom-FirefoxExtensions (& $sample 'firefox-extensions.json'))
 Assert-Equal (@($x | ForEach-Object { "$($_.Name)|$($_.From)|$($_.Severity)" }) -join ' / ') 'uBlock Origin|the store| / PDF Helper|file:///C:/Users/Public/h.xpi|Medium' 'browser: Firefox, unsigned extension stands out'
 Assert-Equal "$(@(ConvertFrom-ChromiumExtensions $null).Count) $(@(ConvertFrom-ChromiumNotifications $null).Count) $(@(ConvertFrom-FirefoxExtensions $null).Count) $(Get-Node @{ a = 1 } 'a' 'b')" '0 0 0 ' 'browser: missing parts are fine'
+$js = '{"a":{"x":{"s":1},"b":"}{\"1"},"p":{"n":{"https://a.test,*":{"m":"1","s":1, "t":[1,{"s":1}]},"q\u002Ar":{"s" : 1}},"n2":{"s":1}}}'
+Assert-Equal (Edit-JsonNumber $js 'p', 'n', 'https://a.test,*', 's' '1' '2') $js.Replace('"m":"1","s":1', '"m":"1","s":2') 'browser: changes one number and nothing else'
+Assert-Equal (Edit-JsonNumber $js 'p', 'n', 'q*r', 's' '1' '2') $js.Replace('"s" : 1', '"s" : 2') 'browser: escaped names and spaces'
+foreach ($x in @('p', 'n', 'https://b.test,*', 's'), @('p', 'n'), @('a', 'b'), @('a', 'b', 's'), @('P', 'n', 'https://a.test,*', 's')) { Assert-Equal (Edit-JsonNumber $js $x '1' '2') $null "browser: nothing to change at $($x -join '.')" }
+Assert-Equal (Edit-JsonNumber $js 'p', 'n', 'https://a.test,*', 's' '2' '1') $null 'browser: another value than expected is left alone'
+foreach ($x in '', '[]', '{', '{"p":', '{"p":{"n":{"https://a.test,*":{"s":1') { Assert-Equal (Edit-JsonNumber $x 'p', 'n', 'z', 's' '1' '2') $null "browser: broken settings '$x'" }
+$big = '{"x":{' + ((1..20000 | ForEach-Object { "`"k$_`":{`"v`":[$_,{`"s`":1}]}" }) -join ',') + '},"p":{"s":1}}'; $sw = [Diagnostics.Stopwatch]::StartNew()
+Assert-Equal "$((Edit-JsonNumber $big 'p', 's' '1' '2').EndsWith('"p":{"s":2}}')) $($sw.Elapsed.TotalSeconds -lt 5)" 'True True' 'browser: large settings are quick'
+$ud = 'C:\Users\Pat\AppData\Local\Google\Chrome\User Data'
+$n = New-BrowserItem -Kind 'notifications' -Id 'https://a.test,*' -Name 'https://a.test'; $n.Browser = 'Chrome'; $n.Root = $ud; $n.File = "$ud\Default\Preferences"
+Assert-Equal "$((New-NotifyFix $n).Kind) $((New-NotifyFix $n).On)" 'Notify False' 'browser: fix for a site'
+$n.File = "$ud\Default\Secure Preferences"; Assert-Equal (New-NotifyFix $n) $null 'browser: only in the file that holds permissions'
 $reg = @{ 'HKLM\SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install' = @{ '1' = 'https://x.test/a.xpi' }; 'HKLM\SOFTWARE\Policies\Mozilla\Firefox\Homepage' = @{ URL = 'http://x.test'; Locked = 1 } }
 Assert-Equal (& $sum (Get-BrowserPolicyFindings -Read $read -Hive HKLM)) 'Medium: Firefox installs an extension by itself: https://x.test/a.xpi (all users) / Medium: Firefox has a fixed start page: http://x.test (all users)' 'policies: Firefox'
 $fin = & $res 'Triage' 60 'Red' $false @(); $fin | Add-Member Findings @([pscustomobject]@{ Fix = [pscustomobject]@{ Id = $fx; Final = $true } })
 $g = Get-ToolkitGuide -Results @($fin, $pFx, $rFx) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
 Assert-Equal "$(@($g.Fixed | Where-Object { $_ }).Count) $($g.Cleaned)" "0 $fx" 'guide: a final fix is done but not offered for undo'
+
+# 33. Programs that ran and are gone, and what is new since the last scan
+Import-Module (Join-Path $root 'lib\RMMToolkit.History.psm1') -Force -DisableNameChecking
+$t0 = [datetime]'2026-12-20 14:00'; $ftime = { param($t) [BitConverter]::GetBytes([long]$t.ToFileTime()) }
+[byte[]]$data = @(0) * 60 + (& $ftime $t0) + @(0, 0, 0, 0)
+$x = ConvertFrom-UserAssist '{7P5N40RS-N0SO-4OSP-874N-P0S2R0O9SN8R}\GrnzIvrjre\GrnzIvrjre.rkr' $data
+Assert-Equal "$($x.Path) $($x.Time.ToString('HH:mm'))" 'C:\Program Files (x86)\TeamViewer\TeamViewer.exe 14:00' 'ran: UserAssist, moved letters, known folder and time'
+Assert-Equal (@(ConvertFrom-UserAssist 'HRZR_PGYFRFFVBA' $data).Count) 0 'ran: UserAssist bookkeeping is no program'
+$rr = { param($p, $t, $s, $prod = '', $comp = '') New-RunRecord $p $t $(if ($s -ne 'Prefetch') { 'Pat' } else { '' }) $s $prod $comp }
+$dl = 'C:\Users\Pat\Downloads'
+$runs = @(Merge-ProgramRuns @((& $rr "$dl\AnyDesk.exe" $t0 'bam'), (& $rr "$dl\anydesk.exe" $null 'MuiCache' 'AnyDesk' 'AnyDesk Software GmbH'), (& $rr 'ANYDESK.EXE' $t0.AddMinutes(5) 'Prefetch'), (& $rr 'WEBBROWSERPASSVIEW.EXE' $t0 'Prefetch'),
+    (& $rr "$dl\Party_Invitation.exe" $t0 'bam'), (& $rr "$dl\notes.exe" $t0 'MuiCache' 'AnyDesk' 'AnyDesk Software GmbH'), (& $rr 'C:\Windows\notepad.exe' $t0 'bam'), (& $rr 'C:\Program Files\TeamViewer\TeamViewer.exe' $t0 'bam'), (& $rr "$dl\supremo.exe" $t0.AddDays(-90) 'bam')))
+Assert-Equal "$($runs.Count) $(@($runs | Where-Object { $_.Name -eq 'AnyDesk.exe' }).Count) $($runs[0].Time.ToString('HH:mm')) $($runs[0].Users) $($runs[0].Company)" '7 1 14:05 Pat AnyDesk Software GmbH' 'ran: one line per program, newest time'
+$gone = { param($p) $p -like '*TeamViewer*' }
+$v = @(Get-RunVerdicts -Runs $runs -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0.AddDays(-14) -Exists $gone)
+Assert-Equal ((@($v | Where-Object Severity | ForEach-Object { "$($_.Severity) $($_.Category) $($_.Name)" }) | Sort-Object) -join ' / ') 'High Ran earlier notes.exe / High Snooping WEBBROWSERPASSVIEW.EXE / Low Ran earlier AnyDesk.exe / Medium Download Party_Invitation.exe' 'ran: password reader, renamed tool, deleted tool, deleted bait; nothing about notepad'
+Assert-Equal (@($v | Where-Object { -not $_.Severity } | ForEach-Object { "$($_.Name) $($_.Source)" }) -join ',') 'TeamViewer.exe Remote tool run' 'ran: a tool that is still there only goes to the timeline'
+Assert-Equal (@(Get-RunVerdicts -Runs $runs -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0.AddDays(-14) -Exists $gone -Present 'anydesk' | Where-Object Severity | Where-Object Tool).Count) 0 'ran: tools found or removed by the toolkit are no news'
+Assert-Equal (@(Get-RunVerdicts -Runs @(Merge-ProgramRuns @((& $rr 'C:\x\level.exe' $t0 'MuiCache' 'Level Editor' 'Some Games Ltd'))) -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0.AddDays(-1) -Exists { $false }).Count) 0 'ran: another maker''s program with the same file name'
+Assert-Equal "$(@(Merge-ProgramRuns $null).Count) $(@(Get-RunVerdicts -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0).Count)" '0 0' 'ran: nothing recorded'
+foreach ($n in 'WindowsSecurity_PIN.exe', 'HideCursor.exe', 'ChromePass.exe', 'dControl.exe', 'HideUL.exe', 'mimikatz.exe', 'Passwords.EXE') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $true "helper: $n" }
+foreach ($n in 'WindowsUpdateAssistant.exe', 'Shipping.exe', 'PinPoint.exe', 'Defender.exe', 'netplwiz.exe', 'SecurityHealthSystray.exe', 'PasswordManager.exe', 'KeePass.exe') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $false "helper: not $n" }
+foreach ($x in @('VIP_ECARD_INVITATION_rmm_v2.5.0.67_oid123.exe', 'msp360'), @('RMM.Agent.Launcher.exe', 'msp360'), @('FaronicsDeployAgent.exe', 'faronics')) { Assert-Equal (Find-RmmVendor -Signatures $cfg.Index -Text $x[0] -Field processes).key $x[1] "signature: $($x[0])" }
+Assert-Equal ([bool](Find-RmmVendor -Signatures $cfg.Index -Text 'MSP360 Online Backup' -Field names)) $false 'signature: MSP360 backup is no remote tool'
+
+$mk = { param($sev, $cat, $title, [switch]$Past) New-Finding -Severity $sev -Category $cat -Title $title -Past:$Past }
+$old = [pscustomobject]@{ Time = $t0.ToString('o'); Findings = @((& $mk High 'Typed command' 'Entered 2026-12-20 13:59: x'), (& $mk High 'Remote tool' 'AnyDesk: running'), (& $mk Info 'Sessions' 'x')) }
+$now = @((& $mk High 'Typed command' 'Entered 2026-12-20 13:59: x' -Past), (& $mk Medium 'Startup' 'Startup entry new'), (& $mk Info 'New program' 'y'))
+$c = Compare-WithEarlierScan -Findings $now -Earlier $old
+Assert-Equal "$($c.Fresh) $($c.Gone) $(@($now | ForEach-Object { "$($_.Fresh)/$($_.Told)" }) -join ' ')" '1 1 False/True True/False False/False' 'compare: new, gone, and told before'
+$old | Add-Member Parts @('Files', 'Browser'); $old.Findings = @((& $mk Low 'Browser' 'site'), (& $mk High 'Hiding' 'tool'), (& $mk Medium 'Startup' 'entry'))
+$now = @((& $mk High 'Protection' 'off'), (& $mk Low 'Not checked' 'x')); $c = Compare-WithEarlierScan -Findings $now -Earlier $old -Parts @()
+Assert-Equal "$($c.Fresh) $($c.Gone)" '1 1' 'compare: a fast scan does not call things gone that it did not look for'
+$old.Parts = @(); $old.Findings = @(); $now = @((& $mk Low 'Browser' 'site'), (& $mk High 'Hiding' 'tool'), (& $mk Medium 'Startup' 'entry')); $c = Compare-WithEarlierScan -Findings $now -Earlier $old
+Assert-Equal "$($c.Fresh) $($c.Gone)" '1 0' 'compare: and what it did not look for is not new in the next scan'
+$now = @((& $mk High 'Typed command' 'z' -Past)); $c = Compare-WithEarlierScan -Findings $now
+Assert-Equal "$([bool]$c) $($now[0].Fresh) $($now[0].Told)" 'False False False' 'compare: first scan'
+
+# 34. Your own settings: kept apart from the toolkit's files
+$cd = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-my-$([guid]::NewGuid().ToString('N'))"; Copy-Item (Join-Path $root 'config') $cd -Recurse
+Assert-Equal "$(@((Get-MySettings -ConfigDir $cd).trustedTools).Count) $((Get-MySettings -ConfigDir $cd).company.name)" '0 ' 'settings: none yet'
+foreach ($x in @(' https://Help.My-Msp.com:8040/x?y ', 'help.my-msp.com'), @('*.my-msp.com', '*.my-msp.com'), @('203.0.113.9:8041', '203.0.113.9')) { Assert-Equal (ConvertTo-HostEntry $x[0]) $x[1] "settings: reads '$($x[0])'" }
+foreach ($x in 'help.my-msp.com', '*.my-msp.com', '*.support.my-msp.co.uk', '203.0.113.9', 'my-msp.screenconnect.com', 'instance-abc123-relay.screenconnect.com') { Assert-Equal (Test-HostEntry $x -Trusted) '' "settings: may trust $x" }
+foreach ($x in '*', '*.com', '*.co.uk', '*.screenconnect.com', 'screenconnect.com', '*.duckdns.org', 'help', 'help.*.com', 'a b.com', '-x.com', '300.1.1.1', '.*', 'my-msp.com|evil', '') { Assert-Equal ([bool](Test-HostEntry $x -Trusted)) $true "settings: may not trust '$x'" }
+Assert-Equal "$([bool](Test-HostEntry '*.evil.example')) $([bool](Test-HostEntry 'anydesk.com')) $([bool](Test-HostEntry 'relay.evil.example'))" 'True True False' 'settings: known-bad names one address'
+foreach ($x in @('Account: pat@home.example', ''), @('pat@home.example', ''), @('relay-1a2b.net.anydesk.com', ''), @('wss://mesh.evil.example:443/agent.ashx', 'mesh.evil.example'), @('', '')) { Assert-Equal (Get-OwnRelay $x[0]) $x[1] "settings: address behind '$($x[0])'" }
+$my = New-MySettings; $my.company.name = "K$([char]0xF6)nig IT"; $my.trustedTenantHosts = @('help.my-msp.com'); $my.trustedTools = @('teamviewer'); $my.knownBadHosts = @('evil.example')
+Save-MySettings -ConfigDir $cd -Settings $my
+$c2 = Import-ToolkitConfig -ConfigDir $cd
+Assert-Equal "$((Import-CompanyInfo -ConfigDir $cd).name) $($c2.Watchlist.trustedTools -contains 'teamviewer') $(Test-HostListed 'help.my-msp.com' $c2.Watchlist.trustedTenantHosts -Trusted)" "K$([char]0xF6)nig IT True True" 'settings: saved, read and used'
+Assert-Equal "$(Test-HostListed 'evil.example' $c2.Watchlist.knownBadHosts) $(Test-HostListed 'not-evil.example' $c2.Watchlist.knownBadHosts) $(Test-HostListed 'evilXexample' $c2.Watchlist.knownBadHosts)" 'True False False' 'settings: a known-bad address matches only itself'
+Assert-Equal (@(Get-ChildItem $cd -Filter '*.tmp').Count) 0 'settings: no half file left'
+$my.knownBadHosts = @('help.my-msp.com'); Assert-Equal (@(Test-MySettings $my) -match 'both lists').Count 1 'settings: an address can''t be yours and an attacker''s'
+'{ "trustedTools": [ "nonsense" ] }' | Set-Content (Join-Path $cd 'my-settings.json')
+Assert-Equal $(try { [void](Import-ToolkitConfig -ConfigDir $cd); 'no error' } catch { $_.Exception.Message -match 'nonsense' }) $true 'settings: unknown tool is reported'
+'{ broken' | Set-Content (Join-Path $cd 'my-settings.json')
+Assert-Equal $(try { [void](Import-ToolkitConfig -ConfigDir $cd); 'no error' } catch { $_.Exception.Message -match 'my-settings\.json' }) $true 'settings: a broken file is reported'
+Remove-Item -LiteralPath $cd -Recurse -Force
+
+# 35. Job file
+Import-Module (Join-Path $root 'lib\RMMToolkit.JobFile.psm1') -Force -DisableNameChecking
+foreach ($x in 'incident-summary.txt', 'evidence\registry.reg', 'customer-letter.html', 'findings.csv', 'result.json') { Assert-Equal (Test-JobFileContent $x 100) $true "job file: with $x" }
+foreach ($x in 'evidence\removed-files\Party.exe', 'evidence/removed-files/data.txt', 'evidence\program-folders.zip', 'x.ps1', 'x.lnk') { Assert-Equal (Test-JobFileContent $x 100) $false "job file: without $x" }
+Assert-Equal (Test-JobFileContent 'big.txt' 90MB) $false 'job file: no huge files'
+$jr = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-job-$([guid]::NewGuid().ToString('N'))"; $pc = $env:COMPUTERNAME; if (-not $pc) { $env:COMPUTERNAME = 'TESTPC' }
+foreach ($x in @('a_triage_1', 0, $env:COMPUTERNAME), @('a_cleanup_2', -1, $env:COMPUTERNAME), @('a_triage_0', -30, $env:COMPUTERNAME), @('b_triage_1', 0, 'OTHER')) {
+    [void](New-Item -ItemType Directory (Join-Path $jr "$($x[0])/evidence/removed-files") -Force)
+    @{ Computer = $x[2]; Time = (Get-Date).AddDays($x[1]).ToString('o') } | ConvertTo-Json | Set-Content (Join-Path $jr "$($x[0])/result.json")
+    'MZ' | Set-Content (Join-Path $jr "$($x[0])/evidence/removed-files/bad.exe"); 'reg' | Set-Content (Join-Path $jr "$($x[0])/evidence/x.reg")
+}
+$zf = Join-Path $jr 'job.zip'; $r = New-JobFile -OutputRoot $jr -Path $zf -Letter '<p>Hello</p>'
+$z = [IO.Compression.ZipFile]::OpenRead($zf)
+Assert-Equal ((@($z.Entries | ForEach-Object { $_.FullName }) | Sort-Object) -join ' ') 'a_cleanup_2/evidence/x.reg a_cleanup_2/result.json a_triage_1/evidence/x.reg a_triage_1/result.json checksums.txt customer-letter.html not-included.txt' 'job file: this PC, this job, no programs'
+$read = { param($n) $s = $z.GetEntry($n).Open(); $m = New-Object IO.MemoryStream; $s.CopyTo($m); $s.Dispose(); , $m.ToArray() }
+$lines = [Text.Encoding]::UTF8.GetString((& $read 'checksums.txt')) -split '\r?\n' | Where-Object { $_ -match '^[0-9a-f]{64}  ' }
+$h = [Security.Cryptography.SHA256]::Create()
+Assert-Equal "$(@($lines).Count) $(@($lines | Where-Object { $a, $b = $_ -split '  ', 2; $a -eq ([BitConverter]::ToString($h.ComputeHash((& $read $b))) -replace '-', '') }).Count)" '6 6' 'job file: every checksum is right'
+Assert-Equal "$($r.Files) $($r.LeftOut) $([Text.Encoding]::UTF8.GetString((& $read 'not-included.txt')) -match 'a_triage_1/evidence/removed-files/bad\.exe')" '4 2 True' 'job file: says what stayed behind'
+$z.Dispose(); [void](New-JobFile -OutputRoot $jr -Path $zf); Assert-Equal "$(Test-Path $zf) $(Test-Path "$zf.tmp")" 'True False' 'job file: replaces an older one'
+$none = Join-Path $jr 'none'; [void](New-Item -ItemType Directory $none); Assert-Equal $(try { [void](New-JobFile -OutputRoot $none -Path (Join-Path $jr 'n.zip')); 'no error' } catch { $_.Exception.Message }) 'There are no results on this PC yet.' 'job file: nothing to save'
+Remove-Item -LiteralPath $jr -Recurse -Force; $env:COMPUTERNAME = $pc
+
+# 36. An older Defender (Windows 10 1809) that lacks some of its answers must not hide the rest
+function global:Get-MpComputerStatus { [CmdletBinding()] param() [pscustomobject]@{ AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $false } }
+function global:Get-MpPreference { [CmdletBinding()] param() [pscustomobject]@{ ExclusionPath = 'C:\bad'; ExclusionExtension = $null } }
+$s = Get-DefenderStatus
+Assert-Equal "$($s.Available) $($s.AMRunningMode) $($s.RealTimeProtectionEnabled) $($s.ExclusionPath -contains 'C:\bad') $($null -eq $s.IsTamperProtected) $($s.Error)" 'True Normal False True True ' 'defender: an older version is read as far as it goes'
+function global:Get-MpComputerStatus { [CmdletBinding()] param() throw 'busy' }
+$s = Get-DefenderStatus
+Assert-Equal "$($s.Available) $($s.ExclusionPath -contains 'C:\bad') $($s.Error)" 'False True busy' 'defender: exclusions are known even if the rest is not'
+# It doesn't answer while it updates itself: the registry has the exclusions too
+$x = @{ 'SYSTEM\CurrentControlSet\Services\WinDefend' = @{ Start = 2 }; 'SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths' = @{ 'C:\Bad' = 0; 'C:\other' = 0 } }
+$ask = { param($p) $a = Get-DefenderExclusions $p -Read { param($k) $x[$k] }; "$($a.InCharge) $($a.ExclusionPath -join ',') $(@($a.ExclusionProcess).Count)" }
+Assert-Equal (& $ask $null) 'True C:\Bad,C:\other 0' 'defender: no answer, exclusions from the registry'
+Assert-Equal (& $ask ([pscustomobject]@{ ExclusionPath = 'c:\OTHER', 'C:\new'; ExclusionProcess = 'N/A: Must be administrator' })).ToLower() 'true c:\bad,c:\new,c:\other 0' 'defender: both together, each once'
+$x['SYSTEM\CurrentControlSet\Services\WinDefend'] = @{ Start = 3 }
+Assert-Equal (& $ask $null) 'False  0' 'defender: another antivirus is in charge, its old exclusions do nothing'
+Remove-Item Function:\Get-MpComputerStatus, Function:\Get-MpPreference
+
+# 37. The window on .NET 4.7.2: this attribute on a TextBox stops the whole layout from loading there; in a style it is fine
+foreach ($f in (Get-ChildItem (Join-Path $root 'ui') -Filter *.xaml)) { Assert-Equal ([regex]::Matches((Get-Content -Raw $f.FullName), '<TextBox[^>]* IsReadOnly=').Count) 0 "layout loads on .NET 4.7.2: $($f.Name)" }
 
 if ($fail) { Write-Host "`n$fail test(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
