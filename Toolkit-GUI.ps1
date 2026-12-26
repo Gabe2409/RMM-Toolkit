@@ -43,7 +43,7 @@ $script:queue = [Collections.Generic.Queue[object]]::new()   # what runs after i
 $script:loading = $false
 $script:ticks = @{}                                          # findings to put right: fix id -> ticked
 $script:blocks = @{}                                         # tools that can be kept from starting again: key -> fix id
-$exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
+$exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 17 = 'no scanner of Microsoft can be used here. If another virus protection is in charge, scan with that one, or put msert.exe (Microsoft Safety Scanner) next to Launch.bat'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
 $tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
 
@@ -69,15 +69,6 @@ function Add-LogLine([string]$Text) { $ui.TxtLog.AppendText("$(Get-Date -Format 
 function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') { [Windows.MessageBox]::Show($win, $Text, 'RMM Toolkit', $Buttons, $Icon) }
 function Invoke-Safely([scriptblock]$Action) { try { & $Action } catch { Add-LogLine "ERROR: $($_.Exception.Message)"; $ui.Tabs.SelectedItem = $ui.TabLog } }
 
-function Get-OnlineAdapters {
-    # Online = an adapter that is up and has a gateway (Wi-Fi, cable, phone, VPN). If that can't be read, say so rather than guess.
-    try {
-        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-            if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
-            if (@($n.GetIPProperties().GatewayAddresses | Where-Object { $_.Address -and "$($_.Address)" -notin '0.0.0.0', '::' }).Count) { $n.Name }
-        }
-    } catch { 'unknown (the network could not be checked)' }
-}
 
 function Get-Ticked {
     $tools = @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { [string]$_.Key })
@@ -171,7 +162,7 @@ function Show-Findings($list) {
     $ui.TglInfo.IsChecked = -not $isScan; $ui.TglLow.IsChecked = -not $isScan; $ui.TglHigh.IsChecked = $true; $ui.TglMedium.IsChecked = $true
     if ($script:shown.Count) {
         $r = $script:shown[0]
-        $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
+        $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.Tool -eq 'Scanner') { 'Second opinion' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
         $since = Get-Prop $r 'Since'
         $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })"
     } else { $ui.TxtShown.Text = 'No results yet' }
@@ -229,13 +220,13 @@ function Update-Window {
     $ui.Busy.Visibility = if ($busy) { 'Visible' } else { 'Collapsed' }
     $ui.Options.Visibility = if ($busy -or $g.Action -ne 'Scan') { 'Collapsed' } else { 'Visible' }
     $ui.BtnMain.Content = if ($busy) { 'Cancel' } else { $g.Label }
-    $ui.BtnMain.Visibility = if (($busy -and $script:run.Kind -ne 'Scan') -or (-not $busy -and -not $g.Action)) { 'Collapsed' } else { 'Visible' }
+    $ui.BtnMain.Visibility = if (($busy -and $script:run.Kind -notin 'Scan', 'Scanner') -or (-not $busy -and -not $g.Action)) { 'Collapsed' } else { 'Visible' }
     $ui.BtnMain.Background = & $brush $(if ($busy) { '#5A6478' } elseif ($g.Action -eq 'Cleanup') { '#C0262D' } else { '#1F4FCC' })
     $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
     $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
     $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
-    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings') { $ui[$b].IsEnabled = -not $busy }
-    $ui.BtnScan.Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
+    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond') { $ui[$b].IsEnabled = -not $busy }
+    foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnReport', 'BtnCustomer', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
     foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
     $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy
@@ -311,7 +302,7 @@ function Complete-Run {
     $code = $j.Process.ExitCode; $j.Process.Dispose()
     Remove-Item -LiteralPath $j.Progress -Force -ErrorAction SilentlyContinue
     $script:run = $null
-    $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify'; Undo = 'Undo' }[$j.Kind]
+    $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify'; Undo = 'Undo'; Scanner = 'Scanner' }[$j.Kind]
     $r = @(Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq $tool -and [datetime]$_.Time -ge $j.Started.AddSeconds(-1) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
     if ($r) { $script:batch += $r; Add-LogLine "Finished: $($r.NextStep)" }
     elseif (-not $j.Cancelled) {
@@ -385,6 +376,12 @@ function Invoke-Step([string]$Action) {
             if ($fixes) { Add-Job 'Verify' 5 'Checking the fixes' 'Changes nothing.' 'RMM-Fix.ps1' "-VerifyOnly -Id $($fixes -join ',')" }
             Start-Next
         }
+        'Scanner' {
+            $a = Show-Message "Let a virus scanner from Microsoft look over this PC as well?`n`nYes: quick scan, some minutes. No: every file, can take hours.`n`nMicrosoft Defender removes what it finds, as always. If another virus protection is in charge here, put msert.exe (Microsoft Safety Scanner) next to Launch.bat first." 'YesNoCancel' 'Question'
+            if ($a -notin 'Yes', 'No') { return }
+            Add-Job 'Scanner' $script:guide.Step 'Getting a second opinion' $(if ($a -eq 'Yes') { 'Microsoft''s scanner looks where malware usually sits. You can keep working.' } else { 'Microsoft''s scanner looks at every file. That can take hours; leave the PC on.' }) 'Second-Opinion.ps1' "-Scan $(if ($a -eq 'Yes') { 'Quick' } else { 'Full' })"
+            Start-Next
+        }
         'Undo' {
             $keys = @($script:guide.Fixed); $names = @($keys | Select-Object -First 18 | ForEach-Object { "  $(Get-FixTitle $_)" })
             if (-not $keys -or (Show-Message "Put these back as they were before the fix?`n`n$($names -join "`n")$(if ($keys.Count -gt 18) { "`n  and $($keys.Count - 18) more" })" 'OKCancel' 'Warning') -ne 'OK') { return }
@@ -456,9 +453,10 @@ function Save-WindowPicture($Window, $Root, [string]$Path) {
 }
 
 function Stop-Scan {
-    if (-not $script:run -or $script:run.Kind -ne 'Scan') { return }
+    if (-not $script:run -or $script:run.Kind -notin 'Scan', 'Scanner') { return }
     $script:run.Cancelled = $true; $script:queue.Clear()
     & "$env:SystemRoot\System32\taskkill.exe" /PID $script:run.Process.Id /T /F *> $null
+    if ($script:run.Kind -eq 'Scanner') { Import-Module (Join-Path $PSScriptRoot 'lib\RMMToolkit.Scanner.psm1') -DisableNameChecking; $f = Find-DefenderTool; if ($f) { Start-Process $f -ArgumentList '-Scan -Cancel' -WindowStyle Hidden } }
     Add-LogLine 'Scan cancelled.'
 }
 
@@ -466,6 +464,7 @@ $ui.BtnMain.Add_Click({ Invoke-Safely { if ($script:run) { Stop-Scan } else { In
 $ui.BtnAlso.Add_Click({ Invoke-Safely { Invoke-Step $script:guide.Also } })
 $ui.BtnScan.Add_Click({ Invoke-Safely { Invoke-Step 'Scan' } })
 $ui.BtnVerify.Add_Click({ Invoke-Safely { Invoke-Step 'Verify' } })
+$ui.BtnSecond.Add_Click({ Invoke-Safely { Invoke-Step 'Scanner' } })
 $ui.BtnReport.Add_Click({ Invoke-Safely { Open-ReportFile 'incident-summary.txt' } })
 $ui.BtnCustomer.Add_Click({ Invoke-Safely { Open-CustomerLetter } })
 $ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-ReportFile 'abuse-report.txt' } })

@@ -21,7 +21,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-build-$([guid]::NewGuid().To
 $dir = Join-Path $work 'RMM-Toolkit'
 try {
     New-Item -ItemType Directory $dir -Force | Out-Null
-    foreach ($x in 'Launch.bat', 'Toolkit-GUI.ps1', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'RMM-Fix.ps1', 'ScreenConnect-Cleanup.ps1', 'Get-InstalledPrograms.ps1', 'README.md', 'CHANGELOG.md', 'NOTICE', 'lib', 'ui', 'config', 'licenses', 'docs') {
+    foreach ($x in 'Launch.bat', 'Toolkit-GUI.ps1', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'RMM-Fix.ps1', 'Second-Opinion.ps1', 'ScreenConnect-Cleanup.ps1', 'Get-InstalledPrograms.ps1', 'README.md', 'CHANGELOG.md', 'NOTICE', 'lib', 'ui', 'config', 'licenses', 'docs') {
         Copy-Item -LiteralPath (Join-Path $root $x) -Destination $dir -Recurse
     }
     # Somebody's own settings are never part of the download: copied over an older version it must not replace theirs

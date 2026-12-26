@@ -252,6 +252,10 @@ if ($rules) {
     foreach ($x in $rules.Others) { Add-Finding $x.Severity 'Program rules' $x.Title $x.Detail -Fix $x.Fix }
 }
 
+# What Microsoft's scanner said about this PC lately (Second-Opinion.ps1)
+$opinion = Get-ScannerSummary -Results $earlier
+if ($opinion) { Add-Finding $(if ($opinion.Verdict -eq 'Red') { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($opinion.Verdict -eq 'Red') { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
+
 # Remote access that is part of Windows
 foreach ($b in $d['BuiltIn']) { Add-Finding $b.Severity 'Windows remote access' $b.Title $b.Detail -Fix $b.Fix }
 

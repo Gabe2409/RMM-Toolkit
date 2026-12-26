@@ -949,6 +949,16 @@ function Test-NetworkEventTrigger {
     return $Subscription -match 'Microsoft-Windows-(NetworkProfile|NCSI|WLAN-AutoConfig|Dhcp)'
 }
 
+function Get-OnlineAdapters {
+    # Online = an adapter that is up and has a gateway (Wi-Fi, cable, phone, VPN). If that can't be read, say so rather than guess.
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
+            if (@($n.GetIPProperties().GatewayAddresses | Where-Object { $_.Address -and "$($_.Address)" -notin '0.0.0.0', '::' }).Count) { $n.Name }
+        }
+    } catch { 'unknown (the network could not be checked)' }
+}
+
 function Get-NetworkTriggeredServices {
     # Services Windows starts when the PC gets an IP address (SERVICE_TRIGGER_TYPE_IP_ADDRESS_AVAILABILITY = 2)
     $root = 'SYSTEM\CurrentControlSet\Services'
@@ -1444,7 +1454,7 @@ function Write-VerificationReport {
 function Write-ToolkitResult {
     param(
         [Parameter(Mandatory)][string]$Folder,
-        [Parameter(Mandatory)][ValidateSet('Triage','Cleanup','Verify','Undo')][string]$Tool,
+        [Parameter(Mandatory)][ValidateSet('Triage','Cleanup','Verify','Undo','Scanner')][string]$Tool,
         [int]$ExitCode,
         [Parameter(Mandatory)][ValidateSet('Red','Amber','Green')][string]$Verdict,
         [bool]$DryRun = $false,
