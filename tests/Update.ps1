@@ -119,10 +119,17 @@ if ([version]$latest -lt [version]'2.5.0') { Check ($code -eq 1 -and $said -matc
 else { Check ($code -eq 0 -and (Get-FileList $stick).Version -eq $latest -and -not @(Test-ToolkitFiles $stick).Count) "installs version $latest from there" }
 
 Write-Host "`n--- With the window ---"
+function Save-Screen([string]$Name) {
+    if (-not $env:RMMTK_SHOTS) { return }
+    New-Item -ItemType Directory $env:RMMTK_SHOTS -Force | Out-Null; Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $a = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $a.Width, $a.Height
+    $g = [Drawing.Graphics]::FromImage($b); try { $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$env:RMMTK_SHOTS\$Name.png") } catch { Write-Host "  no picture: $($_.Exception.Message)" } finally { $g.Dispose(); $b.Dispose() }
+}
 New-Stick; Copy-Item "$source\tests" $stick -Recurse; $root = $stick; $out = "$work\window"; $new = $null
 Use-Window $out -More "-UpdateSource $url" {
     for ($i = 0; $i -lt 60 -and (& $text 'BtnUpdate') -ne 'Get version 9.9.0'; $i++) { Start-Sleep -Milliseconds 500 }
     Check ((& $text 'BtnUpdate') -eq 'Get version 9.9.0') "window: offers the new version ($(& $text 'BtnUpdate'))"
+    Save-Screen 'update-offered'
     & $click 'BtnUpdate'; Check (& $answer 7) 'window: asks first'; Start-Sleep 1; Check ((Get-FileList $stick).Version -eq '9.8.0') 'window: No changes nothing'
     & $click 'BtnUpdate'; [void](& $answer 6)
     for ($i = 0; $i -lt 180 -and -not $script:new; $i++) { Start-Sleep -Milliseconds 500; $script:new = [Rmmtk.El]::Root().Find('name', "RMM Toolkit 9.9.0 - $env:COMPUTERNAME", $true) }
@@ -130,6 +137,7 @@ Use-Window $out -More "-UpdateSource $url" {
     if ($script:new) {
         $box = $null; for ($i = 0; $i -lt 40 -and -not $box; $i++) { Start-Sleep -Milliseconds 300; $box = $script:new.Find('class', '#32770') }
         $words = if ($box) { @($box.All($false) | ForEach-Object { $_.Name }) -join ' ' }
+        Save-Screen 'update-done'
         Check ($words -match '(?s)Version 9\.9\.0 is installed.+Headline of the test' -and $words -notmatch 'Older') "window: says what is new ($($words -replace '\s+', ' '))"
         Check ($p.WaitForExit(10000)) 'window: the old one is closed'
         & taskkill.exe /PID $script:new.ProcessId /T /F *> $null

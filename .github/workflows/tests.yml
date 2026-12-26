@@ -167,11 +167,19 @@ jobs:
     timeout-minutes: 20
     env:
       RMMTK_THROWAWAY_PC: 'yes'
+      RMMTK_SHOTS: ${{ github.workspace }}\shots
     steps:
       - uses: actions/checkout@v4
       - name: Install a newer version over an older one
         shell: powershell
         run: ./tests/Run-Guarded.ps1 Update.ps1
+      - name: Keep the pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore
 
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
