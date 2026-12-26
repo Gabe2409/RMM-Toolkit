@@ -14,6 +14,8 @@
 - **Second opinion.** A new button lets Microsoft Defender look over the PC, also into folders it was told to
   ignore, or Microsoft Safety Scanner if you have it on the stick. The answer goes into the report and the letter.
 - **Rules by others.** The scan reports App Control rules that keep virus protection or cleaning tools from starting.
+- When a tool has to be removed by hand and one of its files is still in use, its line in the installed programs now
+  goes at once, not only after another run. Start menu entries that open a tool's text files in another program go too.
 - Tick boxes and filters in the window now also react at once when they are used with a screen reader.
 
 ## 2.3.0

@@ -34,7 +34,7 @@ function Install-Tool([string]$Again = '') {
         $x = if ($id -like '*.msi') { Start-Process msiexec.exe -ArgumentList "/i `"$id`" /qn /norestart" -Wait -PassThru } else { Start-Process $id -ArgumentList '/S' -Wait -PassThru }
         $global:LASTEXITCODE = $x.ExitCode
     }
-    elseif ($Again) { if ($how -eq 'choco') { Invoke-Limited 'choco.exe' "install $id --force -y --no-progress --ignore-checksums --limit-output" } else { Invoke-Limited 'winget.exe' "install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" } }
+    elseif ($Again) { if ($how -eq 'choco') { Invoke-Limited 'choco.exe' "install $id --force --force-dependencies -y --no-progress --ignore-checksums --limit-output" } else { Invoke-Limited 'winget.exe' "install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity" } }
     elseif ($how -eq 'choco') { & choco.exe install $id -y --no-progress --ignore-checksums --limit-output 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     else { & winget.exe install --id $id -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Select-Object -Last 6 | ForEach-Object { Write-Host "  $_" } }
     if ($LASTEXITCODE -in 0, 3010, 1641) { $script:worked = $s; return $true }
