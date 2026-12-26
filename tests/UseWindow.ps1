@@ -1,6 +1,6 @@
 # Shared by Integration.ps1 and Window.ps1. Needs $root (the toolkit's folder).
 # Clicks through the real window from outside, the way a person would (UI Automation).
-# Through Windows' own interface: the one that comes with .NET sees nothing inside a window on Windows 10 1809.
+# Where Windows shows only the frame of a window to other programs, ClickFromInside.ps1 does the clicking.
 if (-not ('Rmmtk.El' -as [type])) {
     # Windows brings the description of that interface along, in the file itself
     $uiaLib = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) "rmmtk-uia-$PID.dll"
@@ -56,6 +56,45 @@ namespace Rmmtk {
 }
 "@
 }
+if (-not ('Rmmtk.Far' -as [type])) {
+    # The same as El, by way of ClickFromInside.ps1: one file asks, one file answers
+    Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.IO;
+namespace Rmmtk {
+    public class Seen { public string Name; public int Kind; }
+    public class Far {
+        static int n; readonly string dir, how = "", value = "", row = "";
+        public Far(string talk) { dir = talk; }
+        Far(Far win, string h, string v, string r) { dir = win.dir; how = h; value = v; row = r; }
+        string[] Ask(string what, string text) {
+            string id = (++n).ToString(), ask = Path.Combine(dir, "ask.txt"), answer = Path.Combine(dir, "answer-" + id + ".txt");
+            File.WriteAllLines(ask + ".tmp", new string[] { id, what, how, value, row, text }); File.Delete(ask); File.Move(ask + ".tmp", ask);
+            for (int i = 0; i < 1200; i++) {
+                if (File.Exists(answer)) { string[] a = File.ReadAllLines(answer); File.Delete(answer); if (a[0] == "error") throw new InvalidOperationException(a[1]); return a; }
+                System.Threading.Thread.Sleep(50);
+            }
+            throw new TimeoutException("the window did not answer within a minute");
+        }
+        string Rest(string what) { string[] a = Ask(what, ""); return a.Length < 2 ? "" : string.Join("\r\n", a, 1, a.Length - 1); }
+        void Do(string what, string text) { if (Ask(what, text)[0] != "ok") throw new InvalidOperationException("'" + value + "' is gone"); }
+        public Far Find(string h, string v) { Far f = new Far(this, h, v, ""); return f.Ask("find", "")[0] == "ok" ? f : null; }
+        public Far Row() { Far f = new Far(this, how, value, "row"); return f.Ask("find", "")[0] == "ok" ? f : null; }
+        public Seen[] All(bool children) {
+            List<Seen> list = new List<Seen>(); string[] a = Ask("all", "");
+            for (int i = 1; i < a.Length; i++) { string[] x = a[i].Split(new char[] { '\t' }, 2); list.Add(new Seen { Kind = int.Parse(x[0]), Name = x[1] }); }
+            return list.ToArray();
+        }
+        public string Name { get { return Rest("name"); } }
+        public string Text { get { return Rest("text"); } }
+        public void Press() { Do("press", ""); }
+        public void Toggle() { Do("toggle", ""); }
+        public void Select() { Do("select", ""); }
+        public void Type(string text) { Do("type", text); }
+    }
+}
+"@
+}
+$script:fromInside = $false
 function Show-WhyNoWindow($Process) {
     # What is there instead: a message box, a crash, or just a slow PC
     $Process.Refresh(); $all = [Rmmtk.El]::Root().All($true)
@@ -69,19 +108,33 @@ function Show-WhyNoWindow($Process) {
 }
 function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
     if ((Get-Content -Raw "$root\lib\RMMToolkit.Common.psm1") -match "function Get-ToolkitVersion { '([\d.]+)' }") { $version = $Matches[1] }
-    $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$root\Toolkit-GUI.ps1`" -OutputRoot `"$OutputRoot`"" -PassThru
-    try {
-        $win = $null
-        for ($i = 0; $i -lt 180 -and -not $win -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $win = [Rmmtk.El]::Root().Find('name', "RMM Toolkit $version - $env:COMPUTERNAME", $true) }
-        if (-not $win) { Show-WhyNoWindow $p; throw 'the window did not open' }
+    $talk = Join-Path $env:TEMP "rmmtk-talk-$PID"; $p = $null
+    $open = {
+        $what = "`"$root\Toolkit-GUI.ps1`""
+        if ($script:fromInside) { Remove-Item $talk -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $talk -Force | Out-Null; $what = "`"$root\tests\ClickFromInside.ps1`" -Talk `"$talk`"" }
+        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $what -OutputRoot `"$OutputRoot`"" -PassThru
+    }
+    $see = {      # its frame, which is all that is needed to answer a message box
+        $w = $null
+        for ($i = 0; $i -lt 180 -and -not $w -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500; $w = [Rmmtk.El]::Root().Find('name', "RMM Toolkit $version - $env:COMPUTERNAME", $true) }
+        if (-not $w) { Show-WhyNoWindow $p; throw 'the window did not open' }
         if ($i -gt 40) { Write-Host "  The window took $([int]($i / 2)) s to open" }
+        $w
+    }
+    try {
+        $p = & $open; $frame = & $see
+        if (-not $script:fromInside) {
+            for ($i = 0; $i -lt 10 -and $frame.Framework -ne 'WPF'; $i++) { Start-Sleep -Milliseconds 500 }
+            if ($frame.Framework -ne 'WPF') { Write-Host "  This Windows shows other programs only the frame of the window ($($frame.Framework)): clicking from inside"; $script:fromInside = $true; & taskkill.exe /PID $p.Id /T /F *> $null; Start-Sleep 1; $p = & $open; $frame = & $see }
+        }
+        $win = if ($script:fromInside) { New-Object Rmmtk.Far $talk } else { $frame }
         # One element by its name in the layout, or by what is written on it
         $part  = { param($value, $how = 'id') $e = $win.Find($how, $value); if (-not $e) { & $show; throw "the window has no $value" }; $e }
         $text  = { param($name) $e = $win.Find('id', $name); if ($e) { $e.Name } else { '' } }
         $click = { param($name) (& $part $name).Press() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
         # A question of the window: 1 = OK, 2 = Cancel, 6 = Yes, 7 = No
-        $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = $win.Find('class', '#32770'); if ($box) { $b = $box.Find('id', "$button"); if ($b) { $b.Press(); return $true } } }; $false }
+        $answer = { param($button) for ($i = 0; $i -lt 20; $i++) { Start-Sleep -Milliseconds 300; $box = $frame.Find('class', '#32770'); if ($box) { $b = $box.Find('id', "$button"); if ($b) { $b.Press(); return $true } } }; $false }
         # What a person would see, for when a step fails
         $show  = {
             Write-Host "  ON SCREEN: $(@($win.All($false) | Where-Object { $_.Name -and $_.Kind -in 50000, 50019, 50020, 50032 } | ForEach-Object { $_.Name } | Select-Object -Unique -First 60) -join ' | ')"
@@ -94,5 +147,5 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps) {
     } catch {
         # Without this the test would go on and end with "All checks passed"
         Check $false "window: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
-    } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
+    } finally { if ($p -and -not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F *> $null } }
 }
