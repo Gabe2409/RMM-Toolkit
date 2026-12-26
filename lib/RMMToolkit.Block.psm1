@@ -337,7 +337,7 @@ function Get-Blockable {
 
 function Get-BlockFindings {
     # What the scan says about blocked tools, and about removed ones that nothing keeps out
-    param($State, $Blockable = @(), $Config, [string]$Support = '', [datetime]$Boot = [datetime]::MaxValue, $Refused = @())
+    param($State, $Blockable = @(), $Config, [string]$Support = '', [datetime]$Boot = [datetime]::MaxValue, [object[]]$Refused = @())
     $row = { param($sev, $title, $detail, $fix, $kind = 'Keep out') [pscustomobject]@{ Severity = $sev; Category = $kind; Title = $title; Detail = $detail; Fix = $fix } }
     foreach ($t in $State.Tools) {
         $n = Get-BlockName $t $Config.Signatures.vendors; $when = [string](Get-Prop @($State.Rules | Where-Object { $_.Tool -eq $t })[0] 'Since')
