@@ -387,7 +387,7 @@ if ($def -and $def.Available) {
 } else { Add-Finding 'Low' 'Not checked' 'Microsoft Defender could not be asked' 'Usual when another antivirus is installed.' }
 if ($def) { foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($ex in $def.$k) { Add-Finding 'Medium' 'Defender' "Defender is told to ignore: $ex" 'Check that this was added on purpose.' -Fix (New-ExclusionFix $k $ex) } } }
 foreach ($x in $d['Detections']) { Add-Finding 'Medium' 'Defender' "Defender found something $($x.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm')) (threat $($x.ThreatID))" ([string]$x.Resources) -Past }
-foreach ($x in @($d['Settings']) + @($d['Drivers']) + @(if ($files) { Get-LooseDriverFindings @($files.Drivers | ForEach-Object { $_.FullName }) })) { if ($x) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix } }
+foreach ($x in @($d['Settings']) + @($d['Drivers']) + @(if ($files) { Get-LooseDriverFindings @($files.Drivers | ForEach-Object { $_.FullName }) $d['Drivers'] })) { if ($x) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix } }
 foreach ($x in $d['Typed']) {
     Add-Finding $x.Severity 'Typed command' "Entered in the $($x.Where)$(if ($x.Time) { ' ' + $x.Time.ToString('yyyy-MM-dd HH:mm') }) on $($x.User)'s account: $(if ($x.Command.Length -gt 120) { $x.Command.Substring(0, 120) + '...' } else { $x.Command })" `
         "$(if ($x.Where -eq 'PowerShell') { 'Fetches something from the internet and runs it. Technicians and developers do that too.' } else { 'Nobody types this by hand: a fake "I am not a robot" page or a caller has the victim paste it. Whatever it fetched ran with the rights of that user.' }) Full command: $($x.Command)" -Past

@@ -106,7 +106,7 @@ function New-DriverFinding {
     $why = if ($bad) { 'Known attack driver: with it, a program can switch off any virus protection.' }
         elseif ($rate -eq 'Low') { 'An honest driver with a hole that attackers use to switch off virus protection. It is in its usual place: update or uninstall the program it belongs to.' }
         else { 'An honest driver with a hole that attackers use to switch off virus protection. This is an unusual place for one, but programs that show temperatures or fan speeds do this too.' }
-    New-SettingFinding $rate 'Driver' "$(if ($bad) { 'Malicious driver' } else { 'Driver with a known hole' }): $what" "$why $(if ($loose) { "File: $Path." } else { "'$Name', $State, $Path." }) More: https://www.loldrivers.io/drivers/$($Hit.Id)/" $Fix
+    New-SettingFinding $rate 'Driver' "$(if ($bad) { 'Malicious driver' } else { 'Driver with a known hole' })$(if ($loose) { ', only the file' }): $what" "$why $(if ($loose) { "File: $Path." } else { "'$Name', $State, $Path." }) More: https://www.loldrivers.io/drivers/$($Hit.Id)/" $Fix
 }
 
 function Get-DriverFindings {
@@ -128,7 +128,8 @@ function Get-DriverFindings {
 }
 
 function Get-LooseDriverFindings {
-    # Driver files in places where users and droppers write
-    param([string[]]$Paths)
-    foreach ($p in $Paths) { $hit = Find-BadDriver $p; if ($hit) { New-DriverFinding -Hit $hit -Path $p -Fix (New-FileFix $p -On:($hit.Kind -eq 'm')) } }
+    # Driver files in places where users and droppers write. Of a malicious one that is also installed, the file goes as
+    # well; a weak one that is installed has been reported already (Known = the findings of Get-DriverFindings).
+    param([string[]]$Paths, $Known = @())
+    foreach ($p in $Paths) { $hit = Find-BadDriver $p; if ($hit -and ($hit.Kind -eq 'm' -or -not @($Known | Where-Object { $_ -and $_.Detail.Contains(", $p. More") }).Count)) { New-DriverFinding -Hit $hit -Path $p -Fix (New-FileFix $p -On:($hit.Kind -eq 'm')) } }
 }

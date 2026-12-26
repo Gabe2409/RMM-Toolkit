@@ -122,7 +122,8 @@ foreach ($x in @('m', 'null.sys', "$drvDir\helper.sys"), @('v', 'beep.sys', "$en
 & sc.exe create rmmtkdrv type= kernel start= demand binPath= "$drvDir\helper.sys" | Out-Null
 $drvStart = { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\rmmtkdrv').Start }
 & $plant 'attack driver' "Malicious driver: rmmtk-null\.sys \(Test\)" $true { (& $drvStart) -eq 3 }
-& $plant 'driver with a hole, only a file' 'Driver with a known hole: rmmtk-beep\.sys' $false { Test-Path "$env:PUBLIC\fan.sys" }
+& $plant 'attack driver, its file' 'Malicious driver, only the file: rmmtk-null\.sys' $true { Test-Path "$drvDir\helper.sys" }
+& $plant 'driver with a hole, only a file' 'Driver with a known hole, only the file: rmmtk-beep\.sys' $false { Test-Path "$env:PUBLIC\fan.sys" }
 & $set 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable 0 DWord
 & $plant 'driver blocklist off' 'no longer refuses dangerous drivers' $false { (& $get 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config' VulnerableDriverBlocklistEnable) -eq 0 }
 
