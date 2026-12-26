@@ -58,7 +58,9 @@ PC never looks clean by accident.
 
 Findings with a tick box can be put right. Ticked from the start:
 
-- startup entries, scheduled tasks, services and hidden WMI startup that run a suspicious command
+- startup entries, scheduled tasks, services, hidden WMI startup and less known startup places that run a
+  suspicious command
+- what a known attack such as the SCKit worm left behind: its task, startup entry and folder
 - a changed sign-in setting, or a program put in front of the sign-in screen's tools
 - Task Manager, the registry editor, the command prompt or Settings blocked
 - bait downloads and tools that hide programs
@@ -71,12 +73,17 @@ Offered, but unticked, because there can be a good reason:
 - browser extensions and start pages forced by policy
 - firewall, SmartScreen or account control off, antivirus exclusions
 - local accounts, Remote Desktop and other ways in that are part of Windows
-
+- anything else in a place from which hardly any program starts, and rules that keep cleaning tools from starting
 - sites that may send notifications, the usual source of fake virus warnings: the site is blocked, so it
   can't ask again. Close the browser first, it would write its old settings back. (Not for Firefox.)
 - a browser extension that was loaded from a folder instead of the store
 
 On a PC that belongs to a company network, policies are only mentioned.
+
+**Device management.** Whoever manages a PC through **Settings > Accounts > Access work or school** can install
+programs on it without any remote tool, and scammers have begun to use that. The scan names the server and the
+account. Only the customer can say whether it is theirs, so the toolkit doesn't disconnect it; the finding says
+how. If you manage your customers' PCs yourself, put the address of your server on your trusted list.
 
 Other new extensions are only reported. Remove them on the browser's own extensions page, or they come back
 with the next sync.
@@ -104,6 +111,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
 |-- lib\RMMToolkit.Settings.psm1 Checks settings and pasted commands, says how to fix them. Read-only.
+|-- lib\RMMToolkit.Hidden.psm1  Hidden startup places, device management, known attacks. Read-only.
 |-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
@@ -114,7 +122,7 @@ RMM-Toolkit\
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  175 less common tools, by name, report only. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
-|-- config\ioc-watchlist.json   Bait words, hiding tools, password tools, known DNS servers.
+|-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
 |-- config\company.json         Where customers report fraud, for the letter.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
@@ -253,6 +261,9 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
   `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
   as "setup" or "update".
+- **Another known attack:** add a block to `knownAttacks` in `config\ioc-watchlist.json`: client IDs, addresses,
+  names of tasks, startup entries, folders and programs, and the advice to show.
+- **ScreenConnect version that counts as safe** for your own clients: `safeVersions` in the same file.
 - **New check:** add a read-only function to a module and a line to `$work` in `RMM-Triage.ps1`, so it
   is read alongside the others.
 
@@ -266,7 +277,7 @@ virtual machine that can restart. Only the first test is safe on your own PC.
 |---|---|
 | `tests\Run-Tests.ps1` | Unit tests. Changes nothing, runs anywhere. |
 | `tests\Integration.ps1` | Plants fake tools that hide, lock files and restart each other, clicks through the window, removes and verifies them. |
-| `tests\Fixes.ps1` | Plants 21 changed settings, back doors and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
+| `tests\Fixes.ps1` | Plants more than 30 changed settings, back doors, hidden startups and baits, then scans, fixes, verifies and undoes them and compares each one. Also tries a forged report. |
 | `tests\Awkward.ps1` | The same on a PC that doesn't cooperate: files in use, no administrator rights, a removal killed halfway, another program holding a user's registry open, broken WMI. |
 | `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
 | `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
@@ -301,11 +312,14 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
   Commands pasted into the address bar of the browser leave no trace.
 - **What happened** is put together from what Windows and the tools recorded. If a download is named as the
   way in, it is the likely one, not proof.
+- Device management: the toolkit reads which server manages the PC, it doesn't disconnect it.
 - Firefox: extensions and policies are checked, sites that may send notifications are not.
 
 ## Credits
 
 The catalogue comes from [LOLRMM](https://github.com/magicsword-io/LOLRMM) (Apache-2.0). Artifact
 locations were checked against [RogueRMM](https://github.com/AakashRaman/RogueRMM) (MIT) and
-[Scam and Remote-Access Toolkit](https://github.com/felzy613/scam-remote-access-toolkit) (MIT).
+[Scam and Remote-Access Toolkit](https://github.com/felzy613/scam-remote-access-toolkit) (MIT). Which hidden
+startup places are worth a look was checked against [PersistenceSniper](https://github.com/last-byte/PersistenceSniper)
+and [Trawler](https://github.com/joeavanzato/Trawler); no code was taken from either.
 See `NOTICE`.

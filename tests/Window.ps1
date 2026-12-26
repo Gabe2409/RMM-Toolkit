@@ -72,4 +72,6 @@ foreach ($d in $scDir, $meshDir) { Check (-not (Test-Path $d)) "removed through 
 Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)', 'Mesh Agent' -ErrorAction SilentlyContinue) -and -not (Test-Path $un.PSPath) -and -not @($programs | Where-Object { -not $_.HasExited }).Count) 'removed through the window: services, programs and the hidden entry'
 Check ((Get-Service tvnserver -ErrorAction SilentlyContinue).StartType -eq 'Automatic' -and (Test-Path $vnc) -and -not $keep.HasExited) 'left alone: TightVNC, which was not ticked'
 Get-ChildItem $ui -Recurse -Filter technician-log.txt -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED' } | ForEach-Object { Write-Host "  $_" } }
+# Leave the PC clean for whatever is tested on it next
+if (-not $keep.HasExited) { $keep.Kill(); $null = $keep.WaitForExit(5000) }; & sc.exe delete tvnserver *> $null; Remove-Item $vncDir -Recurse -Force -ErrorAction SilentlyContinue
 Complete-Test

@@ -51,7 +51,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-$modules = @('Common', 'Settings', 'Tools', 'Browser', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
+$modules = @('Common', 'Settings', 'Hidden', 'Tools', 'Browser', 'History', 'Report' | ForEach-Object { Join-Path $lib "RMMToolkit.$_.psm1" })
 $modules | ForEach-Object { Import-Module $_ -Force -DisableNameChecking }
 
 $ToolkitVersion = Get-ToolkitVersion
@@ -93,6 +93,8 @@ $work['Sessions']    = { param($HistorySince) Get-RemoteSessions -Since $History
 $work['Opened']      = { param($Since) Get-RecentOpenedItems -Since $Since }
 $work['BuiltIn']     = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
 $work['Settings']    = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
+$work['Hidden']      = { param($Watchlist, $DetectDays) Get-HiddenStarts -Watchlist $Watchlist -Since (Get-Date).AddDays(-$DetectDays) }
+$work['Management']  = { param($Watchlist) Get-ManagementFindings -Watchlist $Watchlist }
 $work['Typed']       = { param($Watchlist) Get-SuspiciousTypedCommands -Patterns @($Watchlist.typedCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) }
 $work['Ran']         = { Get-ProgramRuns }
 $work['Events']      = {
@@ -115,7 +117,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -153,10 +155,24 @@ foreach ($t in ($tasks | Where-Object { Get-Prop $_ 'Hidden' })) {
 }
 
 # ---------------------------------------------------------------------------
-# 2. ScreenConnect
+# 2. Known attacks, device management, ScreenConnect
 # ---------------------------------------------------------------------------
 Write-ToolkitProgress 68 'Checking ScreenConnect'
 $scInstances = @(Get-ScreenConnectInstances -Services $services -Processes $processes)
+$warn = @()          # goes in front of the next step
+$attackOwn = @{}     # its tasks and startup entries, so that they aren't listed a second time
+foreach ($g in (Get-KnownAttackTraces -Watchlist $wl -Tasks $tasks -RunKeys $d['RunKeys'] -Processes $processes -Connections $d['Connections'] -Instances $scInstances -Events $d['Events'] | Group-Object Attack)) {
+    $now = @($g.Group | Where-Object { $_.Kind -ne 'Event' })
+    Add-Finding 'High' 'Known attack' "Traces of the $($g.Name) $(if ($now) { 'are on this PC' } else { 'in the event logs' })" "$($g.Group[0].Advice) Found: $(@($g.Group | ForEach-Object { $_.Text } | Select-Object -First 12) -join '; ')." -Past:(-not $now)
+    if ($now) { $warn += "This PC has the $($g.Name). $($g.Group[0].First)".Trim() }
+    foreach ($x in $now) {
+        $fix = switch ($x.Kind) { 'Task' { New-TaskFix $x.Origin -On } 'Run' { New-RunValueFix $x.Origin -On } 'Folder' { New-FileFix $x.Origin -On } }
+        if (-not $fix) { continue }
+        Add-Finding 'High' 'Known attack' "Part of the $($g.Name): $($x.Text)" $(if ($x.Kind -eq 'Folder') { "Created $([IO.Directory]::GetCreationTime($x.Origin))" } elseif ($x.Kind -eq 'Task') { "Runs $($x.Origin.Actions) as $($x.Origin.RunAs)" } else { $x.Origin.Command }) -Fix $fix
+        if ($x.Kind -eq 'Task') { $attackOwn["Scheduled task|$($x.Origin.TaskPath)$($x.Origin.TaskName)"] = $true } elseif ($x.Kind -eq 'Run') { $attackOwn["Startup entry|$($x.Origin.Name)"] = $true }
+    }
+}
+foreach ($m in $d['Management']) { Add-Finding $m.Severity 'Device management' $m.Title $m.Detail; if ($m.Severity -eq 'High') { $warn += 'An unknown server manages this PC: disconnect it first, see Findings.' } }
 $scIds = @($scInstances | ForEach-Object { $_.ClientId } | Where-Object { $_ })
 $scServer = @(Get-ScreenConnectServerFolders $services | Select-Object -Unique)
 $scFolders = @(Get-ScreenConnectFolders -ClientIds $scIds | Where-Object { $scServer -notcontains $_ })
@@ -164,7 +180,9 @@ if ($scServer) { Add-Finding 'Medium' 'ScreenConnect' "This PC runs its own Scre
 $scArrived = $null     # when the first client that isn't yours got here
 foreach ($i in $scInstances) {
     $trusted = Test-HostListed $i.CallbackHost $trustedHosts -Trusted
-    $sev, $why = if (Test-HostListed $i.CallbackHost @($wl.knownBadHosts)) { 'High', 'connects to a known-bad address' }
+    $attack = Get-KnownClient $wl $i.ClientId
+    $sev, $why = if ($attack) { 'High', "belongs to the $attack" }
+                 elseif (Test-HostListed $i.CallbackHost @($wl.knownBadHosts)) { 'High', 'connects to a known-bad address' }
                  elseif ($trusted) { 'Info', 'connects to an address on your trusted list' }
                  elseif ($i.Rebranded) { 'High', 'renamed so it does not say ScreenConnect' }
                  elseif ($i.SessionType -eq 'Access') { 'High', 'unattended access to an address you have not marked as trusted' }
@@ -174,6 +192,11 @@ foreach ($i in $scInstances) {
     if ($arrived -and -not $trusted -and (-not $scArrived -or $arrived -lt $scArrived)) { $scArrived = $arrived }
     Add-Finding $sev 'ScreenConnect' "ScreenConnect connects to $($i.CallbackHost):$($i.CallbackPort) ($why)" `
         "Client $(Get-InstanceKey $i); $(if ($i.ServiceName) { "service '$($i.ServiceName)' [$($i.State)]" } else { "no service, $($i.State)" }); type $($i.SessionType)$(if ($arrived) { "; installed $($arrived.ToString('yyyy-MM-dd HH:mm'))" })" 'ScreenConnect'
+    if ($trusted -and $i.ServiceName -and $i.StartMode -in 'Manual', 'Disabled') { Add-Finding 'Low' 'ScreenConnect' "Your own ScreenConnect client no longer starts by itself: $($i.ServiceName) [$($i.StartMode)]" 'Attackers do this to lock the support company out. Once the PC is clean, set it back to Automatic in services.msc.' }
+    if ($trusted -and $i.Executable -and [IO.File]::Exists($i.Executable)) {
+        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($i.Executable); $safe = [string](Get-Prop (Get-Prop $wl 'safeVersions') 'screenconnect')
+        if ("$($v.CompanyName) $($v.ProductName)" -match 'ScreenConnect|ConnectWise' -and (Test-OldVersion $v.FileVersion $safe)) { Add-Finding 'Medium' 'ScreenConnect' "Your own ScreenConnect client is version $($v.FileVersion): it has a known hole that attackers use" "Safe from version $safe (CVE-2026-84869). Update it here, at your other customers and on the computers you work from: the SCKit worm goes through this hole." }
+    }
 }
 foreach ($f in $scFolders) {
     # Match by client ID: one instance also keeps data folders outside its install folder
@@ -239,7 +262,7 @@ foreach ($r in ($uninstall | Where-Object { $_.DisplayName -and $_.InstallDate -
     $bait = -not $r.Publisher -and (Test-PatternMatch -Text $r.DisplayName -Patterns @($wl.lureFileNames))
     Add-Finding $(if ($bait) { 'Medium' } elseif (-not $r.Publisher) { 'Low' } else { 'Info' }) 'New program' "Installed $($r.InstallDate.ToString('yyyy-MM-dd')): $($r.DisplayName) $($r.DisplayVersion)" "Publisher: $(if ($r.Publisher) { $r.Publisher } else { 'none given' })"
 }
-$managed = Test-ManagedPC      # on a company's PC nothing is ticked that its own IT may have set
+$managed = Test-ManagedPC -Watchlist $wl      # on a company's PC nothing is ticked that its own IT may have set
 foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
     $image = $e.Values[1]; $path = Get-CommandTargetPath $image
     $facts = Get-FileFacts $path $since
@@ -276,6 +299,7 @@ $ownStartup = @{}   # already reported with its remote tool
 foreach ($t in $found) { foreach ($x in $t.RunKeys) { $ownStartup["Startup entry|$($x.Name)"] = $t.Name }; foreach ($x in $t.Startup) { $ownStartup["Startup folder|$($x.Name)"] = $t.Name }; foreach ($x in $t.Tasks) { $ownStartup["Scheduled task|$($x.TaskPath)$($x.TaskName)"] = $t.Name } }
 $autoRows = [System.Collections.Generic.List[object]]::new()
 foreach ($e in $auto) {
+    if ($attackOwn["$($e.Kind)|$($e.Name)"]) { continue }
     $path = Get-CommandTargetPath $e.Command
     $facts = Get-FileFacts $path $since
     $rating = if ($facts) { Get-AutostartRating -Path $path -Created $facts.Created -SignatureStatus $facts.Status -Since $since }
@@ -303,6 +327,11 @@ foreach ($e in $auto) {
     $fix = if ($own) { $null } elseif ($e.Kind -eq 'Startup entry') { New-RunValueFix $e.Origin -On:$on } elseif ($e.Kind -eq 'Startup folder') { New-FileFix (Join-Path $e.Origin.Location $e.Origin.Name) 'Remove it from startup' -On:$on }
            elseif ($e.Kind -eq 'Service') { New-ServiceFix $e.Origin -On:$on } elseif (-not $windowsTask -or $on) { New-TaskFix $e.Origin -On:$on }
     Add-Finding $sev 'Startup' "$($e.Kind) '$($e.Name)': $why" "$($e.Command)  ($($e.Where))" -Fix $fix
+}
+foreach ($h in $d['Hidden']) {
+    $autoRows.Add([pscustomobject]@{ Kind = 'Hidden start'; Name = $h.Name; Trigger = $h.What; Severity = $h.Severity; Why = $h.Why; Path = ''; Created = $null; Signature = ''; Signer = ''; Command = $h.Command; Location = "$(if ($h.Hive) { "$($h.Hive)\" })$($h.Path)" })
+    $user = if ($h.Hive -eq 'HKU') { " of $(Get-SidUser ($h.Path -split '\\')[0])" } else { '' }
+    Add-Finding $h.Severity 'Startup' (Get-HiddenStartTitle $h) "It $(if ($h.Why -match '^(runs|fetches)') { $h.Why } else { "stands out: $($h.Why)" }). Where: $(if ($h.Hive) { "$($h.Hive)\" })$($h.Path)$(if ($h.Name) { ", $($h.Name)" })$user" -Fix (New-HiddenStartFix $h -On:($h.Severity -eq 'High'))
 }
 Save-Csv 'autostart' $autoRows.ToArray()
 
@@ -430,7 +459,7 @@ if ($IncludeBrowser) {
 Write-ToolkitProgress 97 'Writing the reports'
 if (-not $files) { $downloads = @() }
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
-$first = @{ ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
+$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
 $toolRows = $toolRows.ToArray()
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
 # One tick box per fix, on the first line that names it. What belongs to a remote tool goes with that tool.
@@ -458,6 +487,7 @@ $timeline = @(
     foreach ($x in $sessions) { New-TimelineEntry -Time $x.Start -Source "$($x.Tool) session" -User $x.Who -Message $x.How -Key }
     foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source 'Remote tool arrived' -Message $x.Name -Key:$x.Bad } }
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
+    foreach ($x in $d['Management']) { if ($x -and $x.Added) { New-TimelineEntry -Time $x.Added -Source 'Device management set up' -Message $x.Server -Key:($x.Severity -in 'High', 'Medium') } }
     foreach ($x in $d['Typed']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Typed command' -User $x.User -Message "$($x.Where): $($x.Command)" -Item $x.Where -Key:($x.Severity -eq 'High') } }
     foreach ($x in $d['Detections']) { New-TimelineEntry -Time $x.InitialDetectionTime -Source 'Defender found something' -Message ([string]$x.Resources) -Key }
     foreach ($x in $ran) { if ($x.Time) { New-TimelineEntry -Time $x.Time -Source $x.Source -User $x.User -Message $(if ($x.Tool -and $x.Tool -ne $x.Name) { "$($x.Tool) ($($x.Name))" } else { $x.Name }) -Item $x.Name -Key:$x.Key } }
@@ -476,7 +506,7 @@ $badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $
 $badTools = @($toolRows | Where-Object { $_.Severity -eq 'High' })
 $askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -ne 'sc:*' })
 # Only these mean "someone could get in"; other Highs get the general wording
-$someoneIn = [bool]($badSc -or $badTools -or @($high | Where-Object { $_.Category -in 'Hiding', 'Windows remote access' }))
+$someoneIn = [bool]($badSc -or $badTools -or @($high | Where-Object { $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }))
 $code = if ($high) { 2 } elseif ($medium) { 1 } else { 0 }
 
 $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($badSc | ForEach-Object { 'ScreenConnect' }) + @($badTools | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '). Check the ticked items, then preview the removal.", 'DryRun' }
@@ -487,6 +517,8 @@ $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($
         elseif ($medium) { 'Go through the findings with the customer. Tick what should be fixed.', '' }
         elseif ($told) { 'Nothing left to do on this PC. What happened earlier stays listed under Findings: make sure the customer has changed their passwords.', '' }
         else { 'Nothing to do. Keep the report on file.', '' }
+
+if ($warn) { $next = @(((@($warn | Select-Object -Unique) + $next[0]) -join ' '), $next[1]) }
 
 $abuse = New-AbuseReport -Clients @($badSc | ForEach-Object { $f = $_.InstallFolder; $_ | Select-Object *, @{ n = 'Arrived'; e = { if ($f -and [IO.Directory]::Exists($f)) { [IO.Directory]::GetCreationTime($f) } } } }) -Others $badTools -Downloads @($downloads | Where-Object { $_.Bad }) -Sessions $sessions
 if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -Encoding UTF8 }
@@ -515,6 +547,8 @@ if ($story) { & $block 'WHAT HAPPENED' $story }
 & $block 'NOT CHECKED' @($sorted | Where-Object { $_.Category -eq 'Not checked' } | ForEach-Object { "$($_.Title). $($_.Detail)" })
 & $block 'RECOMMENDED FOLLOW-UP' @(
     if ($badSc -or $badTools) { '- Preview the removal, disconnect the network (cable out, Wi-Fi off), then remove.'; '- Reboot while still offline, verify, then scan once more before going back online.' }
+    foreach ($x in ($high + $told | Where-Object { $_.Category -eq 'Known attack' -and $_.Title -like 'Traces of*' })) { "- $($x.Detail -replace ' Found: .*$', '')" }
+    if (@($high | Where-Object { $_.Category -eq 'Device management' })) { '- An unknown server manages this PC: disconnect it under Settings > Accounts > Access work or school, or it can bring everything back.' }
     if ($askTools) { '- Ask the customer about each remaining remote tool and remove only what they did not install.' }
     if ($someoneIn) {
         '- From a CLEAN device: change the email password first (the phishing came from a compromised contact), then banking, then everything else. Turn on MFA.'

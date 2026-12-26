@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.2.0' }
+function Get-ToolkitVersion { '2.3.0' }
 
 function New-Fix {
     <#
@@ -159,7 +159,7 @@ function Get-Prop {
 # ---------------------------------------------------------------------------
 
 $script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
-    'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages'
+    'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages', 'knownAttacks'
 $script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
 function Import-ToolkitConfig {
@@ -180,6 +180,10 @@ function Import-ToolkitConfig {
     foreach ($p in $ioc.PSObject.Properties) {
         if ($p.Name -notmatch 'Pattern|FileNames|ToolFiles|knownBadHosts|protectedSites|knownDns') { continue }
         foreach ($rx in @($p.Value)) { Assert-Pattern $rx "ioc-watchlist.json, $($p.Name)" }
+    }
+    foreach ($a in @(Get-Prop $ioc 'knownAttacks' | Where-Object { $_ })) {
+        if (-not (Get-Prop $a 'name') -or -not (Get-Prop $a 'advice')) { throw 'ioc-watchlist.json, knownAttacks: every entry needs a name and advice.' }
+        foreach ($p in 'hosts', 'tasks', 'runValues', 'processes', 'commands', 'events') { foreach ($rx in @(Get-Prop $a $p | Where-Object { $_ })) { Assert-Pattern $rx "ioc-watchlist.json, knownAttacks, $p" } }
     }
     $known = @($sig.vendors | ForEach-Object { $_.key })
     foreach ($t in $ioc.trustedTools) {
