@@ -7,7 +7,7 @@
 .DESCRIPTION
     GitHub runs it once a week (.github\workflows\lists.yml), tests the result and asks
     for your approval. Raises the last number of the version and adds a section to
-    CHANGELOG.md. A list that suddenly is much shorter or longer is refused: then something
+    CHANGELOG.md. A list that suddenly is much shorter, longer or different is refused: then something
     is wrong at the source, and somebody has to look at it.
 
     Writes the names of what is new to -NotesFile. Without anything new that file is not written.
@@ -15,7 +15,7 @@
 [CmdletBinding()]
 param(
     [string]$RmmSource = 'https://lolrmm.io/api/rmm_tools.json',
-    [string]$DriverSource = 'https://www.loldrivers.io/api/drivers.json',
+    [Parameter(Mandatory)][string]$DriverSource,       # made by loldrivers-json.py
     [string]$Root = (Split-Path -Parent $PSScriptRoot),
     [string]$NotesFile = ''
 )
@@ -29,7 +29,10 @@ function Read-Tools([string]$File) { $h = @{}; foreach ($t in ([IO.File]::ReadAl
 function Read-Drivers([string]$File) { $h = @{}; foreach ($l in [IO.File]::ReadAllLines($File)) { if ($l -and $l[0] -ne '#') { $f = $l -split "`t"; foreach ($x in $f[4] -split ' ') { $h[$x] = $f[0..3] -join "`t" } } }; $h }      # by fingerprint: names get corrected now and then
 function Compare-List([string]$What, [hashtable]$Old, [hashtable]$New) {
     if ($New.Count -lt $Old.Count * 0.8 -or $New.Count -gt $Old.Count * 1.5 + 20) { throw "${What}: $($New.Count) entries instead of $($Old.Count). That can't be right; look at the source before you use it." }
-    [pscustomobject]@{ Added = @($New.Keys | Where-Object { -not $Old.ContainsKey($_) } | Sort-Object); Changed = @($New.Keys | Where-Object { $Old.ContainsKey($_) -and $Old[$_] -cne $New[$_] }).Count; Gone = @($Old.Keys | Where-Object { -not $New.ContainsKey($_) }).Count }
+    $d = [pscustomobject]@{ Added = @($New.Keys | Where-Object { -not $Old.ContainsKey($_) } | Sort-Object); Changed = @($New.Keys | Where-Object { $Old.ContainsKey($_) -and $Old[$_] -cne $New[$_] }).Count; Gone = @($Old.Keys | Where-Object { -not $New.ContainsKey($_) }).Count }
+    # Happened in 2026: the source suddenly came without names and makers
+    if ($d.Changed -gt $Old.Count * 0.3) { throw "${What}: $($d.Changed) of $($Old.Count) entries have changed. The source probably looks different now; check it before you use it." }
+    $d
 }
 $tell = { param($d, $one, $many) $p = @(); if ($d.Added.Count) { $p += "$($d.Added.Count) new" }; if ($d.Changed) { $p += "$($d.Changed) with corrected details" }; if ($d.Gone) { $p += "$($d.Gone) dropped" }; "$(if ($p.Count -eq 1 -and $p[0] -like '1 *') { $one } else { $many }): $($p -join ', ')" }
 

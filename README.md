@@ -194,7 +194,7 @@ RMM-Toolkit\
 |-- checksums.txt               Every file of the download with its checksum.
 |-- tools\Update-Lists.ps1      Refreshes both lists below and makes the next version out of it. Weekly on GitHub.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
-|-- tools\Update-DriverList.ps1 Refreshes the driver list from LOLDrivers.
+|-- tools\Update-DriverList.ps1 Refreshes the driver list from LOLDrivers, with tools\loldrivers-json.py.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
 
@@ -333,7 +333,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 
 - **Another remote tool:** add a block to `config\rmm-signatures.json`; the fields are explained at the
   top of the file. Folder rules that are too broad are refused when the toolkit starts.
-- **Newer catalogue:** `.\tools\Update-RmmCatalog.ps1`, newer driver list: `.\tools\Update-DriverList.ps1`. Then run the tests.
+- **Newer lists:** GitHub does this every week. By hand: `.\tools\Update-RmmCatalog.ps1` for the remote tools;
+  `tools\loldrivers-json.py` and then `.\tools\Update-DriverList.ps1` for the drivers. Then run the tests.
 - **What a tool is blocked by:** the optional `block` field in `config\rmm-signatures.json`, exact product and file names.
 - **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
   `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such

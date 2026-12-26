@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
   push:
     branches-ignore: [lists-update]
-    paths: ['.github/workflows/lists.yml', 'tools/Update-*.ps1']
+    paths: ['.github/workflows/lists.yml', 'tools/Update-*.ps1', 'tools/loldrivers-json.py']
 
 permissions:
   contents: read
@@ -33,22 +33,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
-      - name: PROBE
+      - name: Fetch the drivers
         run: |
-          curl -sSL -D h.txt -o d.json https://www.loldrivers.io/api/drivers.json; grep -i 'type\|modified' h.txt; ls -la d.json
-          python3 - <<'PY'
-          import json,collections
-          d=json.load(open('d.json')); print(len(d), type(d))
-          print(collections.Counter(tuple(sorted(x)) for x in d).most_common(4))
-          print(collections.Counter(str(x.get('Category',x.get('category'))) for x in d))
-          s=[y for x in d for y in (x.get('KnownVulnerableSamples') or [])]; print(len(s))
-          c=collections.Counter(k for y in s for k in y); print(c)
-          print(json.dumps({k:v for k,v in s[5].items() if len(str(v))<300},indent=0)[:1800])
-          PY
-          rm d.json h.txt
-      - name: Fetch the lists
+          python3 -c 'import yaml' || pip install --break-system-packages pyyaml
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/magicsword-io/LOLDrivers "$RUNNER_TEMP/loldrivers"
+          git -C "$RUNNER_TEMP/loldrivers" sparse-checkout set yaml
+          python3 tools/loldrivers-json.py "$RUNNER_TEMP/loldrivers/yaml" "$RUNNER_TEMP/drivers.json"
+      - name: Fetch the remote tools and compare
         shell: pwsh
-        run: ./tools/Update-Lists.ps1 -NotesFile ${{ runner.temp }}/notes.txt
+        run: ./tools/Update-Lists.ps1 -DriverSource ${{ runner.temp }}/drivers.json -NotesFile ${{ runner.temp }}/notes.txt
       - name: Unit tests
         shell: pwsh
         run: ./tests/Run-Tests.ps1

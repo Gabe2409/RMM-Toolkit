@@ -18,22 +18,22 @@
     Left out: drivers that are part of Windows. Windows Update takes care of those.
 
 .PARAMETER Source
-    URL or path of LOLDrivers' drivers.json.
+    The file that tools\loldrivers-json.py makes from the LOLDrivers project on GitHub.
 
 .EXAMPLE
-    .\tools\Update-DriverList.ps1
+    .\tools\Update-DriverList.ps1 -Source drivers.json
 #>
 [CmdletBinding()]
 param(
-    [string]$Source = 'https://www.loldrivers.io/api/drivers.json',
+    [Parameter(Mandatory)][string]$Source,
     [string]$OutFile = (Join-Path $PSScriptRoot '..\config\bad-drivers.txt')
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\lib\RMMToolkit.Browser.psm1') -Force -DisableNameChecking
-$raw = if ($Source -match '^https?://') { (Invoke-WebRequest -Uri $Source -UseBasicParsing).Content } else { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Source).ProviderPath) }
+$raw = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Source).ProviderPath)
 $val = { param($o, $n) if ($o) { $o[$n] } }
 $clean = { param($t) $t = ("$t" -replace '[^\x20-\x7E]', '' -replace '\s+', ' ').Trim(); if ($t.Length -gt 60) { $t.Substring(0, 60).Trim() } else { $t } }
-# Not as objects: some drivers have parts named both 'init' and 'INIT'
+# Not as objects: PowerShell refuses names that differ only in case
 $list = ConvertFrom-JsonText $raw
 $lines = @{}; $seen = @{}; $n = 0
 foreach ($d in ($list | Sort-Object { if ("$($_['Category'])" -match 'malicious') { 0 } else { 1 } }, { $_['Id'] })) {      # known as malicious wins
