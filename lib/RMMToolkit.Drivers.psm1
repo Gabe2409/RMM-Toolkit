@@ -128,8 +128,14 @@ function Get-DriverFindings {
 }
 
 function Get-LooseDriverFindings {
-    # Driver files in places where users and droppers write. Of a malicious one that is also installed, the file goes as
-    # well; a weak one that is installed has been reported already (Known = the findings of Get-DriverFindings).
+    # Driver files in places where users and droppers write. Known = the findings of Get-DriverFindings: an installed
+    # driver has been reported already. Of a malicious one the file goes as well, but never when Windows needs it to
+    # start (then its own finding has no fix either).
     param([string[]]$Paths, $Known = @())
-    foreach ($p in $Paths) { $hit = Find-BadDriver $p; if ($hit -and ($hit.Kind -eq 'm' -or -not @($Known | Where-Object { $_ -and $_.Detail.Contains(", $p. More") }).Count)) { New-DriverFinding -Hit $hit -Path $p -Fix (New-FileFix $p -On:($hit.Kind -eq 'm')) } }
+    foreach ($p in $Paths) {
+        $hit = Find-BadDriver $p; if (-not $hit) { continue }
+        $same = @($Known | Where-Object { $_ -and $_.Detail.Contains(", $p. More") })
+        if ($same -and ($hit.Kind -ne 'm' -or @($same | Where-Object { -not $_.Fix }).Count)) { continue }
+        New-DriverFinding -Hit $hit -Path $p -Fix (New-FileFix $p -On:($hit.Kind -eq 'm'))
+    }
 }

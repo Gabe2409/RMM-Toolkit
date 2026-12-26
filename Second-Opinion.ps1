@@ -98,7 +98,7 @@ if ($use.Name -eq 'Defender') {
 $bad = @($findings | Where-Object { $_.Severity -eq 'High' }); $hits = @($findings | Where-Object { $_.Title -match ' found ' })
 $minutes = [Math]::Max(1, [int]((Get-Date) - $start).TotalMinutes)
 $next = if ($bad) { "$name found $($bad.Count) thing$(if ($bad.Count -ne 1) { 's' }) that need$(if ($bad.Count -eq 1) { 's' }) your attention." } elseif ($hits) { "$name found $($hits.Count) thing$(if ($hits.Count -ne 1) { 's' }) and dealt with $(if ($hits.Count -eq 1) { 'it' } else { 'them' }). Scan once more to be sure." }
-    elseif (-not $done) { "$name did not finish its scan. $($notes[-1])" } elseif ($findings.Count) { "$name found nothing, but it could not look everywhere." } else { "$name found nothing ($kind scan, $minutes minute$(if ($minutes -ne 1) { 's' }))." }
+    elseif (-not $done) { "$name did not finish its scan. $(@($notes)[-1])" } elseif ($findings.Count) { "$name found nothing, but it could not look everywhere." } else { "$name found nothing ($kind scan, $minutes minute$(if ($minutes -ne 1) { 's' }))." }
 $code = if ($hits) { 2 } elseif ($done) { 0 } else { 1 }
 foreach ($n in $notes) { $findings.Add((New-Finding -Severity 'Info' -Category 'Virus scan' -Title $n)) }
 $sum = @("SECOND OPINION - $name", '==============', "Computer name : $env:COMPUTERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Scan          : $kind, $minutes min", '', "Result: $next", '') + @($findings | ForEach-Object { "  [$($_.Severity)] $($_.Title) $($_.Detail)" })

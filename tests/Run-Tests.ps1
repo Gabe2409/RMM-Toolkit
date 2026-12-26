@@ -784,6 +784,8 @@ $list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'] = [p
 Assert-Equal (Find-BadDriver $f42).Name 'evil.sys' 'drivers: found by content, whatever it is called'
 $l42 = @(Get-LooseDriverFindings @($f42)); Assert-Equal "$($l42.Count) $($l42[0].Severity) $($l42[0].Title)" '1 High Malicious driver, only the file: evil.sys' 'drivers: a loose file'
 $list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'].Kind = 'v'; Assert-Equal "$(@(Get-LooseDriverFindings @($f42)).Count) $(@(Get-LooseDriverFindings @($f42) @([pscustomobject]@{ Detail = "An honest driver. 'x', loaded now, $f42. More: y" })).Count)" '1 0' 'drivers: a weak one is not told twice'
+$list42['1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'].Kind = 'm'; $same42 = { param($fix) @(Get-LooseDriverFindings @($f42) @([pscustomobject]@{ Detail = "Bad. 'x', loaded now, $f42. More: y"; Fix = $fix })).Count }
+Assert-Equal "$(& $same42 'yes') $(& $same42 $null)" '1 0' 'drivers: the file stays when Windows needs the driver to start'
 $list42.Remove('1a8f674a5388ce10e0d1d0a9abcacebf72896c18629787558695eb1a52a83fd0'); Remove-Item -LiteralPath $dir42 -Recurse -Force
 $oldRoot = $env:SystemRoot; $oldDrive = $env:SystemDrive; $env:SystemRoot = 'C:\Windows'; $env:SystemDrive = 'C:'
 Assert-Equal ((@('\SystemRoot\System32\drivers\a.sys', 'System32\drivers\a.sys', '\??\C:\Temp\a.sys', '', '"C:\x y\a.sys"', '\Windows\a.sys') | ForEach-Object { Resolve-DriverPath $_ 'svc' }) -join '|') `
