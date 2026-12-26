@@ -19,6 +19,9 @@
 .PARAMETER Scanner
     Auto (default), Defender or SafetyScanner.
 
+.PARAMETER MaxMinutes
+    Stop the scan after this many minutes. Default: 90 for a quick scan, 600 for a full one.
+
 .EXAMPLE
     .\Second-Opinion.ps1
     .\Second-Opinion.ps1 -Scan Full
@@ -31,6 +34,7 @@
 param(
     [ValidateSet('Quick', 'Full')][string]$Scan = 'Quick',
     [ValidateSet('Auto', 'Defender', 'SafetyScanner')][string]$Scanner = 'Auto',
+    [ValidateRange(0, 6000)][int]$MaxMinutes = 0,
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
     [string]$ProgressFile = ''
 )
@@ -49,7 +53,7 @@ $status = Get-DefenderStatus; $stick = Find-SafetyScanner $PSScriptRoot
 $use = Get-ScannerChoice -Status $status -Stick $stick -Wanted $Scanner
 if (-not $use.Name) { Write-TriageLog $use.Why -Level ERROR; exit 17 }
 $name = if ($use.Name -eq 'Defender') { 'Microsoft Defender' } else { 'Microsoft Safety Scanner' }
-$start = Get-Date; $done = $false; $limit = if ($Scan -eq 'Full') { 600 } else { 90 }; $kind = $Scan.ToLowerInvariant()
+$start = Get-Date; $done = $false; $limit = if ($MaxMinutes) { $MaxMinutes } elseif ($Scan -eq 'Full') { 600 } else { 90 }; $kind = $Scan.ToLowerInvariant()
 
 if ($use.Name -eq 'Defender') {
     $exe = Find-DefenderTool

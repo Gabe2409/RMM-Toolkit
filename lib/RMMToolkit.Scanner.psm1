@@ -86,7 +86,7 @@ function Invoke-Scanner {
     $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.RedirectStandardOutput = $true
     $clock = [Diagnostics.Stopwatch]::StartNew(); $p = [Diagnostics.Process]::Start($si); $text = $p.StandardOutput.ReadToEndAsync()
     while (-not $p.WaitForExit(5000)) {
-        if ($clock.Elapsed.TotalMinutes -gt $Minutes) { try { $p.Kill() } catch { }; return [pscustomobject]@{ Code = $null; Text = ''; Seconds = [int]$clock.Elapsed.TotalSeconds } }
+        if ($clock.Elapsed.TotalMinutes -gt $Minutes) { & "$env:SystemRoot\System32\taskkill.exe" /PID $p.Id /T /F *> $null; return [pscustomobject]@{ Code = $null; Text = ''; Seconds = [int]$clock.Elapsed.TotalSeconds } }
         # No scanner says how far it is, so the bar only creeps: half of what is left every 5 minutes
         Write-ToolkitProgress ([int]($To - ($To - $From) * [Math]::Pow(0.5, $clock.Elapsed.TotalMinutes / 5))) $What
     }

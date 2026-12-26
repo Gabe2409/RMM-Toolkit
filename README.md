@@ -217,7 +217,7 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 
 .\RMM-Fix.ps1 -Undo                                      # put the last fixes back as they were
 
-.\Second-Opinion.ps1                                     # Microsoft's scanner; -Scan Full for every file
+.\Second-Opinion.ps1                                     # Microsoft's scanner; -Scan Full for every file, -MaxMinutes 30 to stop earlier
 ```
 
 `-SkipFileSweep` makes the scan faster but misses downloads and hiding tools.

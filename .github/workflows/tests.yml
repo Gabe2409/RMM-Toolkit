@@ -139,20 +139,21 @@ jobs:
   # A second opinion from Microsoft Defender and from Microsoft Safety Scanner
   opinion:
     if: ${{ !inputs.only || inputs.only == 'opinion' }}
-    name: opinion (${{ matrix.os }})
+    name: opinion (${{ matrix.part }}, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
+        part: [Defender, SafetyScanner]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       RMMTK_THROWAWAY_PC: 'yes'
     steps:
       - uses: actions/checkout@v4
-      - name: Ask both scanners
+      - name: Ask the scanner
         shell: powershell
-        run: ./tests/Run-Guarded.ps1 Opinion.ps1
+        run: ./tests/Run-Guarded.ps1 Opinion.ps1 -Part ${{ matrix.part }}
 
   # Scan, preview, go offline, remove and verify by clicking through the window
   window:
