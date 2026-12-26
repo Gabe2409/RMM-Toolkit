@@ -41,7 +41,9 @@ function Start-Again([string]$More = '') {
 $unfinished = Join-Path $PSScriptRoot 'rmmtk-update'
 if (Test-Path -LiteralPath (Join-Path $unfinished 'checksums.txt')) {
     try {
-        Import-Module (Join-Path $unfinished 'lib\RMMToolkit.Update.psm1') -Force -DisableNameChecking
+        # The new one, wherever it is by now
+        $m = @($unfinished, $PSScriptRoot | ForEach-Object { Join-Path $_ 'lib\RMMToolkit.Update.psm1' } | Where-Object { Test-Path -LiteralPath $_ })[0]
+        Import-Module $m -Force -DisableNameChecking
         Complete-ToolkitUpdate -Root $PSScriptRoot
     } catch {
         [void][Windows.MessageBox]::Show("An update of the toolkit was cut off and can't be finished:`n`n$($_.Exception.Message)`n`nCopy the whole toolkit folder again.", 'RMM Toolkit', 'OK', 'Error')
