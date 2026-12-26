@@ -44,6 +44,7 @@ jobs:
         run: |
           if [ ! -f "$RUNNER_TEMP/notes.txt" ]; then echo 'Nothing new.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           cat "$RUNNER_TEMP/notes.txt" >> "$GITHUB_STEP_SUMMARY"
+          git diff --stat; git diff -U0 config | grep '^[+-]' | cut -c1-150 | shuf -n 60 --random-source=<(yes) | sort -k1.2
           if [ "$GITHUB_EVENT_NAME" = push ]; then echo 'Only a rehearsal.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           # The same as last week, tested and still waiting for approval?
           if git fetch -q origin lists-update 2>/dev/null && git diff --quiet -I '^# Version ' -I '^ *"version": ' FETCH_HEAD && [ "$(gh pr list --head lists-update --state open --json number --jq length)" != 0 ]; then echo 'Already waiting for approval.' >> "$GITHUB_STEP_SUMMARY"; exit 0; fi

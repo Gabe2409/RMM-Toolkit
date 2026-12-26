@@ -936,7 +936,7 @@ $v45 = [version](Get-ToolkitVersion); $next45 = "$($v45.Major).$($v45.Minor).$($
 Assert-Equal @([IO.File]::ReadAllLines("$dir45/config/bad-drivers.txt") | Where-Object { $_ -notlike '#*' }).Count 20 'lists: reads drivers with names that differ only in case'
 Assert-Equal (& $lists45 'd1') 'nothing new' 'lists: the same again'
 Assert-Equal (& $lists45 'd2') "Drivers: 5 entries instead of 20. That can't be right; look at the source before you use it." 'lists: a source that suddenly shrinks'
-Assert-Equal (& $lists45 'd3') "$next45 / - **Dangerous driver: 1 new** (LOLDrivers)" 'lists: a new driver'
+Assert-Equal (& $lists45 'd3') "$next45 / - **Fingerprint of dangerous drivers: 1 new** (LOLDrivers)" 'lists: a new driver'
 Assert-Equal "$([IO.File]::ReadAllText("$dir45/lib/RMMToolkit.Common.psm1") -match "Get-ToolkitVersion \{ '$([regex]::Escape($next45))' \}") $([IO.File]::ReadAllText("$dir45/CHANGELOG.md") -match "(?s)^# Changes\s+## $([regex]::Escape($next45))\s.+## $([regex]::Escape((Get-ToolkitVersion)))\s")" 'True True' 'lists: becomes the next version'
 Remove-Item $dir45 -Recurse -Force
 Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -Force -DisableNameChecking
