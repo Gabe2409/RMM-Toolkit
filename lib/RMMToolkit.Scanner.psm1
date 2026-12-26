@@ -53,14 +53,22 @@ function ConvertFrom-DefenderText {
 }
 
 function ConvertFrom-SafetyScannerLog {
-    # The last run in msert.log: Finished, Code, Found (names), Lines
+    # The last run in msert.log: Finished, Code, Found (Name, Items = files and so on, Running), Lines
     param([string]$Text)
     $all = @($Text -split '\r?\n'); $from = 0
     for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match '^Started On ') { $from = $i } }
     $mine = @($all | Select-Object -Skip $from | Where-Object { $_.Trim() -and $_ -notmatch '^-+$' })
     $code = @($mine | ForEach-Object { if ($_ -match '^Return code:\s*(-?\d+)') { [int]$Matches[1] } })[-1]
-    [pscustomobject]@{ Finished = $null -ne $code; Code = $code; Lines = $mine
-        Found = @($mine | ForEach-Object { if ($_ -match '^(?:Found|Threat detected:|->Threat|Threat Detected:)\s*:?\s*([A-Za-z]+:[^\s,]+)') { $Matches[1] } } | Select-Object -Unique) }
+    $found = [ordered]@{}; $now = $null
+    foreach ($l in $mine) {
+        if ($l -match '^(?:Found|->Threat|Threat Detected:)\s*:?\s*([A-Za-z]+:[^\s,]+)') {
+            if (-not $found.Contains($Matches[1])) { $found[$Matches[1]] = [pscustomobject]@{ Name = $Matches[1]; Items = @(); Running = $false } }
+            $now = $found[$Matches[1]]
+        } elseif ($now -and $l -match '^\s+([a-z]+)://(.+?)\s*$') {
+            if ($Matches[1] -eq 'process') { $now.Running = $true } elseif ($now.Items -notcontains $Matches[2]) { $now.Items += $Matches[2] }
+        } elseif ($l -notmatch '^\s') { $now = $null }
+    }
+    [pscustomobject]@{ Finished = $null -ne $code; Code = $code; Lines = $mine; Found = @($found.Values) }
 }
 
 function Get-Detections {
@@ -84,11 +92,12 @@ function Invoke-Scanner {
     param([string]$Path, [string]$Arguments, [int]$Minutes, [string]$What, [int]$From, [int]$To)
     $si = New-Object Diagnostics.ProcessStartInfo; $si.FileName = $Path; $si.Arguments = $Arguments
     $si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.RedirectStandardOutput = $true
+    Write-ToolkitProgress $From $What
     $clock = [Diagnostics.Stopwatch]::StartNew(); $p = [Diagnostics.Process]::Start($si); $text = $p.StandardOutput.ReadToEndAsync()
     while (-not $p.WaitForExit(5000)) {
         if ($clock.Elapsed.TotalMinutes -gt $Minutes) { & "$env:SystemRoot\System32\taskkill.exe" /PID $p.Id /T /F *> $null; return [pscustomobject]@{ Code = $null; Text = ''; Seconds = [int]$clock.Elapsed.TotalSeconds } }
         # No scanner says how far it is, so the bar only creeps: half of what is left every 5 minutes
-        Write-ToolkitProgress ([int]($To - ($To - $From) * [Math]::Pow(0.5, $clock.Elapsed.TotalMinutes / 5))) $What
+        Write-ToolkitProgress ([int]($To - ($To - $From) * [Math]::Pow(0.5, $clock.Elapsed.TotalMinutes / 5))) $What -NoLog
     }
     [pscustomobject]@{ Code = $p.ExitCode; Text = $(if ($text.Wait(5000)) { $text.Result } else { '' }); Seconds = [int]$clock.Elapsed.TotalSeconds }
 }

@@ -809,6 +809,36 @@ Assert-Equal ((@(Get-ProtectionFindings -Read $read42 -Managed $false) | ForEach
 # 43. Second opinion
 # ---------------------------------------------------------------------------
 Import-Module (Join-Path $root 'lib\RMMToolkit.Scanner.psm1') -Force -DisableNameChecking
+# Real output of msert.exe /Q /N, with an older run before it
+$log43 = @'
+Microsoft Safety Scanner v1.467, (build 1.467.178.0)
+Started On Thu Dec 24 10:00:00 2026
+Threat Detected: Virus:DOS/EICAR_Test_File, not removed.
+  Action: NoAction, Result: 0x00000000
+    file://C:\old\eicar.com
+Return code: 7 (0x7)
+---------------------------------------------------------------------------------------
+Microsoft Safety Scanner v1.467, (build 1.467.178.0)
+Started On Sat Dec 26 05:54:07 2026
+Engine: 1.1.26110.10
+Run Mode: Scan Run in Quiet Mode
+Quick Scan Results:
+-------------------
+Threat Detected: Trojan:Win32/Gracing.I, not removed.
+  Action: NoAction, Result: 0x00000000
+    process://pid:2644,ProcessStart:134427380209593943
+    file://C:\Users\Pat\AppData\Local\Temp\setup.exe
+        SigSeq: 0x00038CBDF7AA848B
+Results Summary:
+----------------
+Found Trojan:Win32/Gracing.I, not removed.
+Microsoft Safety Scanner Finished On Sat Dec 26 05:59:49 2026
+Return code: 7 (0x7)
+'@
+$m43 = ConvertFrom-SafetyScannerLog $log43
+Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count) $($m43.Found[0].Name) $($m43.Found[0].Items -join ',') $($m43.Found[0].Running)" 'True 7 1 Trojan:Win32/Gracing.I C:\Users\Pat\AppData\Local\Temp\setup.exe True' 'second opinion: Safety Scanner, what and where, only the last run'
+$m43 = ConvertFrom-SafetyScannerLog "Started On Sat Dec 26 05:54:07 2026`nNo infection found.`nReturn code: 0 (0x0)"
+Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count)" 'True 0 0' 'second opinion: Safety Scanner, nothing found'
 $def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false }
 Assert-Equal ((@((Get-ScannerChoice (& $def43 'Normal') $good43), (Get-ScannerChoice (& $def43 'Passive Mode') $null), (Get-ScannerChoice (& $def43 'Not running' $false) $good43), (Get-ScannerChoice $null $good43), (Get-ScannerChoice (& $def43 'Normal') $good43 'SafetyScanner')) |
     ForEach-Object { $_.Name }) -join ',') 'Defender,Defender,SafetyScanner,SafetyScanner,SafetyScanner' 'second opinion: which scanner'
