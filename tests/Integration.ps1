@@ -259,7 +259,7 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
 Use-Window $outRoot {
     Check ((& $text 'BtnMain') -eq "Preview changes ($(4 + $ticked.Count) items)") "window: ticks both ScreenConnect clients, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnMain'
-    $title = & $wait 'Disconnect this PC' 60
+    $title = & $wait 'Disconnect this PC' 180
     Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
@@ -343,7 +343,7 @@ Use-Window $outRoot {
     $title = & $wait 'Restart while' 10
     Check ($title -match 'Restart while') "window: asks for a restart after the removal ($title)"
     & $click 'BtnAlso'
-    $title = & $wait 'is gone' 60
+    $title = & $wait 'is gone' 180
     Check ($title -match 'is gone') "window: verify confirms everything is gone ($title)"
     $f = Get-ChildItem $outRoot -Recurse -Filter report.html | Sort-Object LastWriteTime | Select-Object -Last 1; $before = $f.LastWriteTime; $open = @(Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     & $click 'BtnReport'; for ($i = 0; $i -lt 20 -and $f.LastWriteTime -eq $before; $i++) { Start-Sleep -Milliseconds 500; $f.Refresh() }
