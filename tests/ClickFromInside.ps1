@@ -4,7 +4,7 @@
     answers from within: what does this element say, press that button. It uses
     what a screen reader would use, only without the way through Windows.
 #>
-param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$Talk)
+param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$Talk, [string]$UpdateSource = '')
 $parts = 'PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', 'UIAutomationProvider', 'UIAutomationTypes'
 Add-Type -AssemblyName $parts
 Add-Type -ReferencedAssemblies $parts -TypeDefinition @"
@@ -72,4 +72,4 @@ namespace Rmmtk {
 }
 "@
 [Rmmtk.Inside]::Start($Talk)
-& (Join-Path (Split-Path $PSScriptRoot) 'Toolkit-GUI.ps1') -OutputRoot $OutputRoot
+& (Join-Path (Split-Path $PSScriptRoot) 'Toolkit-GUI.ps1') -OutputRoot $OutputRoot -UpdateSource $UpdateSource

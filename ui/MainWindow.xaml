@@ -171,6 +171,7 @@
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Border x:Name="PillAdmin" CornerRadius="12" Padding="12,4" Margin="0,0,8,0" Background="#2B3B62"><TextBlock x:Name="TxtAdmin" Foreground="White" FontSize="13"/></Border>
           <Border x:Name="PillNet" CornerRadius="12" Padding="12,4" Background="#2B3B62"><TextBlock x:Name="TxtNet" Foreground="White" FontSize="13"/></Border>
+          <Button x:Name="BtnUpdate" Style="{StaticResource Btn}" Visibility="Collapsed" Padding="12,3" Margin="12,0,0,0" FontSize="13" Background="#FFD166" BorderBrush="#FFD166" Foreground="#14213D" ToolTip="Install a new version of the toolkit"/>
           <Button x:Name="BtnSettings" Style="{StaticResource Btn}" Content="Settings" Padding="12,3" Margin="12,0,0,0" FontSize="13" Background="#14213D" Foreground="White" BorderBrush="#5B6C96"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

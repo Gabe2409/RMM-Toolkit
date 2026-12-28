@@ -10,19 +10,48 @@
     The state lives in the output folder, so closing the window or restarting
     the PC keeps your place. Layout: ui\MainWindow.xaml.
 
+.PARAMETER UpdateSource
+    Where to look for new versions. For tests.
+
+.PARAMETER UpdatedFrom
+    Set by the window itself when it opens again after an update.
+
 .PARAMETER SavePicture
     For tests and the README: draw the window with the results found in
     -OutputRoot, save it as a PNG and close.
 #>
 param(
     [string]$OutputRoot = 'C:\Users\Public\RMM-Triage',
+    [string]$UpdateSource = '',
+    [string]$UpdatedFrom = '',
     [string]$SavePicture = '',
     [ValidateSet('Tools', 'Find', 'Story', 'Who', 'Log', 'Settings')][string]$PictureTab = 'Tools'
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Data, System.Xml
-foreach ($m in 'Common', 'Report', 'JobFile') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+function Start-Again([string]$More = '') {
+    $a = "-NoProfile -ExecutionPolicy Bypass -STA -File `"$PSCommandPath`" -OutputRoot `"$OutputRoot`" $More"
+    if ($UpdateSource) { $a += " -UpdateSource `"$UpdateSource`"" }
+    if ($SavePicture) { $a += " -SavePicture `"$SavePicture`" -PictureTab $PictureTab" }
+    $p = Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $a -WindowStyle Hidden -PassThru
+    if ($SavePicture) { $p.WaitForExit() }
+}
+# An update was cut off, for example because the stick was pulled out: the new version is complete, so finish that first
+$unfinished = Join-Path $PSScriptRoot 'rmmtk-update'
+if (Test-Path -LiteralPath (Join-Path $unfinished 'checksums.txt')) {
+    try {
+        # The new one, wherever it is by now
+        $m = @($unfinished, $PSScriptRoot | ForEach-Object { Join-Path $_ 'lib\RMMToolkit.Update.psm1' } | Where-Object { Test-Path -LiteralPath $_ })[0]
+        Import-Module $m -Force -DisableNameChecking
+        Complete-ToolkitUpdate -Root $PSScriptRoot
+    } catch {
+        [void][Windows.MessageBox]::Show("An update of the toolkit was cut off and can't be finished:`n`n$($_.Exception.Message)`n`nCopy the whole toolkit folder again.", 'RMM Toolkit', 'OK', 'Error')
+        exit 1
+    }
+    Start-Again; exit 0
+}
+foreach ($m in 'Common', 'Report', 'JobFile', 'Update') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $configDir = Join-Path $PSScriptRoot 'config'
 . (Join-Path $PSScriptRoot 'ui\SettingsWindow.ps1')
 
@@ -67,6 +96,11 @@ $ui.LstTools.ItemsSource = $tblTools.DefaultView; $ui.LstFind.ItemsSource = $tbl
 # ---------------------------------------------------------------------------
 function Add-LogLine([string]$Text) { $ui.TxtLog.AppendText("$(Get-Date -Format 'HH:mm:ss')  $Text`r`n"); $ui.TxtLog.ScrollToEnd() }
 function Show-Message([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'Information') { [Windows.MessageBox]::Show($win, $Text, 'RMM Toolkit', $Buttons, $Icon) }
+function Limit-ToScreen($Window) {
+    # Many laptops have less room than the window would like, above all with enlarged text: then the buttons at the bottom would be off the screen
+    $room = [Windows.SystemParameters]::WorkArea
+    foreach ($d in 'Width', 'Height') { $Window."Min$d" = [math]::Min($Window."Min$d", $room.$d); $Window.$d = [math]::Min($Window.$d, $room.$d) }
+}
 function Invoke-Safely([scriptblock]$Action) { try { & $Action } catch { Add-LogLine "ERROR: $($_.Exception.Message)"; $ui.Tabs.SelectedItem = $ui.TabLog } }
 
 
@@ -225,7 +259,7 @@ function Update-Window {
     $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
     $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
     $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
-    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond') { $ui[$b].IsEnabled = -not $busy }
+    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond', 'BtnUpdate') { $ui[$b].IsEnabled = -not $busy }
     foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnReport', 'BtnCustomer', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
     foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
@@ -288,6 +322,7 @@ function Read-Progress {
     while ($null -ne ($line = $j.Reader.ReadLine())) {
         $f = $line.TrimStart([char]0xFEFF) -split '\|', 3
         if ($f.Count -lt 3) { continue }
+        if ($f[1] -eq 'ERROR') { $j.Said = $f[2] }
         if ($f[0] -eq 'P') { $j.Percent = [int]$f[1]; $j.Text = $f[2] }
         elseif ($f[1] -in 'HIGH', 'WARN', 'ERROR', 'ACTION', 'OK') { Add-LogLine "[$($f[1])] $($f[2])" } else { Add-LogLine $f[2] }
     }
@@ -302,6 +337,7 @@ function Complete-Run {
     $code = $j.Process.ExitCode; $j.Process.Dispose()
     Remove-Item -LiteralPath $j.Progress -Force -ErrorAction SilentlyContinue
     $script:run = $null
+    if ($j.Kind -eq 'Update') { Complete-Update $j $code; return }
     $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify'; Undo = 'Undo'; Scanner = 'Scanner' }[$j.Kind]
     $r = @(Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq $tool -and [datetime]$_.Time -ge $j.Started.AddSeconds(-1) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
     if ($r) { $script:batch += $r; Add-LogLine "Finished: $($r.NextStep)" }
@@ -443,6 +479,53 @@ function Invoke-RowButton([string]$Tag, $Row) {
     Save-MySettings -ConfigDir $configDir -Settings $s
     Update-Settings $note
 }
+
+# ---------------------------------------------------------------------------
+# New versions
+# ---------------------------------------------------------------------------
+$script:files = $null; $script:look = $null; $script:newer = ''; $script:looked = $false
+function Start-UpdateCheck {
+    # On the side: no answer from GitHub must not hold up anything
+    if (-not $script:files -or $script:look -or $script:looked -or -not $script:online) { return }
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript('param($Module, $Source) Import-Module $Module -DisableNameChecking; Get-LatestVersion -Source $Source').AddArgument((Join-Path $PSScriptRoot 'lib\RMMToolkit.Update.psm1')).AddArgument($UpdateSource)
+    $script:look = @{ Shell = $ps; Answer = $ps.BeginInvoke() }
+}
+function Read-UpdateCheck {
+    if (-not $script:look -or -not $script:look.Answer.IsCompleted) { return }
+    $l = $script:look; $script:look = $null
+    try {
+        $v = [string]@($l.Shell.EndInvoke($l.Answer))[0]
+        if (-not $v) { throw $l.Shell.Streams.Error[0].Exception }
+        $script:looked = $true
+        if ([version]$v -gt [version]$script:files.Version) { $script:newer = $v; Add-LogLine "Version $v of the toolkit is out, this is $($script:files.Version)." } else { Add-LogLine 'This is the newest version of the toolkit.' }
+    } catch {
+        $why = $_.Exception; while ($why.InnerException) { $why = $why.InnerException }
+        Add-LogLine "Could not look for a new version: $($why.Message)"
+    } finally { $l.Shell.Dispose() }
+    Update-UpdateButton
+}
+function Update-UpdateButton {
+    # A newer version, or nobody could ask for a long time
+    $months = if ($script:files -and -not $script:looked) { [int][math]::Floor(((Get-Date) - $script:files.Built).TotalDays / 30) } else { 0 }
+    $ui.BtnUpdate.Content = if ($script:newer) { "Get version $($script:newer)" } else { "$months months old" }
+    $ui.BtnUpdate.Visibility = if ($script:newer -or $months -ge 3) { 'Visible' } else { 'Collapsed' }
+}
+function Invoke-Update {
+    if (-not $script:newer) {
+        [void](Show-Message "This copy of the toolkit is from $($script:files.Built.ToString('MMMM yyyy')). New remote tools and tricks turn up all the time, so there is probably a newer one.`n`nOpen the toolkit on your own PC with an internet connection: it finds and installs the new version. Or download it from`n$UpdateSource`nand copy it over this folder. Your settings stay."); return
+    }
+    $scanned = if ($script:scan) { "`n`nIs this a customer's PC? Then better wait and update your stick on your own PC, where nothing can interfere." }
+    if ((Show-Message "Version $($script:newer) of the toolkit is out. This is $($script:files.Version).`n`nInstall it now? It takes a few seconds, then the window opens again. Your settings and all results stay.$scanned" 'YesNo' 'Question') -ne 'Yes') { return }
+    Add-Job 'Update' $script:guide.Step "Installing version $($script:newer)" 'Downloads it from GitHub, checks it and puts it over this one.' 'Update-Toolkit.ps1' "-Install -Source `"$UpdateSource`""
+    Start-Next
+}
+function Complete-Update($Job, [int]$Code) {
+    if ($Code -eq 0) { Start-Again "-UpdatedFrom $($script:files.Version)"; $win.Close(); return }
+    Update-Window
+    [void](Show-Message "The update did not work.`n`n$(if ($Job.Contains('Said')) { $Job.Said } else { "Exit code $Code." })" 'OK' 'Warning')
+}
+
 function Save-WindowPicture($Window, $Root, [string]$Path) {
     $Window.UpdateLayout(); $Window.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
     $scale = 2
@@ -470,6 +553,7 @@ $ui.BtnCustomer.Add_Click({ Invoke-Safely { Open-CustomerLetter } })
 $ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-ReportFile 'abuse-report.txt' } })
 $ui.BtnUndo.Add_Click({ Invoke-Safely { Invoke-Step 'Undo' } })
 $ui.BtnJob.Add_Click({ Invoke-Safely { Save-JobFile } })
+$ui.BtnUpdate.Add_Click({ Invoke-Safely { Invoke-Update } })
 $ui.BtnSettings.Add_Click({ Invoke-Safely { if (Show-SettingsWindow -Owner $win -ConfigDir $configDir -Vendors $cfg.Signatures.vendors) { Update-Settings 'Settings saved.' } } })
 $ui.LstTools.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] { param($s, $e)
     $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Invoke-RowButton ([string]$b.Tag) $b.DataContext.Row } } })
@@ -503,9 +587,10 @@ $timer.Add_Tick({ Invoke-Safely {
     $script:tick++
     $again = $script:retick; $script:retick = $false
     if ($script:run) { if ($script:run.Process.HasExited) { Complete-Run } else { Read-Progress } }
+    Read-UpdateCheck
     if ($script:tick % 12 -eq 0) {      # every 3 s: did the cable come out?
         $now = @(Get-OnlineAdapters)
-        if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $script:offline = $false; $again = $true }
+        if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $script:offline = $false; $again = $true; Start-UpdateCheck }
     }
     if ($again) { foreach ($t in $tblTools, $tblFind) { foreach ($r in $t.Rows) { $r.EndEdit() } }; Update-Window }
 } })
@@ -528,6 +613,12 @@ $ui.TxtStory.Text = 'Nothing scanned yet.'; $ui.TxtWho.Text = 'Nothing scanned y
 $script:online = @(Get-OnlineAdapters)
 Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors).Count) tools in depth$(if ($cfg.Catalog) { ", $(@($cfg.Catalog.Tools).Count) more by name" }). Results are kept in $OutputRoot"
 Update-All
+if (-not $UpdateSource) { $UpdateSource = Get-ReleasePage }
+$broken = @()
+try { $script:files = Get-FileList $PSScriptRoot; $broken = @(Test-ToolkitFiles $PSScriptRoot) } catch { $broken = @([pscustomobject]@{ Path = "checksums.txt ($($_.Exception.Message))"; State = 'damaged'; Yours = $false }) }
+foreach ($b in $broken) { if ($b.Yours) { Add-LogLine "$($b.Path) is your own version." } else { Add-LogLine "ERROR: $($b.Path) is $($b.State)" } }
+$broken = @($broken | Where-Object { -not $_.Yours })
+Update-UpdateButton
 
 if ($SavePicture) {
     if ($PictureTab -eq 'Settings') { [void](Show-SettingsWindow -ConfigDir $configDir -Vendors $cfg.Signatures.vendors -SavePicture $SavePicture); exit 0 }
@@ -537,5 +628,14 @@ if ($SavePicture) {
     $win.Close(); exit 0
 }
 $timer.Start()
+Limit-ToScreen $win
+Start-UpdateCheck
+$win.Add_ContentRendered({ Invoke-Safely {
+    if ($broken) { [void](Show-Message "$(if ($broken.Count -eq 1) { 'This file of the toolkit is' } else { 'These files of the toolkit are' }) not as published:`n`n$(@($broken | Select-Object -First 8 | ForEach-Object { "$($_.Path): $($_.State)" }) -join "`n")`n`nThe stick may be damaged, or something changed them. Copy the whole toolkit folder again before you rely on its results." 'OK' 'Warning') }
+    elseif ($UpdatedFrom) {
+        Add-LogLine "Updated from version $UpdatedFrom to $(Get-ToolkitVersion)."
+        [void](Show-Message "Version $(Get-ToolkitVersion) is installed. New since $($UpdatedFrom):`n`n$(@(Get-WhatsNew $PSScriptRoot $UpdatedFrom | Select-Object -First 12 | ForEach-Object { "- $_" }) -join "`n")")
+    }
+} })
 [void]$win.ShowDialog()
 $timer.Stop()

@@ -1,14 +1,18 @@
 name: release
 
-# Publishes the version in lib/RMMToolkit.Common.psm1. Two ways: the "Run workflow"
-# button on the Actions page (on main), or push a tag such as v2.1.0.
+# Publishes the version in lib/RMMToolkit.Common.psm1 as soon as a new number gets into main.
+# By hand: the "Run workflow" button on the Actions page (on main), or push a tag such as v2.1.0.
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
 
 jobs:
   release:
@@ -19,13 +23,29 @@ jobs:
       TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Is this version new?
+        id: new
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $null = (Get-Content -Raw lib/RMMToolkit.Common.psm1) -match "function Get-ToolkitVersion { '([\d.]+)' }"
+          $there = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE) { throw 'GitHub did not list the versions' }
+          # A push without a new number is normal. By hand it is a mistake, and the last step says so.
+          $yes = $there -notcontains "v$($Matches[1])" -or $env:GITHUB_EVENT_NAME -ne 'push' -or $env:TAG
+          "yes=$(if ($yes) { 'yes' })" >> $env:GITHUB_OUTPUT
+          "Version $($Matches[1])$(if (-not $yes) { ': published already, nothing to do' })" >> $env:GITHUB_STEP_SUMMARY
       - name: Unit tests
+        if: steps.new.outputs.yes
         shell: powershell
         run: ./tests/Run-Tests.ps1
       - name: Build
+        if: steps.new.outputs.yes
         shell: pwsh
         run: ./tools/Build-Release.ps1 -OutputFolder release -Tag $env:TAG
       - name: Publish
+        if: steps.new.outputs.yes
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

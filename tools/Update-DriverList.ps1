@@ -18,30 +18,32 @@
     Left out: drivers that are part of Windows. Windows Update takes care of those.
 
 .PARAMETER Source
-    URL or path of LOLDrivers' drivers.json.
+    The file that tools\loldrivers-json.py makes from the LOLDrivers project on GitHub.
 
 .EXAMPLE
-    .\tools\Update-DriverList.ps1
+    .\tools\Update-DriverList.ps1 -Source drivers.json
 #>
 [CmdletBinding()]
 param(
-    [string]$Source = 'https://www.loldrivers.io/api/drivers.json',
+    [Parameter(Mandatory)][string]$Source,
     [string]$OutFile = (Join-Path $PSScriptRoot '..\config\bad-drivers.txt')
 )
 $ErrorActionPreference = 'Stop'
-$raw = if ($Source -match '^https?://') { (Invoke-WebRequest -Uri $Source -UseBasicParsing).Content } else { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Source).ProviderPath) }
-$val = { param($o, $n) if ($o -and $o.PSObject.Properties[$n]) { $o.$n } }
+Import-Module (Join-Path $PSScriptRoot '..\lib\RMMToolkit.Browser.psm1') -Force -DisableNameChecking
+$raw = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Source).ProviderPath)
+$val = { param($o, $n) if ($o) { $o[$n] } }
 $clean = { param($t) $t = ("$t" -replace '[^\x20-\x7E]', '' -replace '\s+', ' ').Trim(); if ($t.Length -gt 60) { $t.Substring(0, 60).Trim() } else { $t } }
-$list = $raw | ConvertFrom-Json
+# Not as objects: PowerShell refuses names that differ only in case
+$list = ConvertFrom-JsonText $raw
 $lines = @{}; $seen = @{}; $n = 0
-foreach ($d in ($list | Sort-Object { if ("$($_.Category)" -match 'malicious') { 0 } else { 1 } }, Id)) {      # known as malicious wins
-    $kind = if ("$($d.Category)" -match 'malicious') { 'm' } else { 'v' }
+foreach ($d in ($list | Sort-Object { if ("$($_['Category'])" -match 'malicious') { 0 } else { 1 } }, { $_['Id'] })) {      # known as malicious wins
+    $kind = if ("$($d['Category'])" -match 'malicious') { 'm' } else { 'v' }
     foreach ($s in @(& $val $d 'KnownVulnerableSamples')) {
         $hash = @("$(& $val (& $val $s 'Authentihash') 'SHA256')", "$(& $val $s 'SHA256')" | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -match '^[0-9a-f]{64}$' })[0]
         $company = & $clean (& $val $s 'Company')
         if (-not $hash -or $seen[$hash] -or ($kind -eq 'v' -and $company -match '^Microsoft( Corporation)?$')) { continue }
-        $name = & $clean (& $val $s 'OriginalFilename'); if ($name -notmatch '\.sys$') { $name = & $clean @($d.Tags)[0] }
-        $key = "$kind`t$name`t$company`t$($d.Id)"
+        $name = & $clean (& $val $s 'OriginalFilename'); if ($name -notmatch '\.sys$') { $name = & $clean @($d['Tags'])[0] }
+        $key = "$kind`t$name`t$company`t$($d['Id'])"
         if (-not $lines[$key]) { $lines[$key] = [System.Collections.Generic.List[string]]::new() }
         $lines[$key].Add($hash); $seen[$hash] = $true; $n++
     }

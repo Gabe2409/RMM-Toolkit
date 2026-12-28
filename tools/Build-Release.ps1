@@ -21,7 +21,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-build-$([guid]::NewGuid().To
 $dir = Join-Path $work 'RMM-Toolkit'
 try {
     New-Item -ItemType Directory $dir -Force | Out-Null
-    foreach ($x in 'Launch.bat', 'Toolkit-GUI.ps1', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'RMM-Fix.ps1', 'Second-Opinion.ps1', 'ScreenConnect-Cleanup.ps1', 'Get-InstalledPrograms.ps1', 'README.md', 'CHANGELOG.md', 'NOTICE', 'lib', 'ui', 'config', 'licenses', 'docs') {
+    foreach ($x in 'Launch.bat', 'Toolkit-GUI.ps1', 'RMM-Triage.ps1', 'RMM-Cleanup.ps1', 'RMM-Fix.ps1', 'Second-Opinion.ps1', 'Update-Toolkit.ps1', 'ScreenConnect-Cleanup.ps1', 'Get-InstalledPrograms.ps1', 'README.md', 'CHANGELOG.md', 'NOTICE', 'lib', 'ui', 'config', 'licenses', 'docs') {
         Copy-Item -LiteralPath (Join-Path $root $x) -Destination $dir -Recurse
     }
     # Somebody's own settings are never part of the download: copied over an older version it must not replace theirs
@@ -30,6 +30,9 @@ try {
     foreach ($f in (Get-ChildItem $dir -Recurse -File | Where-Object { $_.Extension -in '.bat', '.ps1', '.psm1' })) {
         [IO.File]::WriteAllText($f.FullName, ([IO.File]::ReadAllText($f.FullName) -replace '\r?\n', "`r`n"), (New-Object Text.UTF8Encoding($false)))
     }
+    # Every file with its checksum: shows damage, and an update knows by it what is the toolkit's and what is yours
+    $list = Get-ChildItem $dir -Recurse -File | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), ($_.FullName.Substring($dir.Length + 1) -replace '\\', '/') }
+    [IO.File]::WriteAllText((Join-Path $dir 'checksums.txt'), "# RMM Toolkit $version, $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))`n$(($list | Sort-Object { $_.Substring(66) }) -join "`n")`n")
     New-Item -ItemType Directory $OutputFolder -Force | Out-Null
     $zip = Join-Path (Resolve-Path $OutputFolder).ProviderPath "RMM-Toolkit-$version.zip"
     Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue

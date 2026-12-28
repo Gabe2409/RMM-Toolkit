@@ -34,6 +34,7 @@ function Show-SettingsWindow {
         } catch { $c.TxtError.Text = "Could not be saved: $($_.Exception.Message)" }
     }.GetNewClosure())
     if ($SavePicture) { $w.Show(); Save-WindowPicture $w $c.Root $SavePicture; $w.Close(); return $false }
+    Limit-ToScreen $w
     [void]$w.ShowDialog()
     return $state.Saved
 }
