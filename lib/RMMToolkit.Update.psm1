@@ -165,7 +165,7 @@ function Install-ToolkitUpdate {
     try {
         foreach ($d in $part, $ready) { if ([IO.Directory]::Exists($d)) { [IO.Directory]::Delete($d, $true) } }
         foreach ($p in $files.Keys) {
-            if ($p -eq 'config/company.json' -and $mine -contains $p) { "Kept: your $p"; continue }      # only details for the letter, nothing that gets old
+            if ($p -eq 'config/company.json' -and $mine -contains $p) { "Kept: your $p"; continue }      # only details for the report, nothing that gets old
             $f = Join-Path $part $p; [void][IO.Directory]::CreateDirectory((Split-Path -Parent $f)); [IO.File]::WriteAllBytes($f, $files[$p])
         }
         foreach ($f in [IO.Directory]::GetFiles($part, '*', 'AllDirectories')) {

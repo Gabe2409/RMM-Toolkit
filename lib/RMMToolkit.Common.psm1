@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.5.0' }
+function Get-ToolkitVersion { '2.6.0' }
 
 function New-Fix {
     <#
@@ -1472,6 +1472,7 @@ function Write-ToolkitResult {
         [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
         [ValidateSet('','Triage','DryRun','Cleanup','Verify')][string]$NextAction = '',
+        [string]$About = '',           # make, model, Windows version and user, for the report
         [string]$SummaryPath = ''
     )
     $r = [pscustomobject][ordered]@{
@@ -1490,7 +1491,7 @@ function Write-ToolkitResult {
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
-                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told') } })      # a missing else would be saved as {} by Windows PowerShell
+                          Fix = $(if (Get-Prop $_ 'Fix') { [pscustomobject][ordered]@{ Id = $_.Fix.Id; Kind = $_.Fix.Kind; Target = $_.Fix.Target; Text = $_.Fix.Text; On = $_.Fix.On; Final = [bool](Get-Prop $_.Fix 'Final') } } else { $null }); Fresh = [bool](Get-Prop $_ 'Fresh'); Told = [bool](Get-Prop $_ 'Told'); Past = [bool](Get-Prop $_ 'Past') } })      # a missing else would be saved as {} by Windows PowerShell
         Timeline    = @($Timeline | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Time = $_.Time.ToString($(if ($_.Time.TimeOfDay.Ticks) { 'yyyy-MM-dd HH:mm' } else { 'yyyy-MM-dd' })); Source = $_.Source; User = [string]$_.User; Message = $_.Message; Key = [bool](Get-Prop $_ 'Key') } })
         Story       = @($Story | Where-Object { $_ })
         Blockable   = @($Blockable | Where-Object { $_ })
@@ -1498,6 +1499,7 @@ function Write-ToolkitResult {
         Parts       = @($Parts | Where-Object { $_ })
         NextStep    = $NextStep
         NextAction  = $NextAction
+        About       = $About
         SummaryPath = $SummaryPath
     }
     # Written under another name first, so the window never reads half a file

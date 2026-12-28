@@ -261,7 +261,7 @@ function Update-Window {
     $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
     foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond', 'BtnUpdate') { $ui[$b].IsEnabled = -not $busy }
     foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
-    foreach ($b in 'BtnReport', 'BtnCustomer', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
+    foreach ($b in 'BtnReport', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
     foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
     $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy
     # Ticks on the other tab must not go unnoticed
@@ -427,7 +427,7 @@ function Invoke-Step([string]$Action) {
         'Restart' {
             if ((Show-Message "Restart this PC now?`n`nSave open work first. $(if (@($script:guide.Cleaned | Where-Object { $_ -notlike 'fix:*' }).Count) { 'Leave the network off, then start' } else { 'Then start' }) Launch.bat again and verify." 'OKCancel' 'Warning') -eq 'OK') { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 5' -WindowStyle Hidden }
         }
-        'Summary' { Open-ReportFile 'incident-summary.txt' }
+        'Summary' { Open-JobReport }
     }
 }
 function Get-FixTitle([string]$Id) {
@@ -435,23 +435,20 @@ function Get-FixTitle([string]$Id) {
     foreach ($b in @(Get-Prop $script:scan 'Blockable')) { if ($b -and $script:blocks[[string]$b.Key] -eq $Id) { return "Keep it from running on this PC again: $($b.Name)" } }
     return $Id
 }
-function Open-CustomerLetter {
+function Open-JobReport {
     # Written new each time, so it always covers the whole job. Explorer opens it in the user's own browser, not in one with administrator rights.
-    $f = Join-Path (Split-Path -Parent $script:scan.SummaryPath) 'customer-letter.html'
-    [IO.File]::WriteAllText($f, (New-CustomerLetter -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir)), (New-Object Text.UTF8Encoding $true))
+    if (-not $script:scan) { [void](Show-Message 'Scan first: there is no report yet.'); return }
+    $f = Write-JobReport -Folder (Split-Path -Parent $script:scan.SummaryPath) -Results $script:results -ConfigDir $configDir
     Start-Process explorer.exe -ArgumentList "`"$f`""
 }
-function Open-ReportFile([string]$Name) {
-    $f = if ($script:scan) { Join-Path (Split-Path -Parent $script:scan.SummaryPath) $Name }
-    if ($f -and (Test-Path -LiteralPath $f)) { Start-Process notepad.exe -ArgumentList "`"$f`"" } else { [void](Show-Message 'Scan first: there is no report yet.') }
-}
+function Open-AbuseReport { Start-Process notepad.exe -ArgumentList "`"$(Join-Path (Split-Path -Parent $script:scan.SummaryPath) 'abuse-report.txt')`"" }
 function Save-JobFile {
     $d = New-Object Microsoft.Win32.SaveFileDialog
     $d.Title = 'Save job file'; $d.Filter = 'Zip file|*.zip'; $d.InitialDirectory = $PSScriptRoot; $d.FileName = "$env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd').zip"
     if (-not $d.ShowDialog($win)) { return }
-    $r = New-JobFile -OutputRoot $OutputRoot -Path $d.FileName -Letter (New-CustomerLetter -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir))
+    $r = New-JobFile -OutputRoot $OutputRoot -Path $d.FileName -Report (New-JobReport -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir))
     Add-LogLine "Job file: $($d.FileName), $($r.Files) files, $($r.LeftOut) left out"
-    [void](Show-Message "Saved $($d.FileName).`n`nReports, letter, logs and saved registry entries of this job, $($r.Files) files.$(if ($r.LeftOut) { " $($r.LeftOut) removed programs and large files stay on this PC; not-included.txt lists them." })`n`nIt holds private details of the customer: keep it where you keep their other records.")
+    [void](Show-Message "Saved $($d.FileName).`n`nThe report, logs and saved registry entries of this job, $($r.Files) files.$(if ($r.LeftOut) { " $($r.LeftOut) removed programs and large files stay on this PC; not-included.txt lists them." })`n`nIt holds private details of the customer: keep it where you keep their other records.")
 }
 
 # ---------------------------------------------------------------------------
@@ -548,9 +545,8 @@ $ui.BtnAlso.Add_Click({ Invoke-Safely { Invoke-Step $script:guide.Also } })
 $ui.BtnScan.Add_Click({ Invoke-Safely { Invoke-Step 'Scan' } })
 $ui.BtnVerify.Add_Click({ Invoke-Safely { Invoke-Step 'Verify' } })
 $ui.BtnSecond.Add_Click({ Invoke-Safely { Invoke-Step 'Scanner' } })
-$ui.BtnReport.Add_Click({ Invoke-Safely { Open-ReportFile 'incident-summary.txt' } })
-$ui.BtnCustomer.Add_Click({ Invoke-Safely { Open-CustomerLetter } })
-$ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-ReportFile 'abuse-report.txt' } })
+$ui.BtnReport.Add_Click({ Invoke-Safely { Open-JobReport } })
+$ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-AbuseReport } })
 $ui.BtnUndo.Add_Click({ Invoke-Safely { Invoke-Step 'Undo' } })
 $ui.BtnJob.Add_Click({ Invoke-Safely { Save-JobFile } })
 $ui.BtnUpdate.Add_Click({ Invoke-Safely { Invoke-Update } })

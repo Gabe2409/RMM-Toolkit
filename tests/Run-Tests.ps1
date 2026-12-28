@@ -113,7 +113,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -481,26 +481,51 @@ Assert-Equal @(Get-IncidentStory).Count 0 'story: nothing happened, nothing told
 Assert-Equal (@(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'AnyDesk'; Time = $t0.AddDays(30) }) -Timeline $tl) -match 'downloaded').Count 0 'story: an old download is not blamed'
 Assert-Equal "$(Get-SiteName 'https://user@a.example:8080/x?y') $(Get-SiteName 'nonsense')" 'a.example ' 'story: site name'
 
-# 31. The letter and the abuse report
+# 31. The report and the abuse report
 $whole = { param($tool, $min, $verdict, $dry, $targets, $more = @{}) $o = [ordered]@{ Tool = $tool; Time = (& $at $min); Verdict = $verdict; DryRun = $dry; Targets = $targets; Instances = @(); Tools = @(); Sessions = @(); Findings = @(); Story = @() }; foreach ($k in $more.Keys) { $o[$k] = $more[$k] }; [pscustomobject]$o }
 $inc = @{ Instances = @([pscustomobject]@{ Id = 'a'; CallbackHost = 'bad.example'; Trusted = $false }); Story = @('2026-08-12 19:41: <b>Evil</b> & Co was installed.')
           Tools = @([pscustomobject]@{ Key = 'teamviewer'; Name = 'TeamViewer'; Severity = 'Medium'; Trusted = $false }); Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = 'Task Manager is blocked'; Fix = [pscustomobject]@{ Id = $fx } }) }
 $one = & $whole 'Triage' 60 'Red' $false @() $inc
-$l = New-CustomerLetter -Results @($one) -Computer 'PC1'
-Assert-Equal ($l -match 'Somebody could get into this computer' -and $l -match 'Aug 12, 2026, 7:41 PM') $true 'letter: found, with a readable date'
-Assert-Equal ($l -notmatch '<b>Evil' -and $l -match '&lt;b&gt;Evil') $true 'letter: names chosen by the attacker stay text'
+$l = New-JobReport -Results @($one) -Computer 'PC1' -Now $t0.AddDays(200)
+Assert-Equal ($l -match 'Unwanted remote access found' -and $l -match 'through ScreenConnect\.' -and $l -match 'Aug 12(, 2026)?, 7:41 PM') $true 'report: found, with a readable date'
+Assert-Equal ($l -notmatch '<b>Evil' -and $l -match '&lt;b&gt;Evil') $true 'report: names chosen by the attacker stay text'
 $job = @($one, (& $whole 'Cleanup' 40 'Green' $false @('sc:a')), (& $whole 'Cleanup' 39 'Green' $false @($fx)), (& $whole 'Verify' 20 'Green' $false @('sc:*')), (& $whole 'Verify' 19 'Green' $false @($fx)))
 $s = Get-JobSummary -Results $job
-Assert-Equal "$($s.Removed -join ',')|$($s.Fixed -join ',')|$($s.Open -join ',')|$($s.Checked)" 'ScreenConnect (connected to bad.example)|Task Manager is blocked|TeamViewer|True' 'job: removed, put right, still open, checked'
+Assert-Equal "$($s.Removed -join ',')|$($s.Fixed -join ',')|$($s.Open -join ',')|$($s.Checked)" 'ScreenConnect|Task Manager is blocked|TeamViewer|True' 'job: removed, put right, still open, checked'
+Assert-Equal (@($s.Tools | ForEach-Object { "$($_.Name) $($_.To): $($_.State)" }) -join '|') 'ScreenConnect bad.example: Removed|TeamViewer : Still there' 'job: what became of each tool'
+Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title): $($_.State)" }) -join '|') 'Task Manager is blocked: Put right' 'job: what became of each finding'
+Assert-Equal (@($s.Steps | ForEach-Object { $_.Text }) -join '|') 'Scan: 2 remote tools to remove or ask about|Removed ScreenConnect. Put 1 setting or file right|Check: all of it is gone' 'job: runs right after each other are one step'
+Assert-Equal "$((Get-JobSummary -Results $job[0..2]).Tools[0].State)|$((Get-JobSummary -Results ($job[0..2] + (& $whole 'Verify' 20 'Red' $false @('sc:*')))).Tools[0].State)" 'Removed, not checked yet|Not fully gone' 'job: nothing is called gone before it was checked'
 $s = Get-JobSummary -Results ($job + (& $whole 'Undo' 10 'Amber' $false @($fx)))
-Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count)" '1 0' 'job: an undone fix is not claimed'
-$l = New-CustomerLetter -Results ($job + (& $whole 'Triage' 5 'Green' $false @())) -Computer 'PC1' -Company ([pscustomobject]@{ name = 'Fix & Co'; phone = '555' })
-Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match 'Scanned the whole computer once more') $true 'letter: the whole job after the last scan'
-Assert-Equal ((New-CustomerLetter -Results @((& $whole 'Triage' 5 'Green' $false @()))) -match 'Nothing unwanted found') $true 'letter: clean PC'
-Assert-Equal ((New-CustomerLetter -Results @()) -match 'Not checked yet') $true 'letter: no scan yet'
-$x = & $whole 'Triage' 5 'Amber' $false @(); $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Browser'; Title = 'Chrome extension from outside the store: <Helper> (Pat)'; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Browser'; Title = 'something small'; Detail = ''; Fix = $null })
-$l = New-CustomerLetter -Results @($x)
-Assert-Equal "$($l -match 'Please check') $($l -match '&lt;Helper&gt;') $($l -match 'something small')" 'True True False' 'letter: asks about extensions that did not come from the store'
+Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Findings[0].State)" '1 0 Open' 'job: an undone fix is not claimed'
+$s = Get-JobSummary -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))
+Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Tools[0].State) $($s.Findings[0].State)" '0 0 Came back Came back' 'job: what a later scan finds again came back'
+$x = & $whole 'Triage' 5 'Red' $false @(); $x.Tools = @([pscustomobject]@{ Key = 'x'; Name = 'X'; Severity = 'Low'; Trusted = $false; Why = 'installed' })
+$x.Findings = @('High', 'Medium' | ForEach-Object { [pscustomobject]@{ Severity = $_; Category = 'Protection'; Title = "Still $_"; Detail = ''; Fix = $null } }); $s = Get-JobSummary -Results ($job + $x)
+Assert-Equal "$(@($s.Findings | ForEach-Object { $_.Title }) -join ', ') | $(@($s.Tools | Where-Object { $_.Name -eq 'X' })[0].State)" 'Still High, Still Medium, Task Manager is blocked | Noted' 'job: open findings first; a small tool that is there is not called gone'
+$l = New-JobReport -Results ($job + (& $whole 'Triage' 5 'Green' $false @())) -Computer 'PC1' -Company ([pscustomobject]@{ name = 'Fix & Co'; phone = '555'; reportTo = @('report.example') })
+Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match 'ScreenConnect was removed' -and $l -match 'Report it: report\.example') $true 'report: the whole job after the last scan'
+Assert-Equal "$((New-JobReport -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))) -match 'Unwanted remote access found')" 'True' 'report: no all-clear when it came back'
+$l = New-JobReport -Results @((& $whole 'Triage' 5 'Green' $false @()))
+Assert-Equal ($l -match 'No unwanted remote access found' -and $l -match 'Nothing\. Keep this report') $true 'report: clean PC'
+Assert-Equal ((New-JobReport -Results @()) -match 'Not checked yet') $true 'report: no scan yet'
+$x = & $whole 'Triage' 5 'Amber' $false @(); $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Browser'; Title = "Chrome extension from outside the store: <Helper>$([char]0x202E)exe (Pat)"; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Browser'; Title = 'something small'; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Not checked'; Title = 'Accounts could not be read'; Detail = ''; Fix = $null })
+$l = New-JobReport -Results @($x)
+Assert-Equal "$($l -match '&lt;Helper&gt; exe') $($l -match 'something small') $($l -match 'Not checked:</b> Accounts could')" 'True False True' 'report: open findings, no small ones, what could not be read; a name cannot turn the text around'
+$x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Helper program run'; Title = 'Program that copies saved passwords ran'; Detail = ''; Fix = $null; Past = $true })
+$todo = Get-JobTodo (Get-JobSummary -Results @($x))
+Assert-Equal "$($todo.Us[0])|$($todo.Them[2])" 'Take the PC offline and remove ScreenConnect.|Saved passwords were read or copied: change every one of them, banking first.' 'report: what is still to do, worst first'
+Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job)).Us -join '|')" "Ask whether TeamViewer is wanted. Remove what nobody knows.|Scan once more before the PC goes back online.|Get a second opinion from Microsoft's virus scanner.|Send the abuse report to the maker of the tool." 'report: to do after the check'
+Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job[0..2])).Us -contains 'Restart while still offline, then verify.')" 'True' 'report: to do before the check'
+# The page may run its own print button and nothing else
+$js = [regex]::Match($l, '<script>(.+?)</script>').Groups[1].Value; $sha = [Security.Cryptography.SHA256]::Create()
+Assert-Equal "$([regex]::Matches($l, '<script').Count) $($l.Contains("script-src 'sha256-$([Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($js))))'")) $($l -match 'https?://')" '1 True False' 'report: one script with its fingerprint, nothing from the internet'
+# Far too much for one page: lists are cut and say so
+$x = & $whole 'Triage' 60 'Red' $false @(); $many = 'a long line with many words about something that happened here ' * 3
+$x.Tools = @(1..12 | ForEach-Object { [pscustomobject]@{ Key = "t$_"; Name = "Tool $_"; Severity = 'High'; Trusted = $false; Why = $many } }); $x.Story = @(1..9 | ForEach-Object { "2026-08-12 19:4${_}: $many" })
+$x.Findings = @(1..30 | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = "Finding $_ $many"; Detail = ''; Fix = $null } }); $x.Sessions = @(1..40 | ForEach-Object { [pscustomobject]@{ Tool = 'Tool 1'; Start = '2026-08-12 19:44'; Who = $many; How = '' } })
+$l = New-JobReport -Results @($x); $zoom = [double]::Parse([regex]::Match($l, 'zoom:([\d.]+)').Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
+Assert-Equal "$($l -match 'and \d+ more tools in findings\.csv') $($l -match 'and \d+ more findings in findings\.csv') $($l -match 'and \d+ more sessions in sessions\.csv') $($zoom -ge 0.7 -and $zoom -lt 1) $([regex]::Matches($l, '<li>').Count -lt 25)" 'True True True True True' 'report: a huge job is cut to one page and says so'
 Assert-Equal ([bool](Import-CompanyInfo -ConfigDir (Join-Path $root 'config')).reportTo) $true 'company.json: loads'
 $r = New-AbuseReport -Clients @([pscustomobject]@{ CallbackHost = 'bad.example'; CallbackPort = '8041'; ClientId = 'abc'; SessionId = 's1'; SessionType = 'Access' }) -Downloads @([pscustomobject]@{ Tool = 'screenconnect'; Name = 'Inv.exe'; Sha256 = 'FF'; From = 'https://bad.example/i' })
 Assert-Equal ($r -match 'screenconnect\.com/report-abuse' -and $r -match 'bad\.example:8041' -and $r -match 'SHA256\s+: FF' -and $r -match 'registrar') $true 'abuse report: server, client, file, own domain'
@@ -596,7 +621,7 @@ Remove-Item -LiteralPath $cd -Recurse -Force
 
 # 35. Job file
 Import-Module (Join-Path $root 'lib\RMMToolkit.JobFile.psm1') -Force -DisableNameChecking
-foreach ($x in 'incident-summary.txt', 'evidence\registry.reg', 'customer-letter.html', 'findings.csv', 'result.json') { Assert-Equal (Test-JobFileContent $x 100) $true "job file: with $x" }
+foreach ($x in 'evidence\registry.reg', 'report.html', 'findings.csv', 'result.json') { Assert-Equal (Test-JobFileContent $x 100) $true "job file: with $x" }
 foreach ($x in 'evidence\removed-files\Party.exe', 'evidence/removed-files/data.txt', 'evidence\program-folders.zip', 'x.ps1', 'x.lnk') { Assert-Equal (Test-JobFileContent $x 100) $false "job file: without $x" }
 Assert-Equal (Test-JobFileContent 'big.txt' 90MB) $false 'job file: no huge files'
 $jr = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-job-$([guid]::NewGuid().ToString('N'))"; $pc = $env:COMPUTERNAME; if (-not $pc) { $env:COMPUTERNAME = 'TESTPC' }
@@ -605,9 +630,9 @@ foreach ($x in @('a_triage_1', 0, $env:COMPUTERNAME), @('a_cleanup_2', -1, $env:
     @{ Computer = $x[2]; Time = (Get-Date).AddDays($x[1]).ToString('o') } | ConvertTo-Json | Set-Content (Join-Path $jr "$($x[0])/result.json")
     'MZ' | Set-Content (Join-Path $jr "$($x[0])/evidence/removed-files/bad.exe"); 'reg' | Set-Content (Join-Path $jr "$($x[0])/evidence/x.reg")
 }
-$zf = Join-Path $jr 'job.zip'; $r = New-JobFile -OutputRoot $jr -Path $zf -Letter '<p>Hello</p>'
+$zf = Join-Path $jr 'job.zip'; $r = New-JobFile -OutputRoot $jr -Path $zf -Report '<p>Hello</p>'
 $z = [IO.Compression.ZipFile]::OpenRead($zf)
-Assert-Equal ((@($z.Entries | ForEach-Object { $_.FullName }) | Sort-Object) -join ' ') 'a_cleanup_2/evidence/x.reg a_cleanup_2/result.json a_triage_1/evidence/x.reg a_triage_1/result.json checksums.txt customer-letter.html not-included.txt' 'job file: this PC, this job, no programs'
+Assert-Equal ((@($z.Entries | ForEach-Object { $_.FullName }) | Sort-Object) -join ' ') 'a_cleanup_2/evidence/x.reg a_cleanup_2/result.json a_triage_1/evidence/x.reg a_triage_1/result.json checksums.txt not-included.txt report.html' 'job file: this PC, this job, no programs'
 $read = { param($n) $s = $z.GetEntry($n).Open(); $m = New-Object IO.MemoryStream; $s.CopyTo($m); $s.Dispose(); , $m.ToArray() }
 $lines = [Text.Encoding]::UTF8.GetString((& $read 'checksums.txt')) -split '\r?\n' | Where-Object { $_ -match '^[0-9a-f]{64}  ' }
 $h = [Security.Cryptography.SHA256]::Create()
@@ -764,7 +789,7 @@ Assert-Equal ((@(Get-PolicyFindings -Managed $true -Folder $pol) | ForEach-Objec
 Remove-Item -LiteralPath $pol -Recurse -Force
 $job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:00:00'; Verdict = 'Red'; Instances = @(); Tools = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Severity = 'High'; Trusted = $false }); Findings = @(); Sessions = @(); Blockable = $old41.Blockable }
     [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:10:00'; DryRun = $false; Verdict = 'Green'; Targets = @('anydesk') }, [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:11:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })
-Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-CustomerLetter -Results $job41) -match 'refuses to start AnyDesk' | ForEach-Object { 'letter' } | Select-Object -First 1)" 'AnyDesk letter' 'block: told to the customer'
+Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-JobReport -Results $job41) -match 'Blocked AnyDesk')" 'AnyDesk True' 'block: in the report'
 Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
 
 # ---------------------------------------------------------------------------
@@ -850,7 +875,7 @@ $ok43 = @([pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T10:00:00'; Verd
 $s43 = Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-02'); Assert-Equal "$($s43.Name) $($s43.Finished) $($s43.Verdict)" 'Microsoft Defender True Green' 'second opinion: the latest one'
 Assert-Equal @(Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-20') | Where-Object { $_ }).Count 0 'second opinion: an old one no longer counts'
 $job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
-Assert-Equal "$((New-CustomerLetter -Results $job43) -match 'Second opinion: Microsoft Defender found nothing')" 'True' 'second opinion: in the customer letter'
+Assert-Equal "$((New-JobReport -Results $job43) -match 'Second opinion: Microsoft Defender found nothing')" 'True' 'second opinion: in the report'
 Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
 
 # ---------------------------------------------------------------------------

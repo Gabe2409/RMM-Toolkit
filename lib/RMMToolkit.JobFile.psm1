@@ -2,7 +2,7 @@
 <#
     RMMToolkit.JobFile.psm1
     -----------------------
-    One zip with everything about a job for your own records: reports, letter,
+    One zip with everything about a job for your own records: the report,
     logs and saved registry entries, with a checksum for each file. The removed
     programs themselves stay on the PC: no mail server or antivirus would let
     them through, and nobody should start them by accident.
@@ -35,7 +35,7 @@ function Get-JobFolders {
 
 function New-JobFile {
     # Writes the zip and says what is in it: Files, LeftOut. Throws when nothing can be written.
-    param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$Path, [string]$Letter = '')
+    param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$Path, [string]$Report = '')
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $sums = [System.Collections.Generic.List[string]]::new(); $left = [System.Collections.Generic.List[string]]::new(); $n = 0
     $tmp = "$Path.tmp"
@@ -63,7 +63,7 @@ function New-JobFile {
         }
         $utf = New-Object Text.UTF8Encoding $true
         $text = { param($s) $utf.GetPreamble() + $utf.GetBytes($s) }
-        if ($Letter) { & $put 'customer-letter.html' (& $text $Letter) }
+        if ($Report) { & $put 'report.html' (& $text $Report) }
         if ($left.Count) { & $put 'not-included.txt' (& $text ("These stay on the PC in ${OutputRoot}:`r`n`r`n" + ($left -join "`r`n") + "`r`n")) }
         & $put 'checksums.txt' (& $text ("SHA256 of every file in this zip, made $(Get-Date -Format 'yyyy-MM-dd HH:mm') on $env:COMPUTERNAME with RMM Toolkit $(Get-ToolkitVersion)`r`n`r`n" + ($sums -join "`r`n") + "`r`n"))
     } finally { $zip.Dispose(); $sha.Dispose() }

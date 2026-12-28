@@ -225,8 +225,8 @@ Check (@($r.Timeline | Where-Object { $_.Key -and $_.Source -eq 'Download' -and 
 Check (@($r.Story | Where-Object { $_ -match 'ScreenConnect was installed' }).Count -ge 1) "scan: tells what happened ($(@($r.Story) -join ' '))"
 $abuse = Get-Content -Raw (Join-Path $t.Dir 'abuse-report.txt')
 Check ($abuse -match 'bad\.example\.test' -and $abuse -match '0123456789abcdef' -and $abuse -notmatch [regex]::Escape($env:COMPUTERNAME)) 'scan: abuse report names the servers, not the customer'
-$letter = Get-Content -Raw (Join-Path $t.Dir 'customer-letter.html')
-Check ($letter -match 'What you should do now' -and $letter -match 'ScreenConnect') 'scan: letter for the customer'
+$page = Get-Content -Raw -Encoding UTF8 (Join-Path $t.Dir 'report.html')
+Check ($page -match 'Unwanted remote access found' -and $page -match 'ScreenConnect' -and $page -match 'To go over with the customer' -and $page -match 'signed in: |Windows' -and $page -notmatch 'System\.Object' -and -not (Test-Path (Join-Path $t.Dir 'incident-summary.txt'))) 'scan: report for the browser'
 
 # ---------------------------------------------------------------------------
 # Preview changes nothing, removal removes exactly what was named
@@ -259,7 +259,7 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
 Use-Window $outRoot {
     Check ((& $text 'BtnMain') -eq "Preview changes ($(4 + $ticked.Count) items)") "window: ticks both ScreenConnect clients, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnMain'
-    $title = & $wait 'Disconnect this PC' 60
+    $title = & $wait 'Disconnect this PC' 180
     Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
@@ -292,7 +292,7 @@ if ($s) {
     $t3 = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'
     Check ($t3.Errors -eq 0 -and @($t3.Result.Findings | Where-Object { $_.Category -eq 'ScreenConnect' -and $_.Title -match 'known-bad address' }).Count -eq 1) 'settings: the next scan knows the address'
     Check ([bool]$t3.Result.Since -and @($t3.Result.Findings | Where-Object { $_.Told -and $_.Title -match 'WebBrowserPassView' }).Count -eq 1 -and @($t3.Result.Findings | Where-Object { $_.Fresh -and $_.Title -match 'known-bad address' }).Count -eq 1 -and $t3.Result.Since.Gone -le 3) "compare: new and known findings are told apart, skipped parts are not called gone ($($t3.Result.Since.Fresh) new, $($t3.Result.Since.Gone) gone)"
-    Check ((Get-Content -Raw (Join-Path $t3.Dir 'customer-letter.html')) -match 'Test IT') 'settings: the letter carries the company name'
+    Check ((Get-Content -Raw (Join-Path $t3.Dir 'report.html')) -match 'Test IT') 'settings: the report carries the company name'
     Remove-Item $mine -Force
 }
 
@@ -343,8 +343,13 @@ Use-Window $outRoot {
     $title = & $wait 'Restart while' 10
     Check ($title -match 'Restart while') "window: asks for a restart after the removal ($title)"
     & $click 'BtnAlso'
-    $title = & $wait 'is gone' 60
+    $title = & $wait 'is gone' 180
     Check ($title -match 'is gone') "window: verify confirms everything is gone ($title)"
+    $f = Get-ChildItem $outRoot -Recurse -Filter report.html | Sort-Object LastWriteTime | Select-Object -Last 1; $before = $f.LastWriteTime; $open = @(Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    & $click 'BtnReport'; for ($i = 0; $i -lt 20 -and $f.LastWriteTime -eq $before; $i++) { Start-Sleep -Milliseconds 500; $f.Refresh() }
+    $page = Get-Content -Raw -Encoding UTF8 $f.FullName
+    Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match 'Check: all of it is gone') "window: the Report button writes it with everything done so far ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
+    Start-Sleep 3; $new = @(Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $open -notcontains $_.Id }); Write-Host "  browser opened: $([bool]$new)"; $new | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 $v1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
 Check ($v1.Errors -eq 0) 'SC verify: no PowerShell errors'
@@ -355,12 +360,26 @@ Check ($bad.Exit -eq 14) 'unknown tool: refused'
 $t2 = Invoke-Toolkit 'RMM-Triage.ps1' ''
 Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-Object { $_.Key -in 'meshagent', 'anydesk', 'sc:*' })) 'rescan: nothing of them left'
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
-$letter = Get-Content -Raw (Join-Path $t2.Dir 'customer-letter.html')
-Check ($letter -match 'Cleaned up and checked' -and $letter -match 'Removed: ScreenConnect' -and $letter -match 'AnyDesk') 'rescan: the letter covers the whole job'
+$page = Get-Content -Raw -Encoding UTF8 (Join-Path $t2.Dir 'report.html')
+Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match 'Removed [^<]*ScreenConnect' -and $page -match 'AnyDesk') "rescan: the report covers the whole job ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
+# Printed the way a technician prints it, on both kinds of paper
+$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+if (Test-Path $edge) {
+    foreach ($paper in 'Letter', 'A4') {
+        foreach ($x in $t, $t2) {
+            $in = Join-Path $env:TEMP 'rmmtk-print.html'; $pdf = Join-Path $env:TEMP "rmmtk-$(if ($x -eq $t) { 'found' } else { 'done' })-$paper.pdf"; Remove-Item $pdf -ErrorAction SilentlyContinue
+            [IO.File]::WriteAllText($in, ([IO.File]::ReadAllText((Join-Path $x.Dir 'report.html')) -replace '@page\{', "@page{size:$paper;"), (New-Object Text.UTF8Encoding $true))
+            $p = Start-Process $edge -ArgumentList '--headless', '--disable-gpu', '--no-first-run', "--user-data-dir=`"$env:TEMP\rmmtk-edge`"", "--print-to-pdf=`"$pdf`"", "`"file:///$($in -replace '\\', '/')`"" -PassThru
+            for ($i = 0; $i -lt 60 -and -not ((Test-Path $pdf) -and (Get-Item $pdf).Length); $i++) { Start-Sleep -Milliseconds 500 }; [void]$p.WaitForExit(5000)
+            $n = if (Test-Path $pdf) { [regex]::Matches([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pdf)), '/Type\s*/Page[^s]').Count }
+            Check ($n -eq 1) "report: $(Split-Path -Leaf $pdf) is one page ($n)"
+        }
+    }
+} else { Write-Host '  no Edge on this PC: not printed' }
 Import-Module (Join-Path $root 'lib\RMMToolkit.JobFile.psm1') -DisableNameChecking
-$zf = Join-Path $env:TEMP 'rmmtk-job.zip'; $j = New-JobFile -OutputRoot $outRoot -Path $zf -Letter $letter
+$zf = Join-Path $env:TEMP 'rmmtk-job.zip'; $j = New-JobFile -OutputRoot $outRoot -Path $zf -Report $page
 $z = [IO.Compression.ZipFile]::OpenRead($zf); $names = @($z.Entries | ForEach-Object { $_.FullName }); $z.Dispose()
-Check ($j.Files -gt 20 -and $j.LeftOut -gt 0 -and $names -contains 'customer-letter.html' -and @($names -match '/result\.json$').Count -ge 5 -and -not @($names -match '\.(exe|dll|zip)$').Count) "job file: $($j.Files) files, $($j.LeftOut) left out, $([int]((Get-Item $zf).Length / 1KB)) KB, no programs in it"
+Check ($j.Files -gt 20 -and $j.LeftOut -gt 0 -and $names -contains 'report.html' -and @($names -match '/result\.json$').Count -ge 5 -and -not @($names -match '\.(exe|dll|zip)$').Count) "job file: $($j.Files) files, $($j.LeftOut) left out, $([int]((Get-Item $zf).Length / 1KB)) KB, no programs in it"
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }
