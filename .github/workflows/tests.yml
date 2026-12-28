@@ -74,6 +74,11 @@ jobs:
       - name: Scan, remove, verify
         shell: powershell
         run: ./tests/Run-Guarded.ps1 Integration.ps1
+      - name: TEMP report into the log
+        if: always() && matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          foreach ($f in Get-ChildItem $env:TEMP\rmmtk-*-Letter.pdf) { "PIC $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)))" }
       - name: Keep the pictures of the window
         if: always()
         uses: actions/upload-artifact@v4

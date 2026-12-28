@@ -537,7 +537,7 @@ $abuse = New-AbuseReport -Clients @($badSc | ForEach-Object { $f = $_.InstallFol
 if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -Encoding UTF8 }
 
 $report = Join-Path $out 'report.html'
-$pc = @($(if ($computer) { "$($computer.Manufacturer) $($computer.Model)".Trim(); $computer.System }), $(if ($computer -and $computer.UserName) { "signed in: $($computer.UserName -replace '^.*\\')" }) | Where-Object { $_ }) -join ', '
+$pc = @(if ($computer) { "$($computer.Manufacturer) $($computer.Model)".Trim(); $computer.System; if ($computer.UserName) { "signed in: $($computer.UserName -replace '^.*\\')" } }) -join ', '
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
     -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -About $pc -SummaryPath $report
 # The whole job on one page. The window writes it again when it is opened, with everything that was done since.

@@ -226,7 +226,7 @@ Check (@($r.Story | Where-Object { $_ -match 'ScreenConnect was installed' }).Co
 $abuse = Get-Content -Raw (Join-Path $t.Dir 'abuse-report.txt')
 Check ($abuse -match 'bad\.example\.test' -and $abuse -match '0123456789abcdef' -and $abuse -notmatch [regex]::Escape($env:COMPUTERNAME)) 'scan: abuse report names the servers, not the customer'
 $page = Get-Content -Raw -Encoding UTF8 (Join-Path $t.Dir 'report.html')
-Check ($page -match 'Unwanted remote access found' -and $page -match 'ScreenConnect' -and $page -match 'To go over with the customer' -and -not (Test-Path (Join-Path $t.Dir 'incident-summary.txt'))) 'scan: report for the browser'
+Check ($page -match 'Unwanted remote access found' -and $page -match 'ScreenConnect' -and $page -match 'To go over with the customer' -and $page -match 'signed in: |Windows' -and $page -notmatch 'System\.Object' -and -not (Test-Path (Join-Path $t.Dir 'incident-summary.txt'))) 'scan: report for the browser'
 
 # ---------------------------------------------------------------------------
 # Preview changes nothing, removal removes exactly what was named

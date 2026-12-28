@@ -500,6 +500,9 @@ $s = Get-JobSummary -Results ($job + (& $whole 'Undo' 10 'Amber' $false @($fx)))
 Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Findings[0].State)" '1 0 Open' 'job: an undone fix is not claimed'
 $s = Get-JobSummary -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))
 Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Tools[0].State) $($s.Findings[0].State)" '0 0 Came back Came back' 'job: what a later scan finds again came back'
+$x = & $whole 'Triage' 5 'Red' $false @(); $x.Tools = @([pscustomobject]@{ Key = 'x'; Name = 'X'; Severity = 'Low'; Trusted = $false; Why = 'installed' })
+$x.Findings = @('High', 'Medium' | ForEach-Object { [pscustomobject]@{ Severity = $_; Category = 'Protection'; Title = "Still $_"; Detail = ''; Fix = $null } }); $s = Get-JobSummary -Results ($job + $x)
+Assert-Equal "$(@($s.Findings | ForEach-Object { $_.Title }) -join ', ') | $(@($s.Tools | Where-Object { $_.Name -eq 'X' })[0].State)" 'Still High, Still Medium, Task Manager is blocked | Noted' 'job: open findings first; a small tool that is there is not called gone'
 $l = New-JobReport -Results ($job + (& $whole 'Triage' 5 'Green' $false @())) -Computer 'PC1' -Company ([pscustomobject]@{ name = 'Fix & Co'; phone = '555'; reportTo = @('report.example') })
 Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match 'ScreenConnect was removed' -and $l -match 'Report it: report\.example') $true 'report: the whole job after the last scan'
 Assert-Equal "$((New-JobReport -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))) -match 'Unwanted remote access found')" 'True' 'report: no all-clear when it came back'

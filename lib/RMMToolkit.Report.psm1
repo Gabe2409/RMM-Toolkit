@@ -117,16 +117,16 @@ function Get-JobSummary {
         $v = @($all | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt $end -and (Get-ResultGroup @($_.Targets)[0]) -eq $g })
         $check[$g] = if ($v) { [string]$v[-1].Verdict } else { '' }
     }
-    # $here = still in the last scan. Something done before that scan and still in it came back, or never went.
+    # $now = its rating in the last scan, if it is still there. Something done before that scan and still in it came back, or never went; harmless leftovers of a tool don't count.
     $state = {
-        param($key, $here, $severity, $trusted)
+        param($key, $now, $trusted)
         $when = if ($done.ContainsKey($key)) { $done[$key] } elseif ($key -like 'sc:*' -and $done.ContainsKey('sc:*')) { $done['sc:*'] }
         $word = if ($key -like 'fix:*') { 'Put right' } else { 'Removed' }
-        if ($when -and $here -and $lastTime -gt $when) { return 'Came back' }
+        if ($when -and $lastTime -gt $when -and $(if ($key -like 'fix:*') { $now } else { $now -in 'High', 'Medium' })) { return 'Came back' }
         if ($when) { return $(switch ($check[(Get-ResultGroup $key)]) { 'Green' { $word } 'Red' { 'Not fully gone' } default { if ($lastTime -gt $when) { $word } else { "$word, not checked yet" } } }) }
         if ($trusted) { return 'Yours' }
-        if (-not $here) { return 'Gone' }
-        if ($severity -in 'High', 'Medium') { return 'Still there' }
+        if (-not $now) { return 'Gone' }
+        if ($now -in 'High', 'Medium') { return 'Still there' }
         return 'Noted'
     }
 
@@ -136,7 +136,7 @@ function Get-JobSummary {
         param($s, $key, $name, $to, $since, $why, $severity, $trusted)
         if (-not $tools.Contains($key) -or $rank[$severity] -lt $rank[$tools[$key].Severity]) { $tools[$key] = [pscustomobject]@{ Key = $key; Name = $name; To = $to; Since = $since; Why = $why; Severity = $severity; Trusted = $trusted; State = '' } }
         $tools[$key].Trusted = $trusted
-        if ($s -eq $job.Last) { $here[$key] = $severity -in 'High', 'Medium' }
+        if ($s -eq $job.Last) { $here[$key] = $severity }
     }
     foreach ($s in $scans) {
         foreach ($i in @($s.Instances | Where-Object { $_ })) {
@@ -153,7 +153,7 @@ function Get-JobSummary {
     foreach ($k in ($done.Keys | Where-Object { $_ -notlike 'fix:*' -and -not $tools.Contains($_) -and ($_ -ne 'sc:*' -or -not @($tools.Keys -like 'sc:*').Count) })) {
         $tools[$k] = [pscustomobject]@{ Key = $k; Name = $(if ($k -like 'sc:*') { 'ScreenConnect' } else { $k }); To = ''; Since = ''; Why = ''; Severity = 'Medium'; Trusted = $false; State = '' }
     }
-    foreach ($t in $tools.Values) { $t.State = & $state $t.Key ([bool]$here[$t.Key]) $t.Severity $t.Trusted }
+    foreach ($t in $tools.Values) { $t.State = & $state $t.Key $here[$t.Key] $t.Trusted }
     $job.Tools = @($tools.Values | Sort-Object { $_.Trusted }, { $rank[$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)
     $gone = 'Removed', 'Removed, not checked yet', 'Not fully gone'
     $job.Removed = @($job.Tools | Where-Object { $_.State -in $gone } | ForEach-Object { $_.Name } | Select-Object -Unique)
@@ -165,14 +165,15 @@ function Get-JobSummary {
         foreach ($f in @($s.Findings | Where-Object { $_ })) {
             $x = Get-FindingFix $f; $k = if ($x) { [string]$x.Id } else { "$($f.Category)|$($f.Title)" }
             if ($x -and $f.Category -ne 'Keep out') { $text[$k] = [string]$f.Title }
-            if ($s -eq $job.Last) { $still[$k] = $true }
+            if ($s -eq $job.Last) { $still[$k] = [string]$f.Severity }
             if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Not checked', 'Virus scan' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
             if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = '' } }
         }
     }
-    foreach ($f in $found.Values) { $f.State = if ($f.Past) { 'Happened' } else { (& $state $f.Key ([bool]$still[$f.Key]) $f.Severity $false) -replace '^Still there$', 'Open' } }
-    $job.Findings = @($found.Values | Sort-Object { $rank[$_.Severity] })
-    $job.Fixed = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) -and (& $state $_ ([bool]$still[$_]) '' $false) -ne 'Came back' } | Sort-Object | ForEach-Object { $text[$_] })
+    foreach ($f in $found.Values) { $f.State = if ($f.Past) { 'Happened' } else { (& $state $f.Key $still[$f.Key] $false) -replace '^Still there$', 'Open' } }
+    # What still needs somebody comes first
+    $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] })
+    $job.Fixed = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) -and (& $state $_ $still[$_] $false) -ne 'Came back' } | Sort-Object | ForEach-Object { $text[$_] })
     $job.Unread = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Not checked' } | ForEach-Object { [string]$_.Title })
 
     $blocks = @{}; foreach ($b in @($scans | ForEach-Object { Get-Prop $_ 'Blockable' } | Where-Object { $_ })) { $blocks[(Get-FixId 'Block' ([string]$b.Key))] = [string]$b.Name; $blocks["off:$(Get-FixId 'Block' ([string]$b.Key))"] = Get-FixId 'Unblock' ([string]$b.Key) }
@@ -288,6 +289,7 @@ function New-JobReport {
         elseif ($j.Last.Verdict -eq 'Green') { 'green', 'No unwanted remote access found', 'Nothing to do on this PC.' }
         else { 'amber', 'Some things to go over', 'No unwanted remote access was found, but a few things are worth a look.' }
 
+    foreach ($t in $j.Tools) { if ($t.State -ne 'Still there') { $t.Why = $t.Why -replace '^running now(, |$)' } }
     # What goes into the lists. Tools that are nothing to worry about share one line.
     $big = @($j.Tools | Where-Object { -not $_.Trusted -and ($_.Severity -in 'High', 'Medium' -or $_.State -notin 'Gone', 'Noted') })
     $small = @($j.Tools | Where-Object { $big -notcontains $_ } | ForEach-Object { "$($_.Name)$(if ($_.Trusted) { ' (yours)' } elseif ($_.State -eq 'Gone') { ' (gone now)' } elseif ($_.Why -match '^[^,:]+') { " ($($Matches[0]))" })" } | Select-Object -Unique)
@@ -298,18 +300,18 @@ function New-JobReport {
 
     $us = [string](Get-Prop $Company 'name'); $contact = @('phone', 'email', 'website' | ForEach-Object { Get-Prop $Company $_ } | Where-Object { $_ })
     # Height in print, in pixels, a little too high rather than too low. Capitals are wider than other letters, Asian ones twice as wide.
-    $lines = { param($t, $wide, $most) $x = [string]$t; $w = $x.Length + ($x -replace '[\u0000-\u10ff]').Length + 0.4 * ($x -creplace '[^A-Z]').Length + 0.6 * ($x -creplace '[^MW@mw]').Length; [math]::Min($most, [math]::Max(1, [math]::Ceiling($w / $wide))) }
+    $lines = { param($t, $wide, $most) $x = [string]$t; $w = $x.Length + 1.2 * ($x -replace '[\u0000-\u10ff]').Length + 0.3 * ($x -creplace '[^A-Z]').Length + 1.3 * ($x -creplace '[^MW]').Length; [math]::Min($most, [math]::Max(1, [math]::Ceiling($w / $wide))) }
     $sum = { param($items, $each) $s = 0; foreach ($i in $items) { $s += & $each $i }; $s }
     $height = {
         param($n)
         $s = 75 + [math]::Max(41 + 14 * (& $lines "$Computer, $(Get-Prop $j.Last 'About')" 78 3), 14 * ((& $lines $us 36 3) + (& $lines ($contact -join '  |  ') 38 5))) + 14 * (& $lines $lead 112 4)
-        if ($big) { $s += 45 + (& $sum ($big | Select-Object -First $n.Tools) { param($t) 6 + 14 * [math]::Max((& $lines $t.To 26 2), (& $lines $t.Name 56 2) + (& $lines $t.Why 76 2)) }) + 18 * [int]($big.Count -gt $n.Tools) }
+        if ($big) { $s += 45 + (& $sum ($big | Select-Object -First $n.Tools) { param($t) 6 + 14 * [math]::Max((& $lines $t.To 26 2), (& $lines $t.Name 56 2) + (& $lines $t.Why 82 2)) }) + 18 * [int]($big.Count -gt $n.Tools) }
         if ($small) { $s += 4 + 14 * (& $lines ($small -join ', ') 90 2) + $(if (-not $big) { 28 } else { 0 }) }
-        if ($about) { $s += 28 + [math]::Max((& $sum ($j.Story | Select-Object -First $n.Story) { param($t) 2 + 14 * (& $lines $t 59 3) }), 18 * [int]($sessions.Count -gt $n.Sessions) + (& $sum ($sessions | Select-Object -First $n.Sessions) { param($t) 2 + 14 * (& $lines "$($t.Tool): $($t.Who)" 40 2) })) }
-        if ($j.Findings) { $s += 28 + (& $sum ($j.Findings | Select-Object -First $n.Findings) { param($t) 6 + 14 * (& $lines $t.Title 106 2) }) + 18 * [int]($j.Findings.Count -gt $n.Findings) }
+        if ($about) { $s += 28 + [math]::Max((& $sum ($j.Story | Select-Object -First $n.Story) { param($t) 2 + 14 * (& $lines $t 64 3) }), 18 * [int]($sessions.Count -gt $n.Sessions) + (& $sum ($sessions | Select-Object -First $n.Sessions) { param($t) 2 + 14 * (& $lines "$($t.Tool): $($t.Who)" 43 2) })) }
+        if ($j.Findings) { $s += 28 + (& $sum ($j.Findings | Select-Object -First $n.Findings) { param($t) 6 + 14 * (& $lines $t.Title 114 2) }) + 18 * [int]($j.Findings.Count -gt $n.Findings) }
         if ($unread) { $s += 4 + 14 * (& $lines $unread 112 4) }
-        $s += 28 + [math]::Max((& $sum ($steps | Select-Object -First $n.Steps) { param($t) 2 + 14 * (& $lines $t.Text 41 3) }), (& $sum $todo.Us { param($t) 2 + 14 * (& $lines $t 57 3) }))
-        if ($todo.Them) { $s += 40 + (& $sum $todo.Them { param($t) 2 + 14 * (& $lines $t 57 3) }) / 2 }
+        $s += 28 + [math]::Max((& $sum ($steps | Select-Object -First $n.Steps) { param($t) 2 + 14 * (& $lines $t.Text 44 3) }), (& $sum $todo.Us { param($t) 2 + 14 * (& $lines $t 61 3) }))
+        if ($todo.Them) { $s += 40 + (& $sum $todo.Them { param($t) 2 + 14 * (& $lines $t 61 3) }) / 2 }
         $s
     }
     $room = 940; $n = @{ Tools = 8; Story = 7; Sessions = 8; Findings = 12; Steps = 8 }; $least = @{ Tools = 4; Story = 4; Sessions = 4; Findings = 4; Steps = 5 }
@@ -380,7 +382,7 @@ small,td span,li span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-li
 .two{display:flex;gap:28px}.two section{flex:1;min-width:0}ul{margin:0;padding:0;list-style:none}li{margin:2px 0;padding-left:14px;position:relative;break-inside:avoid}li:before{content:"";position:absolute;left:2px;top:.6em;width:4px;height:4px;border-radius:50%;background:#5a6478}
 .todo li{padding-left:20px}.todo li:before{left:0;top:.2em;width:.85em;height:.85em;background:none;border:1.5px solid #5a6478;border-radius:2px}.wide ul{columns:2;column-gap:28px}
 footer{margin-top:16px;border-top:1px solid #dce1ea;padding-top:6px;font-size:11px;overflow-wrap:anywhere}
-@page{margin:11mm}@media print{body{background:none;font-size:10.5px;line-height:1.32;-webkit-print-color-adjust:exact;print-color-adjust:exact}.bar{display:none}.page{max-width:none;margin:0;padding:0;border:0;zoom:ZOOM}
+@page{margin:0}@media print{body{padding:11mm;background:none;font-size:10.5px;line-height:1.32;-webkit-print-color-adjust:exact;print-color-adjust:exact}.bar{display:none}.page{max-width:none;margin:0;padding:0;border:0;zoom:ZOOM}
 h1{font-size:19px}h2{font-size:12px;margin:10px 0 2px}small{font-size:10px}.box{margin-top:8px;padding:6px 12px}.box strong{font-size:14px}td{padding-top:2.5px;padding-bottom:2.5px}li{margin:1px 0}footer{margin-top:10px;padding-top:4px;font-size:9.5px}}
 '@ -replace '\r?\n' -creplace 'ZOOM', $zoom
     # The only script the page may run is this one; its fingerprint is in the page's own rules
