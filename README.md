@@ -32,8 +32,10 @@ holds the next step:
 5. **Restart while still offline, then verify.** Open `Launch.bat` again; it remembers where you were.
    Scan once more before the PC goes back online.
 6. **Second opinion**, if you like: Microsoft's virus scanner looks over the PC as well.
-7. **Customer letter.** Prints what was found, what you did and what the customer should do now.
-8. **Save job file.** One zip for your records: reports, letter, logs and saved registry entries, with a
+7. **Report.** The whole job on one page, in the browser, ready to print or save as PDF: which tools were
+   there and what became of them, what happened, who connected, what you did and what is still to do, with
+   boxes to tick.
+8. **Save job file.** One zip for your records: the report, logs and saved registry entries, with a
    checksum for each file. Removed programs stay on the PC. It holds private details of the customer.
 
 The state lives in the output folder, so closing the window or restarting keeps your place. A second scan
@@ -114,7 +116,7 @@ toolkit stays on the PC except the rules.
 - Tools on your trusted list are never blocked. If you use ScreenConnect yourself, it can't be blocked either:
   Windows can't tell your client from an attacker's.
 - To allow a tool again: scan, tick **X is blocked** under **Findings**, or click **Undo fixes**.
-- The customer letter says what is blocked. PCs whose company already uses App Control keep their own rules as well;
+- The report says what is blocked. PCs whose company already uses App Control keep their own rules as well;
   there the block may only work after a restart, and the toolkit says so.
 
 ## Drivers and the second opinion
@@ -182,7 +184,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
 |-- lib\RMMToolkit.Update.psm1  Downloads a new version, checks it and puts it in place.
-|-- lib\RMMToolkit.Report.psm1  The story, the customer letter, the abuse report. Reads nothing.
+|-- lib\RMMToolkit.Report.psm1  The story, the one-page report, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 Every change to the PC goes through this one.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
@@ -190,7 +192,7 @@ RMM-Toolkit\
 |-- config\bad-drivers.txt      Fingerprints of dangerous drivers. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
-|-- config\company.json         Where customers report fraud, for the letter.
+|-- config\company.json         Where customers report fraud, for the report.
 |-- checksums.txt               Every file of the download with its checksum.
 |-- tools\Update-Lists.ps1      Refreshes both lists below and makes the next version out of it. Weekly on GitHub.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
@@ -204,7 +206,7 @@ Click **Settings** at the top of the window:
 
 ![The settings window (example data)](docs/settings.png)
 
-- **Your company**: name, phone, email and website for the customer letter.
+- **Your company**: name, phone, email and website for the top of the report.
 - **Your own ScreenConnect addresses**: clients that connect there are reported as yours and never ticked.
   Exact address, or a wildcard such as `*.my-company.com`. An address that many companies share, such as
   `*.screenconnect.com`, is refused: it would trust attackers as well.
@@ -316,9 +318,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 
 ## Output (`C:\Users\Public\RMM-Triage\<PC>_<mode>_<timestamp>\`)
 
-- `incident-summary.txt`: the technician report
-- `customer-letter.html`: one page in plain words for the customer. It covers the whole job: open it from the
-  window after the last scan and print it
+- `report.html`: the whole job on one printed page. The **Report** button writes it new with everything done so
+  far. Lists that are too long for the page are cut and name the file that has the rest
 - `abuse-report.txt`: the attacker's servers, client IDs and installer hashes, ready to paste into the report
   form of the tool's maker, who can close the account. Names no customer
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`

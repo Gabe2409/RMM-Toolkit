@@ -1,5 +1,5 @@
 {
-  "_comment": "Printed on the customer letter. Leave a field empty to skip it. reportTo: where your customers report fraud; the two below are for the United States.",
+  "_comment": "Printed on the report. Leave a field empty to skip it. reportTo: where your customers report fraud; the two below are for the United States.",
   "name": "",
   "phone": "",
   "email": "",

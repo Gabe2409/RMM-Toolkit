@@ -81,7 +81,7 @@ Write-TriageLog "RMM-Triage $ToolkitVersion | Host $env:COMPUTERNAME | User $env
 # 1. Read everything, side by side
 # ---------------------------------------------------------------------------
 $work = Get-ToolSnapshotWork
-$work['Computer']    = { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop | Select-Object UserName, PartOfDomain, Domain, Manufacturer, Model }
+$work['Computer']    = { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop | Select-Object UserName, PartOfDomain, Domain, Manufacturer, Model, @{ n = 'System'; e = { (Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ' } } }
 $work['SafeMode']    = { Get-SafeModeServices }
 $work['NetServices'] = { Get-NetworkTriggeredServices }
 $work['Logon']       = { Get-LogonHijackEntries }
@@ -536,53 +536,17 @@ if ($warn) { $next = @(((@($warn | Select-Object -Unique) + $next[0]) -join ' ')
 $abuse = New-AbuseReport -Clients @($badSc | ForEach-Object { $f = $_.InstallFolder; $_ | Select-Object *, @{ n = 'Arrived'; e = { if ($f -and [IO.Directory]::Exists($f)) { [IO.Directory]::GetCreationTime($f) } } } }) -Others $badTools -Downloads @($downloads | Where-Object { $_.Bad }) -Sessions $sessions
 if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -Encoding UTF8 }
 
-$s = [System.Collections.Generic.List[string]]::new()
-$block = { param($title, $lines) $s.Add(''); $s.Add($title); if (@($lines).Count) { foreach ($l in $lines) { $s.Add("  $l") } } else { $s.Add('  none') } }
-$s.Add('REMOTE ACCESS SCAN - SUMMARY'); $s.Add('============================')
-$s.Add("Computer name   : $env:COMPUTERNAME$(if ($computer) { " ($($computer.Manufacturer) $($computer.Model))" })")
-$s.Add("Run by          : $env:USERDOMAIN\$env:USERNAME (admin: $isAdmin)")
-$s.Add("Signed-in user  : $(if ($computer) { $computer.UserName })")
-$s.Add("Date/time       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), took $([int]$clock.Elapsed.TotalSeconds) s")
-$s.Add("Toolkit version : $ToolkitVersion (signatures $($cfg.Signatures.version))")
-$s.Add("Verdict         : $(if ($someoneIn) { 'REMOTE ACCESS FOUND' } elseif ($high) { 'SERIOUS FINDINGS' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'No significant signs' })  [High=$($high.Count) Medium=$($medium.Count)]")
-if ($compared) { $s.Add("Since last scan : $($compared.Fresh) new, $($compared.Gone) gone (compared with $($compared.Time.ToString('yyyy-MM-dd HH:mm')))") }
-$s.Add("Next step       : $($next[0])")
-if ($story) { & $block 'WHAT HAPPENED' $story }
-& $block 'SCREENCONNECT CLIENTS' @(foreach ($i in $scInstances) {
-    "Client ID $(Get-InstanceKey $i)$(if (Test-HostListed $i.CallbackHost $trustedHosts -Trusted) { ' (trusted)' })"
-    "  Callback host : $($i.CallbackHost):$($i.CallbackPort)"; "  Session       : $($i.SessionId), type $($i.SessionType)"; "  Folder        : $($i.InstallFolder)"; "  Service       : $(if ($i.ServiceName) { "$($i.ServiceName) [$($i.State)/$($i.StartMode)]" } else { "none, $($i.State)" })"
-    if ($i.CustomProps) { "  Labels        : $(@($i.CustomProps) -join ' | ')" } })
-& $block 'OTHER REMOTE TOOLS' @(foreach ($t in $toolRows) { "[$($t.Severity)] $($t.Name): $($t.Why)$(if ($t.Controller) { "; reports to $($t.Controller)" })"; foreach ($x in $t.Items) { "    $x" } })
-& $block 'LIVE CONNECTIONS OF REMOTE TOOLS' @($connections | ForEach-Object { "$($_.Tool), PID $($_.OwningProcess) -> $($_.RemoteAddress):$($_.RemotePort) [$($_.State)]" })
-& $block 'WHO CONNECTED (newest 25, all in sessions.csv)' @($sessions | Select-Object -First 25 | ForEach-Object { "$($_.Start.ToString('yyyy-MM-dd HH:mm'))  $($_.Tool): $($_.Who) $($_.How)" })
-& $block 'HIGH AND MEDIUM FINDINGS' @(foreach ($f in ($high + $medium + $told)) { "[$($f.Severity)] $(if ($f.Fresh) { 'NEW ' } elseif ($f.Told) { 'EARLIER ' })$($f.Category): $($f.Title)"; if ($f.Detail) { "         $($f.Detail)" }; if ($f.Fix) { "         Fix: $($f.Fix.Text) ($($f.Fix.Id))" } })
-& $block "SERVICES ADDED IN THE LAST $RecentDays DAYS" @($sorted | Where-Object { $_.Category -eq 'New service' } | ForEach-Object { "[$($_.Severity)] $($_.Title)"; "         $($_.Detail)" })
-& $block 'NOT CHECKED' @($sorted | Where-Object { $_.Category -eq 'Not checked' } | ForEach-Object { "$($_.Title). $($_.Detail)" })
-& $block 'RECOMMENDED FOLLOW-UP' @(
-    if ($badSc -or $badTools) { '- Preview the removal, disconnect the network (cable out, Wi-Fi off), then remove.'; '- Reboot while still offline, verify, then scan once more before going back online.' }
-    foreach ($x in ($high + $told | Where-Object { $_.Category -eq 'Known attack' -and $_.Title -like 'Traces of*' })) { "- $($x.Detail -replace ' Found: .*$', '')" }
-    if (@($high | Where-Object { $_.Category -eq 'Device management' })) { '- An unknown server manages this PC: disconnect it under Settings > Accounts > Access work or school, or it can bring everything back.' }
-    if ($askTools) { '- Ask the customer about each remaining remote tool and remove only what they did not install.' }
-    if ($someoneIn) {
-        '- From a CLEAN device: change the email password first (the phishing came from a compromised contact), then banking, then everything else. Turn on MFA.'
-        '- Check email forwarding rules, recovery phone/email and signed-in sessions.'
-        '- Treat anything typed or shown during the remote sessions as seen. Call the bank if financial sites were open.'
-        if ($abuse) { '- Send abuse-report.txt to the maker of the tool, who can close the attacker''s account.' }
-    }
-    if (@($high + $told | Where-Object { $_.Category -eq 'Snooping' -and $_.Severity -eq 'High' })) { '- Saved passwords were read or copied: treat every saved password as stolen and change it from a clean device.' }
-    if (@($high | Where-Object { $_.Category -in 'Startup', 'Screen blocker', 'Sign-in' })) { '- Something is set to take over the screen or the sign-in: tick it under Findings, or name its fix id to RMM-Fix.ps1.' }
-    if (@($high + $told | Where-Object { $_.Category -eq 'Typed command' -and $_.Severity -eq 'High' })) { '- Somebody was tricked into running a command: treat saved browser passwords as stolen, even without a remote tool.' }
-    if ($high -or $told) { '- Run a full Defender (or equivalent) scan and an offline scan after the cleanup.' }
-    if ($code -eq 0 -and -not $told) { '- No action required based on this scan. Keep this report on file.' })
-$s.Add(''); $s.Add('Files: customer-letter.html, findings.csv, sessions.csv, timeline.csv, autostart.csv, recent-programs.csv, recent-opened.csv, programs-run.csv, installed-programs.csv, technician-log.txt, raw\*.json')
-$s | Set-Content -Path (Join-Path $out 'incident-summary.txt') -Encoding UTF8
-
-Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Count) Medium=$($medium.Count). Summary: $(Join-Path $out 'incident-summary.txt')" -Level OK
-Write-Host ''
-$s | ForEach-Object { Write-Host $_ }
+$report = Join-Path $out 'report.html'
+$pc = @($(if ($computer) { "$($computer.Manufacturer) $($computer.Model)".Trim(); $computer.System }), $(if ($computer -and $computer.UserName) { "signed in: $($computer.UserName -replace '^.*\\')" }) | Where-Object { $_ }) -join ', '
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
-    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'incident-summary.txt')
-# For the customer, in plain words. The window writes it again after the removal, with everything that was done.
-New-CustomerLetter -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -Company (Import-CompanyInfo -ConfigDir (Join-Path $PSScriptRoot 'config')) | Set-Content -Path (Join-Path $out 'customer-letter.html') -Encoding UTF8
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -About $pc -SummaryPath $report
+# The whole job on one page. The window writes it again when it is opened, with everything that was done since.
+[void](Write-JobReport -Folder $out -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -ConfigDir (Join-Path $PSScriptRoot 'config'))
+Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Count) Medium=$($medium.Count). Report: $report" -Level OK
+Write-Host "`n$(if ($someoneIn) { 'REMOTE ACCESS FOUND' } elseif ($high) { 'SERIOUS FINDINGS' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'NO SIGNIFICANT SIGNS' })$(if ($compared) { "  ($($compared.Fresh) new, $($compared.Gone) gone since the last scan)" })"
+Write-Host "$($next[0])`n"
+foreach ($l in $story) { Write-Host "  $l" }
+foreach ($f in ($high + $medium + $told)) { Write-Host "  [$($f.Severity)] $($f.Category): $($f.Title)" }
+Write-Host "`nReport: $report"
 Write-ToolkitProgress 100 'Finished'
 exit $code

@@ -62,7 +62,7 @@
         <Border Style="{StaticResource Card}">
           <StackPanel>
             <TextBlock Style="{StaticResource Head}" Text="Your company"/>
-            <TextBlock Style="{StaticResource Hint}" Text="Printed on the customer letter. Leave a field empty to skip it."/>
+            <TextBlock Style="{StaticResource Hint}" Text="Printed on the report. Leave a field empty to skip it."/>
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition Width="*"/><ColumnDefinition Width="20"/><ColumnDefinition Width="70"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>

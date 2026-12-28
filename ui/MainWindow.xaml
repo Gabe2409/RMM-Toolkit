@@ -392,8 +392,7 @@
         <Button x:Name="BtnScan" Style="{StaticResource Btn}" Content="Scan again" Margin="0,0,8,0"/>
         <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,8,0"/>
         <Button x:Name="BtnSecond" Style="{StaticResource Btn}" Content="Second opinion" Margin="0,0,20,0" ToolTip="Let Microsoft Defender look over this PC too, and add its answer to the report"/>
-        <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Technician report" Margin="0,0,8,0"/>
-        <Button x:Name="BtnCustomer" Style="{StaticResource Btn}" Content="Customer letter" Margin="0,0,8,0"/>
+        <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Report" Margin="0,0,8,0" ToolTip="The whole job on one page. Opens in the browser, ready to print"/>
         <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>
         <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files" Margin="0,0,8,0"/>
         <Button x:Name="BtnJob" Style="{StaticResource Btn}" Content="Save job file" ToolTip="Everything about this job in one zip, for your records"/>

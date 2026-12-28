@@ -1,5 +1,16 @@
 # Changes
 
+## 2.6.0
+
+- **A report on one page.** The **Report** button opens the whole job in the browser: the result on top, then which
+  remote tools were there and what became of each, what happened, who connected, other findings, what was done and
+  what is still to do, with boxes to tick. A button prints it or saves it as PDF. It is always one page, on Letter
+  and A4: long lists are cut and name the file that has the rest. It replaces the text report.
+- **No more customer letter.** What the customer should do now is a short list in the report. Your company name and
+  phone number are at the top.
+- **More honest about the end.** The report says "removed" only for what is really gone. If a later scan finds a tool
+  or a changed setting again, it says that it came back.
+
 ## 2.5.0
 
 - **Updates itself.** When a new version is out, a yellow button at the top of the window says so. One click

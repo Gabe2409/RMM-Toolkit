@@ -3,7 +3,7 @@
     RMMToolkit.MySettings.psm1
     --------------------------
     What belongs to your company, not to the toolkit: company details for the
-    letter, your trusted addresses and tools, known-bad addresses. The window
+    report, your trusted addresses and tools, known-bad addresses. The window
     saves it in config\my-settings.json, which no download contains, so copying a
     new version over the old folder keeps it.
 #>
