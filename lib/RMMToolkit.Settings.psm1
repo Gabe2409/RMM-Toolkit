@@ -344,11 +344,12 @@ function Test-FixFile {
         May this file or folder be moved away by a fix? '' = yes, otherwise why not. Only
         places where users and their downloads live, and never through a link:
         a folder that points to System32 must not make Windows' files a target.
+        Directly in C:\Users are the folders of the users, but a file there was put there by somebody.
     #>
-    param([string]$Path)
+    param([string]$Path, [scriptblock]$IsFile = { param($p) [IO.File]::Exists($p) })
     if ($Path -notmatch '^[A-Za-z]:\\' -or $Path -match '(^|\\)\.\.?(\\|$)|[*?"<>|]') { return 'not a full path' }
     if ($Path -match '^[A-Za-z]:\\(Windows|Program Files|Program Files \(x86\)|Recovery|Boot|EFI|\$[^\\]+)(\\|$)') { return 'in a folder of Windows or of installed programs' }
-    if ($Path -match '^[A-Za-z]:\\(Users(\\[^\\]+(\\(AppData(\\(Local|LocalLow|Roaming)(\\(Temp|Microsoft|Programs))?)?|Desktop|Documents|Downloads|Pictures|Music|Videos))?)?|ProgramData(\\Microsoft)?|PerfLogs)?\\?$') { return 'a main folder' }
+    if ($Path -match '^[A-Za-z]:\\(Users(\\[^\\]+(\\(AppData(\\(Local|LocalLow|Roaming)(\\(Temp|Microsoft|Programs))?)?|Desktop|Documents|Downloads|Pictures|Music|Videos))?)?|ProgramData(\\Microsoft)?|PerfLogs)?\\?$' -and -not (& $IsFile $Path)) { return 'a main folder' }
     $p = $Path
     while ($p -and $p.Length -gt 3) {
         $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
