@@ -126,6 +126,12 @@ Write-Host "Defender exclusion planted: $defender"
 & $reg "$cls\sc-fedcba9876543210\shell\open\command" @{ '' = "`"$rbDir\Helper.WindowsClient.exe`" `"%1`"" }
 $guidSc = '{6FF59A85-BC37-4CD4-0123-456789ABCDEF}'
 & $reg "$cls\CLSID\$guidSc\InprocServer32" @{ '' = "$scDir\ScreenConnect.WindowsCredentialProvider.dll" }; & $reg "$cv\Authentication\Credential Providers\$guidSc" @{ '' = 'ScreenConnect Credential Provider' }
+# ... and the sign-in entries Windows reads at every start, as full paths: one of each client, and one a client left behind that is long gone
+$lsaKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $lsaWas = @((Get-ItemProperty $lsaKey).'Authentication Packages'); $deadDir = "$env:ProgramData\ScreenConnect Client (00112233445566aa)"
+$lsa1 = "$scDir\ScreenConnect.WindowsAuthenticationPackage.dll"; $lsa2 = "$rbDir\Helper.WindowsAuthenticationPackage.dll"; $lsa3 = "$pf86\ScreenConnect Client (00112233445566aa)\ScreenConnect.WindowsAuthenticationPackage.dll"
+Set-ItemProperty $lsaKey 'Authentication Packages' -Value ([string[]](@($lsa1, $lsa3) + $lsaWas + $lsa2)) -Type MultiString
+New-Item -ItemType Directory $deadDir | Out-Null; 'x' | Set-Content "$deadDir\user.config"
+$getLsa = { @((Get-ItemProperty $lsaKey).'Authentication Packages') -join '|' }
 
 # Another user who isn't signed in and has the tool in their startup entries
 $other = 'rmmtk-other'; $pw = (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword
@@ -164,6 +170,20 @@ New-Item -ItemType Directory "$env:ProgramData\AnyDesk" -Force | Out-Null
 [IO.File]::WriteAllText("$env:ProgramData\AnyDesk\connection_trace.txt", "Incoming `t$((Get-Date).AddDays(-1).ToString('yyyy-MM-dd, HH:mm')) `tPasswd `t123456789 `t123456789`r`n", (New-Object Text.UnicodeEncoding($false, $false)))
 $cat = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DomotzFake'; New-Item $cat -Force | Out-Null; New-ItemProperty $cat -Name DisplayName -Value 'Domotz Pro' | Out-Null
 'x' | Set-Content "$env:PUBLIC\HideUL_x64.exe"
+# The same inside a zip, and a harmless zip next to it
+$zipBad = "$env:PUBLIC\rmmtk-set.zip"; $zipGood = "$down\rmmtk-photos.zip"; $zipIn = New-Item -ItemType Directory (Join-Path $env:TEMP 'rmmtk-zip') -Force
+'x' | Set-Content "$zipIn\HideUL.exe"; 'x' | Set-Content "$zipIn\photo.jpg"
+Compress-Archive -Path "$zipIn\*" -DestinationPath $zipBad -Force; Compress-Archive -Path "$zipIn\photo.jpg" -DestinationPath $zipGood -Force
+# ScreenConnect's own log, in the words of a real client: who connected, what they sent and ran, and network errors in between
+if (-not [Diagnostics.EventLog]::SourceExists('ScreenConnect')) { New-EventLog -LogName Application -Source ScreenConnect }
+$scSay = { param($id, $text) Write-EventLog -LogName Application -Source ScreenConnect -EventId $id -EntryType Information -Message "$text`r`n`r`nVersion: 26.7.9.9792`r`nExecutable Path: $scDir\ScreenConnect.ClientService.exe`r`nRelay Server: relay://relay.example.test:443/`r`nInstance Fingerprint: 0123456789abcdef"; Start-Sleep -Milliseconds 20 }
+& $scSay 20 'Network connection to host created successfully'
+& $scSay 100 'Pat Sample Connected'
+& $scSay 201 "Transferred files with action 'Run':`r`nMouseHiderGUI.exe"
+& $scSay 201 "Dropping files from remote machine:`r`nMouseHiderGUI.exe"
+& $scSay 200 'Executed command of length: 406'
+& $scSay 20 'System.Net.Sockets.SocketException (0x80004005): A connection attempt failed because the connected party did not properly respond after a period of time'
+& $scSay 101 'Pat Sample Disconnected'
 # Two that were used once and deleted again: only Windows' own records still know them
 $ranDir = "$env:PUBLIC\rmmtk-ran"; New-Item -ItemType Directory $ranDir -Force | Out-Null
 foreach ($n in 'WebBrowserPassView', 'Supremo') {
@@ -192,6 +212,8 @@ Check ($t.Exit -eq 2) 'scan: exit 2 (high findings)'
 Check ($t.Errors -eq 0) 'scan: no PowerShell errors'
 Check (@($r.Instances).Count -eq 2) 'scan: both ScreenConnect clients found'
 Check (@($r.Instances | Where-Object { $_.Id -eq 'fedcba9876543210' -and $_.CallbackHost -eq 'bad.example.test' }).Count -eq 1) 'scan: rebranded client recognised, with its address'
+$x = @($r.Tools | Where-Object { $_.Key -like 'sc:*' })
+Check ($x.Count -eq 1 -and $x[0].Key -eq 'sc:00112233445566aa' -and ($x[0].Items -join ' ') -match 'Folder: ' -and ($x[0].Items -join ' ') -match 'Windows sign-in entry: ') "scan: what a client that is gone left behind can be picked ($($x[0].Items -join '; '))"
 $m = $r.Tools | Where-Object Key -eq 'meshagent'
 Check ([bool]$m -and $m.Severity -eq 'High' -and $m.Why -match 'hidden') 'scan: MeshAgent High because it is hidden'
 Check ([bool]$m -and $m.Why -match 'hides its service' -and ($m.Items -join ' ') -match 'Mesh Agent Guard B') 'scan: finds the service that hides from the service list'
@@ -211,6 +233,11 @@ Check (@($r.Findings | Where-Object { $_.Category -eq 'Download' -and $_.Title -
 Check (@($r.Tools | Where-Object { $_.Name -match 'Domotz' -and -not $_.Removable }).Count -eq 1) 'scan: less common tool from the catalog, report only'
 Check (@($r.Sessions | Where-Object { $_.Tool -eq 'AnyDesk' -and $_.Who -match '123456789' }).Count -eq 1) 'scan: AnyDesk session history'
 Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -match 'HideUL' }).Count -ge 1) 'scan: hiding tool found'
+Check (@($r.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Title -match 'in a zip file: .*rmmtk-set\.zip' -and $_.Detail -match 'HideUL\.exe' -and $_.Fix.On }).Count -eq 1 -and -not @($r.Findings | Where-Object { $_.Title -match 'rmmtk-photos|directly in .*rmmtk-set' }).Count) 'scan: hiding tool found inside a zip, once; a harmless zip is left alone'
+$seen = @($r.Sessions | Where-Object { $_.Tool -eq 'ScreenConnect' }); $seen | ForEach-Object { Write-Host "  $($_.Start) $($_.Kind) $($_.Who): $($_.How) ($($_.To))" }
+Check ((@($seen | ForEach-Object { "$($_.Kind) $($_.Who)" } | Sort-Object) -join ',') -eq 'Command Pat Sample,File Pat Sample,Visit Pat Sample' -and @($seen | Where-Object { $_.To -match '\.example\.test' }).Count -eq 3) 'scan: ScreenConnect visitor, file and command, without the network errors'
+Check (@($r.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Title -match 'MouseHiderGUI\.exe, sent and run .* by Pat Sample' }).Count -eq 1) 'scan: names the helper program the visitor sent'
+$lsaF = @($r.Findings | Where-Object { $_.Title -match 'sign-in add-on on the list' }); Check ($lsaF.Count -eq 1 -and $lsaF[0].Severity -eq 'Medium') 'scan: only the sign-in entry of the client that is gone is a finding'
 Import-Csv (Join-Path $t.Dir 'programs-run.csv') | Group-Object Sources | ForEach-Object { Write-Host "  programs that ran, from $($_.Name): $($_.Count)" }
 foreach ($n in 'WebBrowserPassView', 'Supremo') {
     $f = @($r.Findings | Where-Object { $_.Title -match $n }); $f | ForEach-Object { Write-Host "  [$($_.Severity)] $($_.Category): $($_.Title) | $($_.Detail)" }
@@ -257,7 +284,7 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
     Check ((& $wait 'remote access found' 120) -match 'Unwanted') 'window: scan leads to the review step'
 }
 Use-Window $outRoot {
-    Check ((& $text 'BtnMain') -eq "Preview changes ($(4 + $ticked.Count) items)") "window: ticks both ScreenConnect clients, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
+    Check ((& $text 'BtnMain') -eq "Preview changes ($(5 + $ticked.Count) items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnMain'
     $title = & $wait 'Disconnect this PC' 180
     Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
@@ -303,10 +330,13 @@ Check (-not (Get-Service 'ScreenConnect Client (0123456789abcdef)' -ErrorAction 
 Check ((Get-Service 'Support Helper (fedcba9876543210)') -and (Test-Path $rbDir)) 'SC removal: the other client was left alone'
 Check (-not (Test-Path "Registry::$cls\sc-0123456789abcdef") -and (Test-Path "Registry::$cls\sc-fedcba9876543210")) 'SC removal: its link handler gone, the other client''s kept'
 Check (-not (Test-Path "Registry::$cv\Authentication\Credential Providers\$guidSc") -and -not (Test-Path "Registry::$cls\CLSID\$guidSc")) 'SC removal: sign-in add-on gone'
+Check ((& $getLsa) -eq ((@($lsaWas) + $lsa2) -join '|') -and (Get-Content -Raw "$($c1.Dir)\evidence\reg-01-Lsa.reg") -match 'Authentication Packages') "SC removal: its sign-in entry gone, and the one without a file; the other client's and Windows' own kept ($(& $getLsa))"
 $v0 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly -ClientId 0123456789abcdef'
 Check ($v0.Exit -eq 0 -and $v0.Errors -eq 0) 'SC verify: a client left on purpose does not fail the check'
 $c1b = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId fedcba9876543210 -Force'
 Check ($c1b.Exit -eq 0 -and -not (Test-Path $rbDir) -and -not (Get-Service 'Support Helper (fedcba9876543210)' -ErrorAction SilentlyContinue)) 'SC removal: rebranded client gone'
+
+Check ((& $getLsa) -eq ($lsaWas -join '|') -and -not (Test-Path $deadDir)) "SC removal: with the last client go all sign-in entries and what earlier clients left behind ($(& $getLsa))"
 
 $c2 = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool meshagent,anydesk -Force'
 $c2.Text | ForEach-Object { Write-Host "  $_" }
@@ -337,7 +367,7 @@ Check (@(Get-ChildItem "$($c2.Dir)\evidence" -Filter '*.reg').Count -ge 1 -and (
 
 $c3 = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $fixIds -Force"
 $c3.Text | ForEach-Object { Write-Host "  $_" }
-Check ($c3.Exit -eq 0 -and $c3.Errors -eq 0 -and -not (Test-Path "$env:PUBLIC\HideUL_x64.exe")) 'fixes: hiding tool gone, no errors'
+Check ($c3.Exit -eq 0 -and $c3.Errors -eq 0 -and -not (Test-Path "$env:PUBLIC\HideUL_x64.exe") -and -not (Test-Path $zipBad) -and (Test-Path $zipGood)) 'fixes: hiding tool and the zip gone, the other zip still there, no errors'
 
 Use-Window $outRoot {
     $title = & $wait 'Restart while' 10

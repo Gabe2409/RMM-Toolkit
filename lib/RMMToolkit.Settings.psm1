@@ -375,11 +375,35 @@ function Get-HelperKind {
     param([string]$Name, $Watchlist)
     if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.passwordToolFiles)) { return [pscustomobject]@{ Category = 'Snooping'; What = 'Program that reads passwords and browser data'; Why = 'Treat every password saved on this PC as stolen, unless you ran it yourself.' } }
     if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.defenderToolFiles)) { return [pscustomobject]@{ Category = 'Defender'; What = 'Program that switches the virus protection off'; Why = 'Check that virus protection is on, and run a full scan.' } }
-    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.coverToolFiles)) { return [pscustomobject]@{ Category = 'Hiding'; What = 'Program that covers up what a visitor does, or asks for the PIN'; Why = 'It hides the mouse or the remote tool''s banner, or shows a fake Windows question. Treat the Windows PIN and password as known.' } }
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.pinToolFiles)) { return [pscustomobject]@{ Category = 'Snooping'; What = 'Fake Windows question that asks for the PIN or password'; Why = 'Treat the Windows PIN and password as known: change both, and everywhere else they are used.' } }
+    if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.coverToolFiles)) { return [pscustomobject]@{ Category = 'Hiding'; What = 'Program that covers up what a visitor does'; Why = 'It hides the mouse, the remote tool''s banner or the whole screen, so that nobody at the PC sees what is being done.' } }
     if (Test-PatternMatch -Text $Name -Patterns @($Watchlist.hidingToolFiles)) { return [pscustomobject]@{ Category = 'Hiding'; What = 'Tool that hides programs from the uninstall list'; Why = 'Programs may be installed that the list doesn''t show.' } }
 }
 
-function Get-HelperPatterns($Watchlist) { @($Watchlist.hidingToolFiles) + @($Watchlist.passwordToolFiles) + @($Watchlist.coverToolFiles) + @($Watchlist.defenderToolFiles) }
+function Get-ZipNames {
+    # The names of the files in a zip. Reads its table of contents only; nothing is unpacked, and a file that lies only in the cloud is not fetched.
+    param([string]$Path, [int]$Most = 5000)
+    try {
+        if ([int][IO.File]::GetAttributes($Path) -band 0x441000) { return }     # offline, or fetched when opened
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem -ErrorAction Stop
+        $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+        try { $zip.Entries | Select-Object -First $Most | ForEach-Object { $_.FullName } } finally { $zip.Dispose() }
+    } catch { }     # not a zip, protected or in use
+}
+
+function Get-ZipVerdict {
+    # Pure. Does a zip hold programs that visitors bring along, or a program that pretends to be a document? Kind and Items, or nothing.
+    param([string[]]$Names, $Watchlist)
+    $hits = @(foreach ($n in $Names) {
+        $leaf = ($n -split '[\\/]')[-1]; if (-not $leaf) { continue }
+        $k = Get-HelperKind $leaf $Watchlist
+        if (-not $k -and $leaf -match '\.(pdf|docx?|xlsx?|jpe?g|png)\.(exe|scr|com|msi|vbs|hta|lnk|bat|cmd)$') { $k = [pscustomobject]@{ Category = 'Download'; What = 'Program that pretends to be a document'; Why = 'Opening it starts a program.' } }
+        if ($k) { [pscustomobject]@{ Kind = $k; Name = $leaf } }
+    })
+    if ($hits) { [pscustomobject]@{ Kind = $hits[0].Kind; Items = @($hits | ForEach-Object { $_.Name } | Sort-Object -Unique) } }
+}
+
+function Get-HelperPatterns($Watchlist) { @($Watchlist.hidingToolFiles) + @($Watchlist.passwordToolFiles) + @($Watchlist.pinToolFiles) + @($Watchlist.coverToolFiles) + @($Watchlist.defenderToolFiles) }
 
 function Test-UnwantedFile {
     # Would the scan report this file or folder again? Judged by its name, place and signature.
@@ -389,6 +413,7 @@ function Test-UnwantedFile {
     if ($name -like '*.sys') { return [bool](Find-BadDriver $Path) }
     if (@(Get-Prop $w 'knownAttacks' | ForEach-Object { Get-Prop $_ 'folders' } | Where-Object { $_ -and [Environment]::ExpandEnvironmentVariables($_) -ieq $Path }).Count) { return $true }
     if ([IO.Directory]::Exists($Path)) { return $false }
+    if ($name -like '*.zip' -and (Get-ZipVerdict @(Get-ZipNames $Path) $w)) { return $true }
     $dir = [IO.Path]::GetDirectoryName($Path).TrimEnd('\')
     if (@($w.suspiciousDropLocations | Where-Object { $_.TrimEnd('\') -ieq $dir }).Count -and (Test-PatternMatch -Text $name -Patterns @($w.suspiciousDropFileNames))) { return $true }
     return (Get-DownloadVerdict -Path $Path -Config $Config).Severity -in 'High', 'Medium'

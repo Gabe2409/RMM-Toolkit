@@ -103,6 +103,23 @@ Assert-Equal ($rem -join '|') 'Installed entry: ScreenConnect Client (bbbb2222) 
 $rem = Write-VerificationReport $state 'test' 6> $null
 Assert-Equal $rem.Count 7 'verify: without survivors everything remains'
 
+# Another client that was not to be removed can't fail the check either: doing it again would never help
+$rem = Write-VerificationReport $state 'test' @($msp) -Targets 'cccc3333' 6> $null
+Assert-Equal @($rem).Count 0 'verify: leftovers of a client nobody asked to remove are no failure'
+$state.LsaScreenConnect = @('C:\Program Files (x86)\ScreenConnect Client (cccc3333)\ScreenConnect.WindowsAuthenticationPackage.dll', "$($msp.InstallFolder)\ScreenConnect.WindowsAuthenticationPackage.dll")
+$rem = Write-VerificationReport $state 'test' @($msp) -Targets 'cccc3333' 6> $null
+Assert-Equal ($rem -join '|') 'Windows sign-in entry: C:\Program Files (x86)\ScreenConnect Client (cccc3333)\ScreenConnect.WindowsAuthenticationPackage.dll' 'verify: the sign-in entry of a removed client counts although another client stays'
+
+# 9b. Which sign-in entries go. They are full paths in the registry; two clients of one version leave one behind.
+$entry = { param($id) "C:\Program Files (x86)\ScreenConnect Client ($id)\ScreenConnect.WindowsAuthenticationPackage.dll" }
+$list = 'msv1_0', (& $entry 'aaaa1111'), (& $entry 'bbbb2222'), (& $entry 'cccc3333'), 'ScreenConnect.WindowsAuthenticationPackage'
+$pick = { param($ids, $stay, $there = $true) @(Select-ScreenConnectLsaEntries -Entries $list -ClientIds $ids -Survivors $stay -FileExists { $there }.GetNewClosure() | ForEach-Object { if ($_ -match '\(([a-d]{4})') { $Matches[1] } else { 'name' } }) -join ',' }
+Assert-Equal (& $pick @('bbbb2222') @()) 'aaaa,bbbb,cccc,name' 'lsa: no client stays, so every entry goes'
+Assert-Equal (& $pick @('bbbb2222') @($msp)) 'bbbb' 'lsa: only that of the removed client while another stays'
+Assert-Equal (& $pick @('bbbb2222') @($msp) $false) 'bbbb,cccc' 'lsa: and one whose file is gone, but never that of a client that stays'
+Assert-Equal @(Select-ScreenConnectLsaEntries -Entries 'msv1_0', 'C:\Program Files (x86)\Helper (dddd4444)\Helper.WindowsAuthenticationPackage.dll', 'C:\Other (12345678)\x.dll' -ClientIds 'dddd4444').Count 1 'lsa: a renamed client is known by its ID, others are left alone'
+Assert-Equal (Format-Few 'a', 'b', 'c', '' 2) 'a; b and 1 more' 'text: a few and how many more'
+
 # 10. result.json round-trips with every field the GUI reads
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-result-$PID"
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -346,7 +363,26 @@ $s = @(ConvertFrom-AnyDeskTrace -Text "Incoming    2026-12-06, 02:47    Passwd  
 Assert-Equal "$($s.Count) $($s[0].Start.ToString('yyyy-MM-dd HH:mm')) $($s[0].How)" '1 2026-12-06 02:47 unattended, with a password' 'sessions: AnyDesk'
 $s = @(ConvertFrom-RustDeskLog -Text '[2026-12-06 03:10:11.123 +00:00] INFO [src/server/connection.rs:1] Connection opened from 203.0.113.9:4000.' -Source 'x')
 Assert-Equal "$($s.Count) $($s[0].Who)" '1 203.0.113.9:4000' 'sessions: RustDesk'
-Assert-Equal (@(ConvertFrom-ScreenConnectEvent -Time (Get-Date) -Message 'Bob Disconnected' -Source 'x').Count) 0 'sessions: ScreenConnect disconnect is not a session'
+# ScreenConnect's log as clients of 2024 to 2026 write it: version, path and address after the text, a file name on a line of its own
+$d0 = [datetime]'2026-03-04 10:00'; $script:log = @()
+$tail = { param($id, $h) "`r`n`r`nVersion: 26.7.9.9792`r`nExecutable Path: C:\Program Files (x86)\ScreenConnect Client ($id)\ScreenConnect.ClientService.exe$(if ($h) { "`r`nRelay Server: relay://$($h):443/`r`nInstance Fingerprint: $id" })" }
+$say = { param($min, $text, $id = '00000000aaaa1111', $h = 'relay.one.test') $script:log += [pscustomobject]@{ Time = $d0.AddMinutes($min); Message = "$text$(& $tail $id $h)" } }
+& $say 0 'Network connection to host created successfully'
+& $say 1 'Pat Sample Connected'
+& $say 2 "Transferred files with action 'Run':`r`nHideUL_x64.exe"
+& $say 2 "Dropping files from remote machine:`r`nHideUL_x64.exe"
+& $say 3 'Executed command of length: 406'
+& $say 4 "Transferred files with action 'RunSilentElevated':`r`nOther.msi" '00000000bbbb2222' ''
+$script:log += [pscustomobject]@{ Time = $d0.AddMinutes(5); Message = 'System.Net.Sockets.SocketException (0x80004005): A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond' }
+& $say 9 "Transferred files with action 'RunSilentElevated':`r`nOther.msi" '00000000bbbb2222' ''
+& $say 13 'Pat Sample Disconnected'
+& $say 14 'Bob Disconnected'
+& $say 15 'Connected' '00000000bbbb2222' ''
+$s = @(ConvertFrom-ScreenConnectLog $script:log)
+Assert-Equal (@($s | ForEach-Object { "$($_.Kind) $($_.Who): $($_.How)" }) -join ' | ') 'Visit Pat Sample: connected until 10:13 | File Pat Sample: sent and ran HideUL_x64.exe | Command Pat Sample: ran a command (406 characters) | File : sent and ran unseen as administrator Other.msi (2 times) | Visit unnamed operator: connected' 'sessions: ScreenConnect visitors, files and commands, and no network errors'
+Assert-Equal "$($s[0].Client) $($s[0].To) $($s[1].Item) $($s[3].Client) $($s[3].To)" '00000000aaaa1111 relay.one.test:443 HideUL_x64.exe 00000000bbbb2222 ' 'sessions: which client it was, and where it reports'
+Assert-Equal @(ConvertFrom-ScreenConnectLog @()).Count 0 'sessions: an empty log'
+Assert-Equal @(ConvertFrom-ScreenConnectLog @([pscustomobject]@{ Time = $d0; Message = '' }, [pscustomobject]@{ Time = $d0; Message = 'Bob Disconnected' })).Count 0 'sessions: ScreenConnect disconnect is not a session'
 Assert-Equal (ConvertFrom-ToolConfig -Key meshagent -Text "MeshName=x`r`nMeshServer=wss://evil.test:443/agent.ashx") 'wss://evil.test:443/agent.ashx' 'controller: MeshAgent server'
 
 # 22. ScreenConnect without the name, and without a service
@@ -384,6 +420,15 @@ Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null (Get-Date).AddM
 Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: both parts need their check'
 Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vAd) $null $null) '5 Scan' 'guide: all clean, scan once more'
 Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null) '4 Cleanup' 'guide: something came back'
+# Once more only what the check found, named; after a second try the way out is a new scan
+$left = & $res 'Verify' 8 'Red' $false @('sc:a'); $left | Add-Member Findings @([pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = 'Folder: C:\x' })
+$rFix = & $res 'Cleanup' 38 'Green' $false @('fix:1'); $vFix = & $res 'Verify' 7 'Green' $false @('fix:1')
+$g = Get-ToolkitGuide -Results @($scan, $rSc, $rFix, $left, $vFix)
+Assert-Equal "$($g.Action) $($g.Again -join ',') $($g.Text -match 'Folder: C:\\x')" 'Cleanup sc:a True' 'guide: does again only what is left, and names it'
+$rFix.Targets = @('fix:1'); $vBadFix = & $res 'Verify' 6 'Red' $false @('fix:1')
+Assert-Equal (& $go @($scan, $rSc, $rFix, $vSc, $vBadFix) $null 'Wi-Fi') '4 Cleanup' 'guide: a fix can be done again while online'
+$again = & $res 'Cleanup' 9 'Red' $false @('sc:a')
+Assert-Equal (& $go @($scan, $rSc, $again, $left) $null 'Wi-Fi') '4 Scan' 'guide: no third try, scan instead'
 $newScan = & $res 'Triage' 1 'Green' $false @()
 Assert-Equal (& $go @($scan, $rSc, $vSc, $newScan) $null 'Wi-Fi') '2 Summary' 'guide: a new scan starts over'
 
@@ -478,6 +523,13 @@ Assert-Equal $st[0] "2026-08-12 19:38: Party_Invitation.exe was downloaded from 
 Assert-Equal $st[1] '2026-08-12 19:41: ScreenConnect was installed, 3 minutes later.' 'story: the arrival'
 Assert-Equal "$((Get-FindingFix ('{"Fix":{}}' | ConvertFrom-Json)))$((Get-FindingFix ('{"Fix":null}' | ConvertFrom-Json)))$((Get-FindingFix $null))" '' 'fix of a finding: empty in every way it can be empty'
 Assert-Equal @(Get-IncidentStory).Count 0 'story: nothing happened, nothing told'
+$two = @([pscustomobject]@{ Name = 'ScreenConnect'; Time = $t0; To = 'one.test' }, [pscustomobject]@{ Name = 'ScreenConnect'; Time = $t0.AddDays(2); To = 'two.test' }, [pscustomobject]@{ Name = 'ScreenConnect'; Time = $t0.AddDays(3); To = 'two.test' })
+$in = @((New-TimelineEntry -Time $t0.AddMinutes(9) -Source 'Helper program run' -User 'Pat' -Item 'HideUL.exe' -Message 'x' -Key), (New-TimelineEntry -Time $t0.AddDays(1) -Source 'Helper program run' -Item 'Pin Tool.bat' -Message 'x' -Key),
+    (New-TimelineEntry -Time $t0.AddHours(1) -Source 'ScreenConnect session' -User 'Our Tech' -Message 'connected'), (New-TimelineEntry -Time $t0.AddHours(2) -Source 'ScreenConnect session' -User 'Pat' -Message 'connected' -Key), (New-TimelineEntry -Time $t0.AddHours(3) -Source 'ScreenConnect command' -Message 'ran a command' -Key))
+$st = (Get-IncidentStory -Arrivals $two -Timeline $in) -replace '^\d{4}-\d\d-\d\d \d\d:\d\d: '
+Assert-Equal ($st -join '|') 'ScreenConnect was installed, connecting to one.test.|from here on, 2 helper programs were run: HideUL.exe, Pin Tool.bat.|first recorded remote session (Pat).|another ScreenConnect client was installed, connecting to two.test.|After that, 1 command was run.' 'story: each client with its address, what was run, not our own visits'
+$st = (Get-IncidentStory -Arrivals ($two + [pscustomobject]@{ Name = 'ScreenConnect'; Time = $t0.AddDays(4); To = 'three.test' })) -join '|'
+Assert-Equal ($st -match '2 more ScreenConnect clients were installed from here on, connecting to two\.test, three\.test\.$') $true 'story: several more clients share one line'
 Assert-Equal (@(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'AnyDesk'; Time = $t0.AddDays(30) }) -Timeline $tl) -match 'downloaded').Count 0 'story: an old download is not blamed'
 Assert-Equal "$(Get-SiteName 'https://user@a.example:8080/x?y') $(Get-SiteName 'nonsense')" 'a.example ' 'story: site name'
 
@@ -512,9 +564,26 @@ Assert-Equal ((New-JobReport -Results @()) -match 'Not checked yet') $true 'repo
 $x = & $whole 'Triage' 5 'Amber' $false @(); $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Browser'; Title = "Chrome extension from outside the store: <Helper>$([char]0x202E)exe (Pat)"; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Browser'; Title = 'something small'; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Not checked'; Title = 'Accounts could not be read'; Detail = ''; Fix = $null })
 $l = New-JobReport -Results @($x)
 Assert-Equal "$($l -match '&lt;Helper&gt; exe') $($l -match 'something small') $($l -match 'Not checked:</b> Accounts could')" 'True False True' 'report: open findings, no small ones, what could not be read; a name cannot turn the text around'
-$x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Helper program run'; Title = 'Program that copies saved passwords ran'; Detail = ''; Fix = $null; Past = $true })
+$x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Snooping'; Title = 'Program that copies saved passwords ran'; Detail = ''; Fix = $null; Past = $true })
 $todo = Get-JobTodo (Get-JobSummary -Results @($x))
 Assert-Equal "$($todo.Us[0])|$($todo.Them[2])" 'Take the PC offline and remove ScreenConnect.|Saved passwords were read or copied: change every one of them, banking first.' 'report: what is still to do, worst first'
+# Who connected: one line per person, the client's network errors (versions before 2.7 listed them) and files are no visitors
+$x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Instances[0] | Add-Member CallbackPort '443'
+$ses = { param($start, $who, $how, $more = @{}) $o = [ordered]@{ Tool = 'ScreenConnect'; Start = $start; Who = $who; How = $how }; foreach ($k in $more.Keys) { $o[$k] = $more[$k] }; [pscustomobject]$o }
+$x.Sessions = @((& $ses '2026-08-14 09:00' 'Pat Sample' 'connected' @{ Kind = 'Visit'; To = 'bad.example:443'; Own = $false }), (& $ses '2026-08-12 19:50' 'Pat Sample' 'connected' @{ Kind = 'Visit'; To = 'bad.example:443'; Own = $false }), (& $ses '2026-08-12 19:51' 'Pat Sample' 'sent and ran x.exe' @{ Kind = 'File'; To = 'bad.example:443'; Own = $false }),
+    (& $ses '2026-08-13 08:00' 'Our Tech' 'connected' @{ Kind = 'Visit'; To = 'help.ours.test:443'; Own = $true }), (& $ses '2026-08-11 08:00' 'System.Net.Sockets.SocketException (0x80004005): because the' 'connected'))
+$x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Snooping'; Title = 'Fake Windows question that asks for the PIN or password: Pin Tool.bat, sent and run 2026-08-12 19:52'; Detail = ''; Fix = $null; Past = $true })
+$s = Get-JobSummary -Results @($x); $todo = (Get-JobTodo $s).Them -join '|'
+Assert-Equal "$(@($s.Sessions | ForEach-Object { "$($_.Who) $($_.Count)" }) -join ',') $($s.Since)" 'Pat Sample 2,Our Tech 1 2026-08-12' 'job: visitors once each, and since when somebody could get in'
+Assert-Equal "$($todo -match 'Change the Windows PIN and password') $($todo -match 'Saved passwords were read') $($todo -match 'statements since 2026-08-12')" 'True False True' 'report: a stolen PIN is said as such, and how far back to check the bank'
+$x.Findings += [pscustomobject]@{ Severity = 'Info'; Category = 'Defender'; Title = 'Sample Antivirus is in charge of virus protection'; Detail = ''; Fix = $null }
+Assert-Equal ((Get-JobTodo (Get-JobSummary -Results @($x))).Us -join '|' -match 'Run a full scan with Sample Antivirus\.') $true 'report: the scan is left to the virus protection in charge'
+$l = New-JobReport -Results @($x) -Computer 'PC1' -Now $t0.AddDays(200)
+Assert-Equal "$($l -match 'Aug 12[, 0-9]* . Aug 14[, 0-9]*</td><td><span>ScreenConnect: Pat Sample, 2 times<') $($l -match 'Our Tech \(yours\)') $($l -match 'SocketException') $($l -match 'statements since Aug 12[, 0-9]*\.')" 'True True False True' 'report: visitors'
+$x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Sign-in'; Title = 'ScreenConnect is gone, but Windows still has its sign-in add-on on the list'; Detail = ''; Fix = $null })
+Assert-Equal "$((Get-JobSummary -Results @($x)).Findings[0].State)|$((Get-JobSummary -Results @($x, (& $whole 'Cleanup' 4 'Green' $false @('sc:*')), (& $whole 'Verify' 3 'Green' $false @('sc:*')))).Findings[0].State)" 'Open|Removed' 'job: what belongs to ScreenConnect goes with it'
+$v = & $whole 'Verify' 3 'Red' $false @('sc:*') @{ Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = 'Windows sign-in entry: C:\x.dll' }) }
+Assert-Equal ((New-JobReport -Results @($x, (& $whole 'Cleanup' 4 'Green' $false @('sc:*')), $v)) -match 'Removed, but something is left</strong><p>ScreenConnect was removed\. The check afterwards still found Windows sign-in entry: C:\\x\.dll\.') $true 'report: a check that found something is no missing check'
 Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job)).Us -join '|')" "Ask whether TeamViewer is wanted. Remove what nobody knows.|Scan once more before the PC goes back online.|Get a second opinion from Microsoft's virus scanner.|Send the abuse report to the maker of the tool." 'report: to do after the check'
 Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job[0..2])).Us -contains 'Restart while still offline, then verify.')" 'True' 'report: to do before the check'
 # The page may run its own print button and nothing else
@@ -523,9 +592,9 @@ Assert-Equal "$([regex]::Matches($l, '<script').Count) $($l.Contains("script-src
 # Far too much for one page: lists are cut and say so
 $x = & $whole 'Triage' 60 'Red' $false @(); $many = 'a long line with many words about something that happened here ' * 3
 $x.Tools = @(1..12 | ForEach-Object { [pscustomobject]@{ Key = "t$_"; Name = "Tool $_"; Severity = 'High'; Trusted = $false; Why = $many } }); $x.Story = @(1..9 | ForEach-Object { "2026-08-12 19:4${_}: $many" })
-$x.Findings = @(1..30 | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = "Finding $_ $many"; Detail = ''; Fix = $null } }); $x.Sessions = @(1..40 | ForEach-Object { [pscustomobject]@{ Tool = 'Tool 1'; Start = '2026-08-12 19:44'; Who = $many; How = '' } })
+$x.Findings = @(1..30 | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = "Finding $_ $many"; Detail = ''; Fix = $null } }); $x.Sessions = @(1..40 | ForEach-Object { [pscustomobject]@{ Tool = 'Tool 1'; Start = '2026-08-12 19:44'; Who = "$_ $many"; How = '' } })
 $l = New-JobReport -Results @($x); $zoom = [double]::Parse([regex]::Match($l, 'zoom:([\d.]+)').Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
-Assert-Equal "$($l -match 'and \d+ more tools in findings\.csv') $($l -match 'and \d+ more findings in findings\.csv') $($l -match 'and \d+ more sessions in sessions\.csv') $($zoom -ge 0.7 -and $zoom -lt 1) $([regex]::Matches($l, '<li>').Count -lt 25)" 'True True True True True' 'report: a huge job is cut to one page and says so'
+Assert-Equal "$($l -match 'and \d+ more tools in findings\.csv') $($l -match 'and \d+ more findings in findings\.csv') $($l -match 'and \d+ more visitors in sessions\.csv') $($zoom -ge 0.7 -and $zoom -lt 1) $([regex]::Matches($l, '<li>').Count -lt 25)" 'True True True True True' 'report: a huge job is cut to one page and says so'
 Assert-Equal ([bool](Import-CompanyInfo -ConfigDir (Join-Path $root 'config')).reportTo) $true 'company.json: loads'
 $r = New-AbuseReport -Clients @([pscustomobject]@{ CallbackHost = 'bad.example'; CallbackPort = '8041'; ClientId = 'abc'; SessionId = 's1'; SessionType = 'Access' }) -Downloads @([pscustomobject]@{ Tool = 'screenconnect'; Name = 'Inv.exe'; Sha256 = 'FF'; From = 'https://bad.example/i' })
 Assert-Equal ($r -match 'screenconnect\.com/report-abuse' -and $r -match 'bad\.example:8041' -and $r -match 'SHA256\s+: FF' -and $r -match 'registrar') $true 'abuse report: server, client, file, own domain'
@@ -580,8 +649,8 @@ Assert-Equal (@($v | Where-Object { -not $_.Severity } | ForEach-Object { "$($_.
 Assert-Equal (@(Get-RunVerdicts -Runs $runs -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0.AddDays(-14) -Exists $gone -Present 'anydesk' | Where-Object Severity | Where-Object Tool).Count) 0 'ran: tools found or removed by the toolkit are no news'
 Assert-Equal (@(Get-RunVerdicts -Runs @(Merge-ProgramRuns @((& $rr 'C:\x\level.exe' $t0 'MuiCache' 'Level Editor' 'Some Games Ltd'))) -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0.AddDays(-1) -Exists { $false }).Count) 0 'ran: another maker''s program with the same file name'
 Assert-Equal "$(@(Merge-ProgramRuns $null).Count) $(@(Get-RunVerdicts -Index $cfg.Index -Watchlist $cfg.Watchlist -Since $t0).Count)" '0 0' 'ran: nothing recorded'
-foreach ($n in 'WindowsSecurity_PIN.exe', 'HideCursor.exe', 'ChromePass.exe', 'dControl.exe', 'HideUL.exe', 'mimikatz.exe', 'Passwords.EXE') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $true "helper: $n" }
-foreach ($n in 'WindowsUpdateAssistant.exe', 'Shipping.exe', 'PinPoint.exe', 'Defender.exe', 'netplwiz.exe', 'SecurityHealthSystray.exe', 'PasswordManager.exe', 'KeePass.exe') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $false "helper: not $n" }
+foreach ($n in 'WindowsSecurity_PIN.exe', 'Pin Tool.bat', 'Fake-Windows-Update.exe', 'MouseHiderGUI.exe', 'HideCursor.exe', 'ChromePass.exe', 'dControl.exe', 'HideUL.exe', 'mimikatz.exe', 'Passwords.EXE') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $true "helper: $n" }
+foreach ($n in 'pintool.h', 'Password Tool.exe', 'WindowsUpdate.exe', 'WindowsUpdateAssistant.exe', 'Shipping.exe', 'PinPoint.exe', 'Defender.exe', 'netplwiz.exe', 'SecurityHealthSystray.exe', 'PasswordManager.exe', 'KeePass.exe') { Assert-Equal ([bool](Get-HelperKind $n $cfg.Watchlist)) $false "helper: not $n" }
 foreach ($x in @('VIP_ECARD_INVITATION_rmm_v2.5.0.67_oid123.exe', 'msp360'), @('RMM.Agent.Launcher.exe', 'msp360'), @('FaronicsDeployAgent.exe', 'faronics')) { Assert-Equal (Find-RmmVendor -Signatures $cfg.Index -Text $x[0] -Field processes).key $x[1] "signature: $($x[0])" }
 Assert-Equal ([bool](Find-RmmVendor -Signatures $cfg.Index -Text 'MSP360 Online Backup' -Field names)) $false 'signature: MSP360 backup is no remote tool'
 
@@ -641,6 +710,36 @@ Assert-Equal "$($r.Files) $($r.LeftOut) $([Text.Encoding]::UTF8.GetString((& $re
 $z.Dispose(); [void](New-JobFile -OutputRoot $jr -Path $zf); Assert-Equal "$(Test-Path $zf) $(Test-Path "$zf.tmp")" 'True False' 'job file: replaces an older one'
 $none = Join-Path $jr 'none'; [void](New-Item -ItemType Directory $none); Assert-Equal $(try { [void](New-JobFile -OutputRoot $none -Path (Join-Path $jr 'n.zip')); 'no error' } catch { $_.Exception.Message }) 'There are no results on this PC yet.' 'job file: nothing to save'
 Remove-Item -LiteralPath $jr -Recurse -Force; $env:COMPUTERNAME = $pc
+
+# 35a. Two functions of the same name in different modules: the one loaded last would silently win
+Assert-Equal (@(Get-ChildItem (Join-Path $root 'lib') -Filter *.psm1 | Select-String -Pattern '^function ([\w-]+)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }) -join ',') '' 'modules: every function name exists once'
+
+# 35b. Store apps start through an empty file that points at the program
+$hex = { param($text) $b = [byte[]](3, 0, 0, 0) + [Text.Encoding]::Unicode.GetBytes($text); for ($i = 0; $i -lt $b.Count; $i += 16) { $row = $b[$i..([math]::Min($i + 15, $b.Count - 1))]; "{0:x4}:  {1}  {2}" -f $i, (($row | ForEach-Object { $_.ToString('x2') }) -join ' '), 'M.i.r.' } }
+$real = 'C:\Program Files\WindowsApps\Sample.App_1.2_x64__abc\Service.exe'
+Assert-Equal (ConvertFrom-AppAlias (@('Reparse Tag Value : 0x8000001b', 'Reparse Data Length: 0x00000182', 'Reparse Data:') + (& $hex "Sample.App_abc`0Sample.App_abc!App`0$real`0" + "0`0"))) $real 'store app: the program behind its start file'
+Assert-Equal "$(ConvertFrom-AppAlias (& $hex "x`0x!y`0C:\Users\Pat\evil.exe`0"))$(ConvertFrom-AppAlias (& $hex "x`0C:\Program Files\WindowsApps\a\..\..\evil.exe`0"))$(ConvertFrom-AppAlias @('Error: not a reparse point'))$(ConvertFrom-AppAlias $null)" '' 'store app: a pointer to anywhere else is not believed'
+$now = Get-Date; Assert-Equal "$((Get-AutostartRating $real $now.AddYears(-1) 'NotSigned' $now.AddDays(-30)).Severity)|$((Get-AutostartRating $real $now 'NotSigned' $now.AddDays(-30)).Severity)|$((Get-AutostartRating 'C:\Users\Pat\AppData\Local\Microsoft\WindowsApps\x.exe' $now.AddYears(-1) 'NotSigned' $now.AddDays(-30)).Severity)|$((Get-AutostartRating $real $now 'HashMismatch' $now.AddDays(-30)).Severity)" '|Low|Medium|Medium' 'store app: signed as a whole; a real program in the user''s folder is still reported'
+
+# 35c. A zip the visitor left is judged by the names in it
+$wz = (Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')).Watchlist
+$zd = Join-Path ([IO.Path]::GetTempPath()) "zip-$PID"; [void](New-Item -ItemType Directory "$zd/in/HideUL" -Force); foreach ($n in 'HideUL.exe', 'HideUL_x64.exe', 'notes.txt') { 'x' | Set-Content "$zd/in/HideUL/$n" }
+Compress-Archive -Path "$zd/in/HideUL" -DestinationPath "$zd/Backup.zip" -Force; 'no zip' | Set-Content "$zd/broken.zip"
+$z = Get-ZipVerdict @(Get-ZipNames "$zd/Backup.zip") $wz
+Assert-Equal "$($z.Kind.Category) $($z.Items.Count) $($z.Items -contains 'HideUL.exe')" 'Hiding 2 True' 'zip: helper programs inside are found by name'
+Assert-Equal "$(@(Get-ZipNames "$zd/broken.zip").Count) $(@(Get-ZipNames "$zd/missing.zip").Count) $($null -eq (Get-ZipVerdict @() $wz)) $($null -eq (Get-ZipVerdict @('site/index.html.js', 'src/app.js', 'setup.exe', 'HideUL/') $wz))" '0 0 True True' 'zip: a broken one, an empty one and normal content say nothing'
+Assert-Equal "$((Get-ZipVerdict @('mail/Invoice.pdf.exe') $wz).Kind.What)" 'Program that pretends to be a document' 'zip: a program that pretends to be a document'
+Remove-Item -LiteralPath $zd -Recurse -Force
+
+# 35d. Virus protection from someone else
+Assert-Equal (@(foreach ($n in 397568, 393472, 401664, 397584, 266240) { $p = ConvertFrom-ProtectionState $n; "$(if ($p.On) { 'on' } elseif ($p.Paused) { 'paused' } else { 'off' })$(if (-not $p.Current) { ' old' })" }) -join ',') 'on,off,paused,on old,on' 'protection: what the state number means'
+$av = { param($on, $paused, $current) [pscustomobject]@{ Name = 'Sample Antivirus'; On = $on; Paused = $paused; Current = $current } }
+$st = { param($others, $mode = 'Passive Mode') [pscustomobject]@{ Available = [bool]$mode; AMServiceEnabled = $false; AMRunningMode = $mode; Others = @($others) } }
+$say = { param($x) @(Get-OtherProtectionFindings $x | ForEach-Object { "$($_.Severity) $($_.Title)" }) -join '|' }
+Assert-Equal (& $say (& $st (& $av $true $false $true))) 'Info Sample Antivirus is in charge of virus protection' 'protection: another one is in charge'
+Assert-Equal (& $say (& $st (& $av $true $false $false) '')) 'Info Sample Antivirus is in charge of virus protection|Medium Sample Antivirus has not been updated lately' 'protection: in charge, but old'
+Assert-Equal "$(& $say (& $st (& $av $false $false $true)))|$(& $say (& $st (& $av $false $true $true)))" 'High Virus protection is OFF: Sample Antivirus is installed, but not running|High Virus protection is OFF: Sample Antivirus is paused' 'protection: nobody is in charge'
+Assert-Equal "$(& $say (& $st (& $av $false $false $true) 'Normal'))$(& $say (& $st @()))$(& $say $null)" '' 'protection: Defender is on, or nothing is known'
 
 # 36. An older Defender (Windows 10 1809) that lacks some of its answers must not hide the rest
 function global:Get-MpComputerStatus { [CmdletBinding()] param() [pscustomobject]@{ AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $false } }
@@ -868,6 +967,8 @@ $def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMSer
 Assert-Equal ((@((Get-ScannerChoice (& $def43 'Normal') $good43), (Get-ScannerChoice (& $def43 'Passive Mode') $null), (Get-ScannerChoice (& $def43 'Not running' $false) $good43), (Get-ScannerChoice $null $good43), (Get-ScannerChoice (& $def43 'Normal') $good43 'SafetyScanner')) |
     ForEach-Object { $_.Name }) -join ',') 'Defender,Defender,SafetyScanner,SafetyScanner,SafetyScanner' 'second opinion: which scanner'
 Assert-Equal ((@((Get-ScannerChoice $null $null), (Get-ScannerChoice $null $fake43), (Get-ScannerChoice (& $def43 'Normal') $null 'SafetyScanner'), (Get-ScannerChoice (& $def43 'Normal') $fake43 'SafetyScanner')) | ForEach-Object { "$($_.Name)|$($_.Why -match 'not signed by Microsoft')" }) -join ',') '|False,|True,|False,|True' 'second opinion: a msert.exe of somebody else is never started'
+$other43 = [pscustomobject]@{ Available = $false; AMRunningMode = ''; Others = @([pscustomobject]@{ Name = 'Sample Antivirus'; On = $true }) }
+Assert-Equal ((Get-ScannerChoice $other43 $null).Why -match '^Sample Antivirus is in charge .* Run a full scan with Sample Antivirus, or: Download') $true 'second opinion: names the virus protection in charge'
 $t43 = @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found 1 threats.`r`n`r`n<===LIST OF DETECTED THREATS===>`r`n----- Threat information -----`r`nThreat                  : Virus:DOS/EICAR_Test_File`r`nResources               : 2 total`r`n    file                : C:\x\a b.com`r`n    containerfile       : C:\x\c.zip`r`n-----`r`n")
 Assert-Equal "$($t43.Count) $($t43[0].Name) $($t43[0].Items -join '|')" '1 Virus:DOS/EICAR_Test_File C:\x\a b.com|C:\x\c.zip' 'second opinion: reads Defender''s list'
 Assert-Equal @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found no threats.").Count 0 'second opinion: nothing found'

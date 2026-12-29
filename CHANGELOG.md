@@ -1,5 +1,30 @@
 # Changes
 
+## 2.7.0
+
+Improved after a real job: a PC with several unknown ScreenConnect clients.
+
+- **"Something is still there" no longer comes back forever.** ScreenConnect puts an add-on on the list that Windows
+  reads when somebody signs in. With several clients of the same version, uninstalling leaves such an entry behind.
+  The removal skipped it, but the check complained about it each time. Now it is removed, and saved first. What a
+  client left behind that is long gone can be removed as well.
+- **No endless loop.** If something is still there after the second try, the window says what it is and what to do,
+  instead of offering the same step again.
+- **Who connected, readable.** One line per person with first and last day. Before, the list also counted the
+  client's network errors and every single file.
+- **What the visitors did.** The scan reads which files they sent and ran, from ScreenConnect's own log, also when the
+  files are gone. It knows the usual helpers: programs that hide the mouse, show a fake Windows update, or ask for the
+  Windows PIN. If one of those ran, the report says to change the PIN.
+- **The real beginning.** The scan goes back to the day the first unknown client came, instead of always 14 days. The
+  report says since when bank statements should be checked.
+- **Zip files.** Helper programs inside a zip are found by their names, without unpacking it.
+- **Other virus protection.** The scan names the program in charge and says if it is off, paused or out of date. The report then asks for a full scan with that one.
+- **Fewer false alarms.** Apps from the Microsoft Store that start by themselves are no longer called unsigned.
+- **Clearer report.** "Removed, but something is left" with the name of it, several clients of one tool in one line,
+  and a reason more: hidden from the list of installed programs.
+
+The switch `-RemoveLsaEntry` is gone; the removal does it by itself.
+
 ## 2.6.0
 
 - **A report on one page.** The **Report** button opens the whole job in the browser: the result on top, then which

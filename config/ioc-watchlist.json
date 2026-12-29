@@ -1,6 +1,6 @@
 {
   "_comment": "Indicators that are not tied to one RMM vendor. Extend freely. Regex is case-insensitive.",
-  "version": "2026.12.25",
+  "version": "2026.12.29",
 
   "hidingToolFiles": [
     "^HideUL(_x64)?\\.exe$",
@@ -12,13 +12,16 @@
     "^hide_from_cp.*"
   ],
 
-  "_helperComment": "Programs that visitors bring along, by file name. passwordToolFiles read passwords and browser data, coverToolFiles hide what they do or show a fake PIN question, defenderToolFiles switch the virus protection off. Names from Microsoft's report of 2026-09-29 and from NirSoft's password tools.",
+  "_helperComment": "Programs that visitors bring along, by file name. passwordToolFiles read passwords and browser data, pinToolFiles show a fake Windows question for the PIN or password, coverToolFiles hide what they do, defenderToolFiles switch the virus protection off. Names from Microsoft's report of 2026-09-29 and from NirSoft's password tools.",
   "passwordToolFiles": [
     "^(WebBrowser|Chrome|Opera|Vault|Bullets|VNC|Mail)PassView", "^VaultPasswordView", "^(ChromePass|PasswordFox|mailpv|netpass|iepv|pspv|rdpv|Dialupass|SniffPass|WirelessKeyView|CredentialsFileView|EncryptedRegView|DataProtectionDecryptor)\\b",
     "^(WebBrowserBookmarksView|BrowsingHistoryView|ChromeCookiesView)\\b", "^(lazagne|mimikatz|SharpChrom(e|ium)|SharpWeb|HackBrowserData)", "^Passwords?\\.exe$"
   ],
+  "pinToolFiles": [
+    "^WindowsSecurity_(PIN|Password)", "^WindowsPassKey", "^PIN\\.exe$", "^WindVerify", "^(PIN[ _-]?Tool|(PIN|Password)[ _-]?(Prompt|Grabber|Stealer|Phish(er|ing)?))\\.(exe|bat|cmd|ps1|vbs|hta|scr)$"
+  ],
   "coverToolFiles": [
-    "^WindowsSecurity_(PIN|Password)", "^WindowsPassKey", "^PIN\\.exe$", "^WindVerify", "^SCHider", "^(Mouse|Banner)Hider", "^Hide(Mouse|Cursor)", "^phonelink(update|prompt)", "^open_phone_link"
+    "^SCHider", "^(Mouse|Banner|Screen)[ _-]?Hider", "^Hide[ _-]?(Mouse|Cursor)", "^Fake[ _-]?(Windows[ _-]?)?(Update|Screen|BSOD)", "^phonelink(update|prompt)", "^open_phone_link"
   ],
   "defenderToolFiles": [
     "^(DefenderControl|dControl|DefenderDT|defendnot)\\b", "^(Defender.?Remover|Disable.?(Windows.?)?Defender)"

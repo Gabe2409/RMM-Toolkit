@@ -145,7 +145,7 @@ function Show-Scan($r) {
     foreach ($t in @($r.Tools)) {
         $can = [bool]$t.Removable
         # Pre-ticked only when something shows it was meant to go unnoticed. Everything else is the customer's call.
-        $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -eq 'sc:*')
+        $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -like 'sc:*')
         $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
         & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted) $(if ($t.Controller) { Get-OwnRelay $t.Controller })
     }
@@ -156,7 +156,7 @@ function Show-Scan($r) {
         $isSc = $x.Key -like 'sc:*'; $known = if ($isSc) { [bool]$x.Address } else { [bool]($cfg.Signatures.vendors | Where-Object { $_.key -eq $x.Key -and $_.name -notmatch 'attacks|\bfake\b' }) }
         [void]$tblTools.Rows.Add($x.On, $x.Can, $x.Key, $x.Severity, $x.Name, $x.Why, $x.Connects, $x.Arrived, $x.Items, $x.Trusted, ($known -and -not $x.Trusted -and $x.Severity -ne 'Gone'), ([bool]$x.Address -and -not $x.Trusted), $x.Address)
     }
-    foreach ($s in @($r.Sessions)) { [void]$tblWho.Rows.Add([string]$s.Start, [string]$s.Tool, $(if ($s.Who) { [string]$s.Who } else { 'not recorded' }), [string]$s.How) }
+    foreach ($s in @($r.Sessions)) { [void]$tblWho.Rows.Add([string]$s.Start, "$($s.Tool)$(if (Get-Prop $s 'To') { "`r`n$($s.To)" })", $(if ($s.Who) { [string]$s.Who } else { 'not recorded' }), [string]$s.How) }
     $tblTime.Clear(); foreach ($x in @(Get-Prop $r 'Timeline')) { if ($x) { [void]$tblTime.Rows.Add([string]$x.Time, [string]$x.Source, [string]$x.Message, [string]$x.User, [bool]$x.Key) } }
     $story = @(Get-Prop $r 'Story' | Where-Object { $_ })
     $ui.TxtStory.Text = if ($story) { $story -join "`r`n" } else { 'No clear trace of how somebody got in. That is normal on a clean PC; downloads that were deleted and logs that were cleared leave nothing to show.' }
@@ -164,8 +164,7 @@ function Show-Scan($r) {
     Update-TimeFilter
     $n = $tblTools.Rows.Count
     $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
-    $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Sessions recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
-    $ui.LsaBox.Visibility = if (@($r.Findings | Where-Object { $_.Category -eq 'Sign-in' -and $_.Title -match 'ScreenConnect' }).Count) { 'Visible' } else { 'Collapsed' }
+    $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Who connected and what they sent or ran, as recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
     # Tools Windows can keep from starting again: tool key -> the fix that does it
     $script:blocks = @{}; foreach ($b in @(Get-Prop $r 'Blockable')) { if ($b -and $b.Here) { $script:blocks[[string]$b.Key] = Get-FixId 'Block' ([string]$b.Key) } }
     $ui.BlockBox.Visibility = if (@($tblTools.Rows | Where-Object { $_.CanTick -and $_.Severity -ne 'Gone' -and $script:blocks[(Get-BlockKey $_.Key)] }).Count) { 'Visible' } else { 'Collapsed' }
@@ -369,7 +368,6 @@ function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
     if ($sc) {
         $ids = @($sc | Where-Object { $_ -ne '*' })
         $a = if ($ids) { "-ClientId `"$($ids -join ',')`" " } else { '' }
-        if ($ui.ChkLsa.IsChecked -and $ui.LsaBox.Visibility -eq 'Visible') { $a += '-RemoveLsaEntry ' }
         Add-Job $kind $step "$title ScreenConnect" $note 'ScreenConnect-Cleanup.ps1' "$a$mode$trust"
     }
     if ($tools) { Add-Job $kind $step "$title $($tools.Count) other tool$(if ($tools.Count -ne 1) { 's' })" $note 'RMM-Cleanup.ps1' "-Tool $($tools -join ',') $mode$trust" }
@@ -392,7 +390,7 @@ function Invoke-Step([string]$Action) {
         'Network' { Start-Process 'ms-settings:network' }
         'Confirm' { if ((Show-Message "Windows can't tell whether this PC is online.`n`nIs the cable out and Wi-Fi off?" 'YesNo' 'Question') -eq 'Yes') { $script:offline = $true; Update-Window } }
         'Cleanup' {
-            $keys = @(Get-Ticked | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Cleaned) }
+            $keys = @(Get-Ticked | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Again) }
             # '*' next to single clients only says that no other client stays; it is not something to remove by itself
             if (@($keys | Where-Object { $_ -like 'sc:?*' -and $_ -ne 'sc:*' }).Count) { $keys = @($keys | Where-Object { $_ -ne 'sc:*' }) }
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })

@@ -34,7 +34,7 @@ function Format-Gap([timespan]$Gap) {
 function Get-IncidentStory {
     <#
         The incident in a few sentences. Arrivals = unwanted remote tools (Name,
-        Time; a time of exactly midnight means only the day is known).
+        Time, To = where it reports; a time of exactly midnight means only the day is known).
         A download or pasted command shortly before the first one is named as the
         likely way in; without one, nothing is guessed.
     #>
@@ -48,8 +48,9 @@ function Get-IncidentStory {
         $who = if ($c.User) { " on $($c.User)'s account" } else { '' }
         if ($c.Source -eq 'Download run') { "$(& $on $c.Time): $($c.Item) was run$who and deleted later." } elseif ($c.Source -eq 'Download') { "$(& $on $c.Time): $($c.Item) was downloaded$(if ($c.From) { " from $($c.From)" })$who." } else { "$(& $on $c.Time): a suspicious command was entered in the $($c.Item)$who." }
     }
-    # Two clients of the same tool are one line
-    $seen = @{}; $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time | Where-Object { -not $seen[$_.Name]; $seen[$_.Name] = $true })
+    # Two clients of the same tool are one line, unless they report to different places
+    $place = { param($a) [string](Get-Prop $a 'To') }
+    $seen = @{}; $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time | Where-Object { $k = "$($_.Name)|$(& $place $_)"; -not $seen[$k]; $seen[$k] = $true })
     if (-not $list) {
         foreach ($c in ($causes | Where-Object { $_.Key } | Sort-Object Time | Select-Object -First 3)) { $say.Add((& $tell $c)) }
         return $say.ToArray()
@@ -60,15 +61,21 @@ function Get-IncidentStory {
     # Suspicious ones first; among equals the one closest to the arrival
     $cause = @($near | Sort-Object { -not $_.Key }, { [Math]::Abs(($first.Time - $_.Time).TotalSeconds) })[0]
     if ($cause) { & $note $cause.Time (& $tell $cause) }
-    foreach ($a in ($list | Select-Object -First 4)) {
-        & $note $a.Time "$(& $on $a.Time): $($a.Name) was installed$(if ($cause -and $exact -and $a -eq $first -and $a.Time -gt $cause.Time) { ", $(Format-Gap ($a.Time - $cause.Time)) later" })."
+    # More clients of the same tool: attackers put in several, so that one stays when another is found. One line for all of them.
+    $lines = @($list | Group-Object Name | ForEach-Object { $_.Group[0] } | Sort-Object Time)
+    foreach ($a in ($lines | Select-Object -First 4)) {
+        & $note $a.Time "$(& $on $a.Time): $($a.Name) was installed$(if (& $place $a) { ", connecting to $(& $place $a)" })$(if ($cause -and $exact -and $a -eq $first -and $a.Time -gt $cause.Time) { ", $(Format-Gap ($a.Time - $cause.Time)) later" })."
+        $rest = @($list | Where-Object { $_.Name -eq $a.Name -and $_ -ne $a })
+        if ($rest) { & $note $rest[0].Time "$(& $on $rest[0].Time): $(if ($rest.Count -eq 1) { "another $($a.Name) client was installed, connecting to $(& $place $rest[0])" } else { "$($rest.Count) more $($a.Name) clients were installed from here on, connecting to $((($rest | Select-Object -First 4) | ForEach-Object { & $place $_ }) -join ', ')$(if ($rest.Count -gt 4) { " and $($rest.Count - 4) more" })" })." }
     }
     $after = @($Timeline | Where-Object { $_.Time -ge $first.Time })
-    $visits = @($after | Where-Object { $_.Source -like '* session' } | Sort-Object Time)
+    $visits = @($after | Where-Object { $_.Source -like '* session' -and $_.Key } | Sort-Object Time)
     if ($visits) { & $note $visits[0].Time "$(& $on $visits[0].Time): first recorded remote session$(if ($visits[0].User) { " ($($visits[0].User))" })$(if ($visits.Count -gt 1) { "; $($visits.Count) sessions in total, the last on $(& $on $visits[-1].Time)" })." }
+    $help = @($after | Where-Object { $_.Source -eq 'Helper program run' } | Sort-Object Time); $names = @($help | ForEach-Object { $_.Item } | Where-Object { $_ } | Select-Object -Unique)
+    if ($names) { & $note $help[0].Time "$(& $on $help[0].Time): $(if ($names.Count -eq 1) { "$($names[0]) was run$(if ($help[0].User) { " by $($help[0].User)" })." } else { "from here on, $($names.Count) helper programs were run: $(($names | Select-Object -First 4) -join ', ')$(if ($names.Count -gt 4) { " and $($names.Count - 4) more" })." })" }
     foreach ($x in ($dated | Sort-Object Time)) { $say.Add($x.Text) }
-    if ($list.Count -gt 4) { $say.Add("$($list.Count - 4) more remote tools followed.") }
-    $more = @(foreach ($x in @('Helper program run', 'helper program', 'run'), @('Account created', 'user account', 'was created'), @('Private file opened', 'private-looking file', 'opened'), @('Protection', 'protection setting', 'changed')) {
+    if ($lines.Count -gt 4) { $say.Add("$($lines.Count - 4) more remote tools followed.") }
+    $more = @(foreach ($x in @('ScreenConnect command', 'command', 'run'), @('Account created', 'user account', 'was created'), @('Private file opened', 'private-looking file', 'opened'), @('Protection', 'protection setting', 'changed')) {
         $n = @($after | Where-Object { $_.Source -eq $x[0] }).Count
         if ($n) { "$n $($x[1])$(if ($n -ne 1) { 's were' } else { ' was' }) $($x[2] -replace '^was ')" }
     })
@@ -96,7 +103,7 @@ function Get-JobSummary {
     #>
     param($Results = @(), [int]$Days = 7)
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
-    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Steps = @(); Removed = @(); Fixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Story = @(); Sessions = @() }
+    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Steps = @(); Removed = @(); Fixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Story = @(); Sessions = @() }
     if (-not $all) { return $job }
     $from = ([datetime]$all[-1].Time).AddDays(-$Days)
     $all = @($all | Where-Object { [datetime]$_.Time -ge $from })
@@ -116,6 +123,7 @@ function Get-JobSummary {
         $end = @($done.Keys | Where-Object { (Get-ResultGroup $_) -eq $g } | ForEach-Object { $done[$_] } | Sort-Object)[-1]
         $v = @($all | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt $end -and (Get-ResultGroup @($_.Targets)[0]) -eq $g })
         $check[$g] = if ($v) { [string]$v[-1].Verdict } else { '' }
+        if ($check[$g] -eq 'Red') { $job.Left += @(Get-Prop $v[-1] 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title }) }
     }
     # $now = its rating in the last scan, if it is still there. Something done before that scan and still in it came back, or never went; harmless leftovers of a tool don't count.
     $state = {
@@ -170,9 +178,10 @@ function Get-JobSummary {
             if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = '' } }
         }
     }
-    foreach ($f in $found.Values) { $f.State = if ($f.Past) { 'Happened' } else { (& $state $f.Key $still[$f.Key] $false) -replace '^Still there$', 'Open' } }
+    # What is part of a ScreenConnect client goes with it
+    foreach ($f in $found.Values) { $f.State = if ($f.Past) { 'Happened' } elseif ($f.Title -match '^ScreenConnect (is|folder) ') { (& $state 'sc:*' $still[$f.Key] $false) -replace '^Still there$', 'Open' } else { (& $state $f.Key $still[$f.Key] $false) -replace '^Still there$', 'Open' } }
     # What still needs somebody comes first
-    $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] })
+    $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] }, { $_.Category -ne 'Snooping' })
     $job.Fixed = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) -and (& $state $_ $still[$_] $false) -ne 'Came back' } | Sort-Object | ForEach-Object { $text[$_] })
     $job.Unread = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Not checked' } | ForEach-Object { [string]$_.Title })
 
@@ -189,7 +198,15 @@ function Get-JobSummary {
     $job.SomeoneIn = [bool](@($job.Tools | Where-Object { -not $_.Trusted -and $_.Severity -eq 'High' }).Count -or @($every | Where-Object { $_.Severity -eq 'High' -and $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }).Count)
     $told = @($scans | Where-Object { @(Get-Prop $_ 'Story' | Where-Object { $_ }).Count })[0]
     $job.Story = @(Get-Prop $told 'Story' | Where-Object { $_ })
-    $job.Sessions = @($job.Scan.Sessions | Where-Object { $_ })
+    # Who connected, one row per person. Versions before 2.7 also listed the client's network errors here.
+    $visits = @($job.Scan.Sessions | Where-Object { $_ } | Where-Object { $k = [string](Get-Prop $_ 'Kind'); if ($k) { $k -eq 'Visit' } else { "$($_.Who)" -notmatch '^System\.' -and "$($_.How)" -notmatch '^(sent|ran) ' } })
+    $job.Sessions = @(foreach ($g in ($visits | Group-Object { "$($_.Tool)|$(Get-Prop $_ 'To')|$($_.Who)" })) {
+        $t = @($g.Group | ForEach-Object { [string]$_.Start } | Sort-Object); $x = $g.Group[0]
+        [pscustomobject]@{ Tool = [string]$x.Tool; Who = [string]$x.Who; To = [string](Get-Prop $x 'To'); Own = [bool](Get-Prop $x 'Own'); Start = $t[0]; Last = $t[-1]; Count = $g.Count }
+    })
+    # The first day somebody else could get in
+    $bad = @($job.Tools | Where-Object { -not $_.Trusted -and $_.Severity -eq 'High' })
+    $job.Since = [string]@(@($bad | ForEach-Object { [string]$_.Since }) + @($job.Sessions | Where-Object { -not $_.Own -and @($bad | ForEach-Object { $_.Name }) -contains $_.Tool } | ForEach-Object { $_.Start }) | Where-Object { $_ -match '^\d{4}-\d\d-\d\d' } | ForEach-Object { $_.Substring(0, 10) } | Sort-Object)[0]
 
     # Runs of the same kind right after each other are one step: tools and settings are removed by different scripts
     $steps = [System.Collections.Generic.List[object]]::new()
@@ -235,20 +252,25 @@ function Get-JobTodo {
     if (@($all | Where-Object { $_.Category -eq 'Device management' }).Count) { $us.Add('An unknown server manages this PC: disconnect it under Settings > Accounts > Access work or school.') }
     $open = @($Job.Findings | Where-Object { $_.State -in 'Open', 'Came back', 'Not fully gone' }).Count
     if ($open) { $us.Add("Go through the $(if ($open -eq 1) { 'open finding' } else { "$open open findings" }).") }
-    if ($Job.SomeoneIn -and -not ($Job.Scanner -and $Job.Scanner.Finished)) { $us.Add('Get a second opinion from Microsoft''s virus scanner.') }
+    if ($Job.SomeoneIn -and -not ($Job.Scanner -and $Job.Scanner.Finished)) {
+        $guard = [string]@($Job.Last.Findings | Where-Object { $_ -and $_.Title -match '^(.+) is in charge of virus protection$' } | ForEach-Object { $_.Title -replace ' is in charge of virus protection$' })[0]
+        $us.Add($(if ($guard) { "Run a full scan with $guard." } else { 'Get a second opinion from Microsoft''s virus scanner.' }))
+    }
     if (@($Job.Tools | Where-Object { -not $_.Trusted -and $_.Severity -eq 'High' -and ($_.Key -like 'sc:?*' -or $_.Key -in 'anydesk', 'teamviewer') }).Count) { $us.Add('Send the abuse report to the maker of the tool.') }
 
     $has = { param($category) [bool]@($Job.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -in $category }).Count }
-    $stolen = & $has @('Snooping', 'Helper program run'); $bait = & $has @('Typed command')
+    $pin = [bool]@($Job.Findings | Where-Object { $_.Title -like 'Fake Windows question*' }).Count
+    $stolen = [bool]@($Job.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -eq 'Snooping' -and $_.Title -notlike 'Fake Windows question*' }).Count; $bait = & $has @('Typed command')
     if ($Job.SomeoneIn) {
         $them.Add('Email account first: new password from another device, two-step verification on.')
         $them.Add('Look there for forwarding rules and recovery addresses that are not theirs.')
     }
+    if ($pin) { $them.Add('Change the Windows PIN and password, here and wherever else they are used: a fake Windows question asked for them.') }
     if ($stolen) { $them.Add('Saved passwords were read or copied: change every one of them, banking first.') }
     elseif ($bait) { $them.Add('Treat passwords saved in the browser as stolen: somebody was tricked into running a command.') }
     elseif ($Job.SomeoneIn) { $them.Add('Change the passwords for banking and for every site used on this PC lately.') }
     if ($Job.SomeoneIn) {
-        $them.Add('Call the bank if they were signed in, paid something or showed card details.')
+        $them.Add("$(if ($Job.Since) { "Check bank and card statements since $($Job.Since). " })Call the bank if they were signed in, paid something or showed card details.")
         $them.Add('Warn their contacts: a message in their name may be fake.')
         if ($ReportTo) { $them.Add("Report it: $($ReportTo -join '; ')") }
     }
@@ -279,6 +301,7 @@ function New-JobReport {
     $left = @($j.Tools | Where-Object { $_.State -eq 'Came back' -or ($_.State -eq 'Still there' -and $_.Severity -eq 'High') } | ForEach-Object { $_.Name } | Select-Object -Unique)
     $color, $head, $lead = if (-not $j.Scan) { 'grey', 'Not checked yet', 'No scan has been done on this PC.' }
         elseif ($j.Removed -and $left) { 'red', 'Partly cleaned up', "$(& $some $j.Removed) $(& $was $j.Removed) removed. Still there: $(& $some $left)." }
+        elseif ($j.Removed -and @($j.Tools | Where-Object { $_.State -eq 'Not fully gone' })) { 'amber', 'Removed, but something is left', "$(& $some $j.Removed) $(& $was $j.Removed) removed. The check afterwards still found $(if ($j.Left) { Format-Few $j.Left 1 } else { 'something' })." }
         elseif ($j.Removed -and -not $j.Checked) { 'amber', 'Removed, final check still to come', "$(& $some $j.Removed) $(& $was $j.Removed) removed. Restart and verify to be sure." }
         elseif ($j.Removed -and $openHigh) { 'amber', 'Remote access removed, other findings open', "$(& $some $j.Removed) $(& $was $j.Removed) removed. $openHigh serious finding$(if ($openHigh -ne 1) { 's' }) still open." }
         elseif ($j.Removed) { 'green', 'Cleaned up and checked', "$(& $some $j.Removed) $(& $was $j.Removed) removed. The check afterwards found nothing left.$(if ($j.Open) { " Ask about $(& $some $j.Open), which $(& $was $j.Open) left alone." })" }
@@ -294,7 +317,9 @@ function New-JobReport {
     $big = @($j.Tools | Where-Object { -not $_.Trusted -and ($_.Severity -in 'High', 'Medium' -or $_.State -notin 'Gone', 'Noted') })
     $small = @($j.Tools | Where-Object { $big -notcontains $_ } | ForEach-Object { "$($_.Name)$(if ($_.Trusted) { ' (yours)' } elseif ($_.State -eq 'Gone') { ' (gone now)' } elseif ($_.Why -match '^[^,:]+') { " ($($Matches[0]))" })" } | Select-Object -Unique)
     # Those of the unwanted tools first when there isn't room for all
-    $sessions = @($j.Sessions | Sort-Object { $in -notcontains $_.Tool }, { [string]$_.Start -replace '^$', '0' } -Descending | Sort-Object { $in -notcontains $_.Tool })
+    $sessions = @($j.Sessions | Sort-Object { $_.Own }, { $in -notcontains $_.Tool }, @{ e = { $_.Last }; Descending = $true })
+    $who = { param($s) "$($s.Tool)$(if ($s.Who) { ": $($s.Who)" })$(if ($s.Count -gt 1) { ", $($s.Count) times" })$(if ($s.Own) { ' (yours)' })" }
+    $span = { param($s) $a = [string]$s.Start; $b = [string]$s.Last; if ($a.Length -ge 10 -and $b.Length -ge 10 -and $a.Substring(0, 10) -ne $b.Substring(0, 10)) { "$(& $date $a.Substring(0, 10)) $([char]0x2013) $(& $date $b.Substring(0, 10))" } else { & $date $a } }
     $steps = @($j.Steps); $about = $j.SomeoneIn -or $j.Story -or $j.Sessions
     $unread = (@($j.Unread | Select-Object -First 3) + @(if ($j.Unread.Count -gt 3) { "$($j.Unread.Count - 3) more" })) -join '. '
 
@@ -307,7 +332,7 @@ function New-JobReport {
         $s = 75 + [math]::Max(41 + 14 * (& $lines "$Computer, $(Get-Prop $j.Last 'About')" 78 3), 14 * ((& $lines $us 36 3) + (& $lines ($contact -join '  |  ') 38 5))) + 14 * (& $lines $lead 112 4)
         if ($big) { $s += 45 + (& $sum ($big | Select-Object -First $n.Tools) { param($t) 6 + 14 * [math]::Max((& $lines $t.To 26 2), (& $lines $t.Name 56 2) + (& $lines $t.Why 82 2)) }) + 18 * [int]($big.Count -gt $n.Tools) }
         if ($small) { $s += 4 + 14 * (& $lines ($small -join ', ') 90 2) + $(if (-not $big) { 28 } else { 0 }) }
-        if ($about) { $s += 28 + [math]::Max((& $sum ($j.Story | Select-Object -First $n.Story) { param($t) 2 + 14 * (& $lines $t 64 3) }), 18 * [int]($sessions.Count -gt $n.Sessions) + (& $sum ($sessions | Select-Object -First $n.Sessions) { param($t) 2 + 14 * (& $lines "$($t.Tool): $($t.Who)" 43 2) })) }
+        if ($about) { $s += 28 + [math]::Max((& $sum ($j.Story | Select-Object -First $n.Story) { param($t) 2 + 14 * (& $lines $t 64 3) }), 18 * [int]($sessions.Count -gt $n.Sessions) + (& $sum ($sessions | Select-Object -First $n.Sessions) { param($t) 2 + 14 * (& $lines (& $who $t) 43 2) })) }
         if ($j.Findings) { $s += 28 + (& $sum ($j.Findings | Select-Object -First $n.Findings) { param($t) 6 + 14 * (& $lines $t.Title 114 2) }) + 18 * [int]($j.Findings.Count -gt $n.Findings) }
         if ($unread) { $s += 4 + 14 * (& $lines $unread 112 4) }
         $s += 28 + [math]::Max((& $sum ($steps | Select-Object -First $n.Steps) { param($t) 2 + 14 * (& $lines $t.Text 44 3) }), (& $sum $todo.Us { param($t) 2 + 14 * (& $lines $t 61 3) }))
@@ -326,7 +351,7 @@ function New-JobReport {
     $zoom = [math]::Min(1.0, $room / $tall).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
 
     $h = [System.Collections.Generic.List[string]]::new()
-    $more = { param($count, $shown, $what, $file) if ($count -gt $shown) { $h.Add("<p class='soft'>and $($count - $shown) more $what in $file</p>") } }
+    $more = { param($count, $shown, $what, $file) if ($count -gt $shown) { $h.Add("<p class='soft'>and $($count - $shown) more $(if ($count - $shown -eq 1) { $what -replace 's$' } else { $what }) in $file</p>") } }
     $tone = @{ 'Removed' = 'green'; 'Put right' = 'green'; 'Removed, not checked yet' = 'amber'; 'Put right, not checked yet' = 'amber'; 'Not fully gone' = 'red'; 'Came back' = 'red' }
     $pill = { param($row) $c = if ($tone.ContainsKey($row.State)) { $tone[$row.State] } elseif ($row.State -in 'Still there', 'Open') { if ($row.Severity -eq 'High') { 'red' } else { 'amber' } } else { 'grey' }; "<td class='state $c'>$(& $e $row.State)</td>" }
     $h.Add("<header><div><h1>Remote access report</h1><p class='soft'><b>$(& $e $Computer 60)</b>$(if (Get-Prop $j.Last 'About') { ", $(& $e $j.Last.About 110)" })<br>$($Now.ToString('MMMM d, yyyy, h:mm tt', $en))</p></div>")
@@ -346,8 +371,8 @@ function New-JobReport {
         if ($j.Story) { $h.Add('<ul>'); foreach ($x in ($j.Story | Select-Object -First $n.Story)) { $h.Add("<li><span>$(& $e (& $date $x))</span></li>") }; $h.Add('</ul>') } else { $h.Add('<p>No clear trace of how somebody got in.</p>') }
         $h.Add('</section><section><h2>Who connected</h2>')
         if ($sessions) {
-            $h.Add('<table class="list">'); foreach ($s in ($sessions | Select-Object -First $n.Sessions | Sort-Object { $_.Start })) { $h.Add("<tr><td class='on'>$(& $e (& $date $s.Start))</td><td><span>$(& $e "$($s.Tool)$(if ($s.Who) { ": $($s.Who)" })" 80)</span></td></tr>") }; $h.Add('</table>')
-            & $more $sessions.Count $n.Sessions 'sessions' 'sessions.csv'
+            $h.Add('<table class="list">'); foreach ($s in ($sessions | Select-Object -First $n.Sessions | Sort-Object { $_.Start })) { $h.Add("<tr><td class='on'>$(& $e (& $span $s))</td><td><span>$(& $e (& $who $s) 80)</span></td></tr>") }; $h.Add('</table>')
+            & $more $sessions.Count $n.Sessions 'visitors' 'sessions.csv'
         } else { $h.Add('<p>No recorded sessions. Many tools keep no log, so this is no proof that nobody connected.</p>') }
         $h.Add('</section></div>')
     }
@@ -361,7 +386,7 @@ function New-JobReport {
     # The first scan, and what came last
     if ($steps.Count -gt $n.Steps) { $steps = @($steps[0]) + @($steps | Select-Object -Last ($n.Steps - 1)) }
     if ($steps) { $h.Add('<table class="list">'); foreach ($s in $steps) { $h.Add("<tr><td class='on'>$(& $day $s.Time)</td><td><span>$(& $e $s.Text 110)</span></td></tr>") }; $h.Add('</table>') } else { $h.Add('<p>Nothing yet.</p>') }
-    $box = { param($items) $h.Add('<ul class="todo">'); foreach ($x in $items) { $h.Add("<li><span>$(& $e $x 200)</span></li>") }; $h.Add('</ul>') }
+    $box = { param($items) $h.Add('<ul class="todo">'); foreach ($x in $items) { $h.Add("<li><span>$(& $e (& $date $x) 200)</span></li>") }; $h.Add('</ul>') }
     $h.Add('</section><section><h2>Still to do</h2>')
     if ($todo.Us) { & $box $todo.Us } else { $h.Add('<p>Nothing. Keep this report on file.</p>') }
     $h.Add('</section></div>')
