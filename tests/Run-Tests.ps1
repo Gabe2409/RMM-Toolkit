@@ -130,7 +130,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,Version,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -428,6 +428,11 @@ Assert-Equal "$($g.Action) $($g.Again -join ',') $($g.Text -match 'Folder: C:\\x
 $rFix.Targets = @('fix:1'); $vBadFix = & $res 'Verify' 6 'Red' $false @('fix:1')
 Assert-Equal (& $go @($scan, $rSc, $rFix, $vSc, $vBadFix) $null 'Wi-Fi') '4 Cleanup' 'guide: a fix can be done again while online'
 $again = & $res 'Cleanup' 9 'Red' $false @('sc:a')
+# Tries of an older version don't count: after an update the same step can work
+Assert-Equal (& $go @($scan, $rSc, $again, $left) $null $null) '4 Cleanup' 'guide: after an update of the toolkit, once more with the new version'
+Assert-Equal ((Get-ToolkitGuide -Results @($scan, $rSc, $again, $left)).Text -match 'another version of the toolkit') $true 'guide: says why'
+foreach ($x in $rSc, $again) { $x | Add-Member Version (Get-ToolkitVersion) -Force }
+Assert-Equal ((Get-ToolkitGuide -Results @($scan, $rSc, $left)).Text -match 'another version') $false 'guide: the same version is not called another one'
 Assert-Equal (& $go @($scan, $rSc, $again, $left) $null 'Wi-Fi') '4 Scan' 'guide: no third try, scan instead'
 $newScan = & $res 'Triage' 1 'Green' $false @()
 Assert-Equal (& $go @($scan, $rSc, $vSc, $newScan) $null 'Wi-Fi') '2 Summary' 'guide: a new scan starts over'
@@ -731,7 +736,10 @@ Assert-Equal "$(@(Get-ZipNames "$zd/broken.zip").Count) $(@(Get-ZipNames "$zd/mi
 Assert-Equal "$((Get-ZipVerdict @('mail/Invoice.pdf.exe') $wz).Kind.What)" 'Program that pretends to be a document' 'zip: a program that pretends to be a document'
 Remove-Item -LiteralPath $zd -Recurse -Force
 
-# 35d. Virus protection from someone else
+# 35d. The known-bad addresses that come with the toolkit match only themselves
+Assert-Equal (@(foreach ($h in 'alfiaji.net', 'x.alfiaji.net', 'notalfiaji.net', 'alfiaji.net.example', 'jexynewtronpanl90.us', 'instance-dkrbfc-relay.screenconnect.com', 'instance-abcdef-relay.screenconnect.com', 'screenconnect.com', 'relay.example.test') { [int](Test-HostListed $h $wz.knownBadHosts) }) -join '') '110011000' 'known-bad addresses: these and nothing else'
+
+# 35e. Virus protection from someone else
 Assert-Equal (@(foreach ($n in 397568, 393472, 401664, 397584, 266240) { $p = ConvertFrom-ProtectionState $n; "$(if ($p.On) { 'on' } elseif ($p.Paused) { 'paused' } else { 'off' })$(if (-not $p.Current) { ' old' })" }) -join ',') 'on,off,paused,on old,on' 'protection: what the state number means'
 $av = { param($on, $paused, $current) [pscustomobject]@{ Name = 'Sample Antivirus'; On = $on; Paused = $paused; Current = $current } }
 $st = { param($others, $mode = 'Passive Mode') [pscustomobject]@{ Available = [bool]$mode; AMServiceEnabled = $false; AMRunningMode = $mode; Others = @($others) } }

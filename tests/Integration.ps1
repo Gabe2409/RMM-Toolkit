@@ -413,5 +413,19 @@ $z = [IO.Compression.ZipFile]::OpenRead($zf); $names = @($z.Entries | ForEach-Ob
 Check ($j.Files -gt 20 -and $j.LeftOut -gt 0 -and $names -contains 'report.html' -and @($names -match '/result\.json$').Count -ge 5 -and -not @($names -match '\.(exe|dll|zip)$').Count) "job file: $($j.Files) files, $($j.LeftOut) left out, $([int]((Get-Item $zf).Length / 1KB)) KB, no programs in it"
 $t2.Text | Where-Object { $_ -match '\[(HIGH|WARN) *\]|Read in|Done in' } | ForEach-Object { Write-Host "  $_" }
 
+# No client left, only a sign-in entry that an uninstaller forgot: picked after a new scan, and done again right after an update of the toolkit
+$ghost = "$pf86\ScreenConnect Client (00112233445566bb)\ScreenConnect.WindowsAuthenticationPackage.dll"
+$plant = { Set-ItemProperty $lsaKey 'Authentication Packages' -Value ([string[]](@($lsaWas) + $ghost)) -Type MultiString }
+& $plant; $g1 = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'; $x = @($g1.Result.Tools | Where-Object { $_.Key -like 'sc:*' })
+Check ($x.Count -eq 1 -and $x[0].Key -eq 'sc:*' -and $x[0].Removable -and (@($x[0].Items) -join '|') -eq "Windows sign-in entry: $ghost") "leftover entry: the scan offers it ($(@($x | ForEach-Object { $_.Items }) -join '; '))"
+$g2 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-Force'
+Check ($g2.Exit -eq 0 -and $g2.Errors -eq 0 -and (& $getLsa) -eq ($lsaWas -join '|')) "leftover entry: removed, Windows' own kept ($(& $getLsa))"
+& $plant; $g3 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
+Check ($g3.Exit -eq 1 -and @($g3.Result.Findings).Count -eq 1) 'leftover entry: the check names it'
+$g4 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-ClientId 0123456789abcdef,00112233445566bb,fedcba9876543210 -Force'
+Check ($g4.Exit -eq 0 -and $g4.Errors -eq 0 -and (& $getLsa) -eq ($lsaWas -join '|')) 'leftover entry: removed again by the IDs of clients that are gone'
+$g5 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
+Check ($g5.Exit -eq 0 -and $g5.Result.Verdict -eq 'Green') 'leftover entry: the check is clean'
+
 foreach ($x in $p1, $p2, $p3) { if (-not $x.HasExited) { $x.Kill() } }
 if ($script:fail) { Write-Host "`n$($script:fail) check(s) failed" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll checks passed" -ForegroundColor Green; exit 0 }

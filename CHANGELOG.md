@@ -1,5 +1,11 @@
 # Changes
 
+## 2.7.1
+
+- **After an update the window offers the removal again.** Failed tries of an older version no longer count. In 2.7.0
+  you had to scan first, and only then could the new version remove what the old one had left behind.
+- **Four known-bad addresses.** ScreenConnect servers from a confirmed case are on the list of known-bad addresses.
+
 ## 2.7.0
 
 Improved after a real job: a PC with several unknown ScreenConnect clients.

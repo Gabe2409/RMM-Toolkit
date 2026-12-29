@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.7.0' }
+function Get-ToolkitVersion { '2.7.1' }
 
 function New-Fix {
     <#
@@ -1558,6 +1558,7 @@ function Write-ToolkitResult {
         Tool        = $Tool
         Computer    = $env:COMPUTERNAME
         Time        = (Get-Date).ToString('o')
+        Version     = Get-ToolkitVersion
         ExitCode    = $ExitCode
         Verdict     = $Verdict
         DryRun      = $DryRun
@@ -1633,10 +1634,11 @@ function Get-ToolkitGuide {
         Selected = ticked rows ('sc:<id>', 'sc:*', tool key, 'fix:<id>'). Online = adapters still connected.
         Cleaned = already done since the scan, Fixed = those of them that can be undone.
         Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
-        Again = what the check still found, for doing it once more.
+        Again = what the check still found, for doing it once more. Tries of another version don't count: after an update
+        the same step can work. Results from before 2.7.1 don't name their version.
         Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
     #>
-    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
+    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue, [string]$Version = (Get-ToolkitVersion))
     $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
         [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Again = @($again); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' -and -not $final[$_] }) } }
     $cleaned = @(); $again = @(); $final = @{}
@@ -1665,7 +1667,7 @@ function Get-ToolkitGuide {
     }
     if ($removals) {
         $toolsGone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
-        $still = @(); $tries = 0
+        $still = @(); $tries = 0; $updated = $false
         $state = foreach ($group in 'sc', 'tools', 'fix') {
             $mine = { param($r) (Get-ResultGroup @(Get-Prop $r 'Targets')[0]) -eq $group }
             $removed = & $latest @($removals | Where-Object { & $mine $_ })
@@ -1675,7 +1677,8 @@ function Get-ToolkitGuide {
             if ($check -and $check.Verdict -eq 'Red') {
                 $again += @($cleaned | Where-Object { (Get-ResultGroup $_) -eq $group })
                 $still += @(Get-Prop $check 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title })
-                $tries = [math]::Max($tries, @($removals | Where-Object { & $mine $_ }).Count)
+                $tries = [math]::Max($tries, @($removals | Where-Object { (& $mine $_) -and [string](Get-Prop $_ 'Version') -eq $Version }).Count)
+                if ([string](Get-Prop $removed 'Version') -ne $Version) { $updated = $true }
             }
         }
         if ($state -contains 'open') {
@@ -1689,6 +1692,7 @@ function Get-ToolkitGuide {
             # The same thing a third time won't help. A new scan shows what is there now, and what puts it back.
             if ($tries -ge 2) { return & $say 4 'Red' 'It is still there after the second try' "$names Scan again: the new list shows what is there now and what may put it back." 'Scan' 'Scan again' }
             $off = [bool]@($again | Where-Object { $_ -notlike 'fix:*' })
+            if ($updated) { $names += ' The last try was made with another version of the toolkit; this one may be able to do it.' }
             return & $say 4 'Red' 'Something is still there' "$names $(if ($off) { 'Remove it again while offline, then restart.' } else { 'Do it again, then restart.' })" $(if ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Online -and $off) { 'Open network settings' } else { 'Do it again' })
         }
         return & $say 5 'Green' $(if ($toolsGone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
