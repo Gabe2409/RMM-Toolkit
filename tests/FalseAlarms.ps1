@@ -144,6 +144,6 @@ $s = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-AllInstances -WhatIf'
 $s.Text | Where-Object { $_ -match 'WHATIF|FullyQ' } | ForEach-Object { Write-Host "  $_" }
 Check (@($s.Text | Where-Object { $_ -match 'WHATIF' }).Count -eq 0) 'preview of ScreenConnect would remove nothing'
 $lost = Compare-State (Get-PcState) $before
-$lost | ForEach-Object { Write-Host "  LOST $_" }
+$lost | ForEach-Object { Write-Host "  LOST $_ $($script:owner[$_])" }
 Check ($lost.Count -eq 0) 'nothing was changed'
 Complete-Test
