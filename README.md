@@ -37,13 +37,9 @@ holds the next step:
    boxes to tick.
 8. **Save job file.** One zip for your records: the report, logs and saved registry entries, with a
    checksum for each file. Removed programs stay on the PC. It holds private details of the customer.
-9. **Improvement file.** What worked and what didn't, without anything about the customer. Send it in to make
-   the toolkit better; see [below](#improvement-file).
 
 The state lives in the output folder, so closing the window or restarting keeps your place. A second scan
-marks what is new since the one before, and what is gone stays in the list, marked green. Findings without a
-tick box need a person: click one and choose **Dealt with** or **False alarm**, and the report no longer lists
-it as open.
+marks what is new since the one before and says how much is gone.
 
 ## How tools are rated
 
@@ -167,22 +163,6 @@ Versions before 2.5.0 can only be updated that way.
 GitHub fetches the lists of LOLRMM and LOLDrivers once a week. If there is something new, it builds the next
 version, runs the tests on Windows and opens a pull request. Merging it publishes the version.
 
-## Improvement file
-
-After each scan and each check, the toolkit writes a small text file into its own folder `improvement`, one per
-job. On a USB stick they collect there. Nothing is sent by itself: open it, read it, then send it in.
-
-Nothing in it is copied from the PC. The toolkit only notes which of its own sentences came up, with a `*` where a
-name, path or address was filled in: `Folder: *`. Besides that, it holds
-
-- the version of the toolkit and of Windows, what was done, how long it took and how it ended
-- which known remote tools were found, how they were rated and whether they were removed
-- which steps failed, with the kind of error, and what was still there afterwards
-- which findings you marked as dealt with or as a false alarm
-- checksums of programs that were rated High
-
-It holds no names, no computer name, no addresses, no paths, no IDs of clients, and not when it was.
-
 ## Files
 
 ```
@@ -208,7 +188,6 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
-|-- lib\RMMToolkit.Improve.psm1 Writes the improvement file.
 |-- lib\RMMToolkit.Update.psm1  Downloads a new version, checks it and puts it in place.
 |-- lib\RMMToolkit.Report.psm1  The story, the one-page report, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
@@ -219,7 +198,6 @@ RMM-Toolkit\
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
 |-- config\company.json         Where customers report fraud, for the report.
-|-- improvement\                One improvement file per job. Not in the download.
 |-- checksums.txt               Every file of the download with its checksum.
 |-- tools\Update-Lists.ps1      Refreshes both lists below and makes the next version out of it. Weekly on GitHub.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
@@ -355,7 +333,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail
 - removals and fixes add `actions.csv`, `cleanup-summary.txt` and `evidence\`; fixes keep the way back in `evidence\undo\`
-- `result.json`: what the window reads. Next to the folders, `marks.json` holds what you said about findings
+- `result.json`: what the window reads
 
 ## Extending
 

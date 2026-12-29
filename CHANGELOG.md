@@ -1,22 +1,5 @@
 # Changes
 
-## 2.8.0
-
-- **The report shows the newest scan.** "What happened" and "Who connected" always came from the first scan of a
-  job, so a second one that looked further back never showed up there. Now they come from the scan that looked back
-  furthest, plus visits that came later. The top of the page names the last scan.
-- **What became of each finding.** What an earlier scan found and the new one doesn't stays in the list, marked
-  **Gone**. Findings without a tick box can be marked as **Dealt with** or **False alarm**; the report no longer
-  lists them as open. A scan that looks back less than the one before no longer calls older files
-  gone, and one that looks back further no longer calls them new.
-- **Files directly in `C:\Users` can be removed.** They were found, but had no tick box: the rule that protects the
-  users' folders there also covered files.
-- **More clients put in by visitors.** When somebody sends ScreenConnect's own installer over and runs it, the scan now
-  says so, with names and how often. Before, it left that out.
-- **Findings from a log say so.** What a visitor ran once has nothing to tick; a file that is still here has its own line.
-- **Improvement file.** After each job the toolkit writes what worked and what didn't, without anything about the
-  customer: only its own sentences, with a `*` for every name, path and address. Nothing is sent by itself.
-
 ## 2.7.1
 
 - **After an update the window offers the removal again.** Failed tries of an older version no longer count. In 2.7.0

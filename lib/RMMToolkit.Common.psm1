@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.8.0' }
+function Get-ToolkitVersion { '2.7.1' }
 
 function New-Fix {
     <#
@@ -123,22 +123,6 @@ function Split-RegPath {
     if ($Path -notmatch '^(?:Registry::)?(HKEY_LOCAL_MACHINE|HKLM|HKEY_USERS|HKU):?\\(.+)$') { throw "not a registry path: $Path" }
     $hive = $Matches[1]; $rest = $Matches[2].TrimEnd('\')       # the next -match overwrites $Matches
     [pscustomobject]@{ Hive = $(if ($hive -match 'USERS|HKU') { 'HKU' } else { 'HKLM' }); Path = $rest }
-}
-
-function Test-LookedFor {
-    <#
-        Pure. Could Scan have seen what the scan Seen found? Not when it left out that part, and not when
-        the file is older than it looked back. Then "not in the list" doesn't mean "gone", nor "new".
-        Results of versions before 2.8 don't say how far they looked back.
-    #>
-    param($Finding, $Seen, $Scan)
-    $looked = { param($s, $part) $p = if ($s) { $s.PSObject.Properties['Parts'] }; -not $p -or @($p.Value) -contains $part }
-    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
-    foreach ($part in $of.Keys) { if ($of[$part] -contains $Finding.Category -and (& $looked $Seen $part) -and -not (& $looked $Scan $part)) { return $false } }
-    $days = [int](Get-Prop $Scan 'Days')
-    if (-not $days -or -not ($Finding.Category -in 'Files', 'Download', 'New files' -or $Finding.Title -like '*, in a zip file: *')) { return $true }
-    if ("$(Get-Prop $Finding 'Detail')" -match '(?i)\b(modified|created|saved) (\d{4}-\d\d-\d\d \d\d:\d\d)') { return [datetime]$Matches[2] -ge ([datetime]$Scan.Time).AddDays(-$days) }
-    return $days -ge [int](Get-Prop $Seen 'Days')
 }
 
 function Get-FindingFix($Finding) {
@@ -1564,7 +1548,6 @@ function Write-ToolkitResult {
         [string[]]$Story = @(),
         $Blockable = @(),              # tools that could be kept from running again: Key, Name, Here, Rules
         $Since = $null,                # compared with the scan before: Time, Fresh, Gone
-        [int]$Days = 0,                # how far back a scan looked
         [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
         [ValidateSet('','Triage','DryRun','Cleanup','Verify')][string]$NextAction = '',
@@ -1593,7 +1576,6 @@ function Write-ToolkitResult {
         Story       = @($Story | Where-Object { $_ })
         Blockable   = @($Blockable | Where-Object { $_ })
         Since       = $(if ($Since) { [pscustomobject][ordered]@{ Time = $Since.Time.ToString('o'); Fresh = $Since.Fresh; Gone = $Since.Gone } } else { $null })
-        Days        = $Days
         Parts       = @($Parts | Where-Object { $_ })
         NextStep    = $NextStep
         NextAction  = $NextAction
@@ -1604,33 +1586,6 @@ function Write-ToolkitResult {
     $final = Join-Path $Folder 'result.json'
     $r | ConvertTo-Json -Depth 5 | Set-Content -Path "$final.tmp" -Encoding UTF8
     Move-Item -LiteralPath "$final.tmp" -Destination $final -Force
-}
-
-function Get-FindingMarks {
-    # What the technician said about findings on this PC: "category|title" -> done or wrong. Stays in the results folder.
-    param([Parameter(Mandatory)][string]$OutputRoot)
-    $marks = @{}; $f = Join-Path $OutputRoot 'marks.json'
-    if ([IO.File]::Exists($f)) { try { foreach ($x in ([IO.File]::ReadAllText($f) | ConvertFrom-Json | ForEach-Object { $_ })) { if ($x.Mark -in 'done', 'wrong') { $marks[[string]$x.Finding] = [string]$x.Mark } } } catch { Write-Verbose "Not readable: $f" } }
-    return $marks
-}
-
-function Set-FindingMark {
-    # -Mark '' takes it back
-    param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)][string]$Finding, [ValidateSet('done', 'wrong', '')][string]$Mark = '')
-    $marks = Get-FindingMarks -OutputRoot $OutputRoot
-    if ($Mark) { $marks[$Finding] = $Mark } else { $marks.Remove($Finding) }
-    $list = @($marks.Keys | Sort-Object | ForEach-Object { [pscustomobject][ordered]@{ Finding = $_; Mark = $marks[$_] } })
-    [IO.File]::WriteAllText((Join-Path $OutputRoot 'marks.json'), (ConvertTo-Json -InputObject $list), (New-Object Text.UTF8Encoding $true))
-}
-
-function Update-ImprovementFile {
-    # Notes for a better toolkit, nothing about the customer (see RMMToolkit.Improve.psm1). Never stops a run.
-    param([Parameter(Mandatory)][string]$OutputRoot)
-    try {
-        # -Global: loaded from in here they would not see each other
-        foreach ($m in 'JobFile', 'Improve') { Import-Module (Join-Path $PSScriptRoot "RMMToolkit.$m.psm1") -Global -DisableNameChecking }
-        $f = Save-ImprovementFile -OutputRoot $OutputRoot; if ($f) { Write-TriageLog "Improvement file (nothing about the customer, not sent anywhere): $f" }
-    } catch { Write-TriageLog "The improvement file could not be written: $($_.Exception.Message)" -Level WARN }
 }
 
 function Get-ToolkitResults {

@@ -38,10 +38,7 @@ function Approve-Step([string]$Target, [string]$Operation) {
 }
 
 function Add-Action([string]$Step, [string]$Target, [string]$Result, [switch]$Quiet) {
-    # The kind of error in numbers: its text differs with the language of Windows
-    $code = ''; $e = if ($Result -match 'FAIL|ERROR' -and $global:Error.Count) { $global:Error[0] }
-    if ($e -is [Management.Automation.ErrorRecord] -and $Result.Contains($e.Exception.Message)) { $b = $e.Exception.GetBaseException(); $code = "$($b.GetType().Name) 0x{0:x8}" -f $(if ($b -is [ComponentModel.Win32Exception]) { $b.NativeErrorCode } else { $b.HResult }) }
-    $script:Actions.Add([pscustomobject]@{ Time = Get-Date; Step = $Step; Target = $Target; Result = $Result; Code = $code })
+    $script:Actions.Add([pscustomobject]@{ Time = Get-Date; Step = $Step; Target = $Target; Result = $Result })
     if ($Quiet) { return }
     $lvl = if ($Result -match 'FAIL|ERROR') { 'ERROR' } elseif ($Result -match '^(OK|Done|Saved|Removed|Stopped|Disabled|Uninstalled|Moved)') { 'ACTION' } else { 'INFO' }
     Write-TriageLog "$Step | $Target | $Result" -Level $lvl

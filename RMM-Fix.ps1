@@ -197,7 +197,6 @@ if ($VerifyOnly) {
         -Findings (@($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
         -NextStep $(if ($rem) { 'Something came back: a program on this PC puts it there again. Scan again to find it.' } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { 'All fixes are still in place.' }) `
         -NextAction $(if ($rem) { 'Triage' } elseif ($gap) { 'Verify' } else { '' }) -SummaryPath (Join-Path $out 'verification.txt')
-    Update-ImprovementFile -OutputRoot $OutputRoot
     exit ([int]$bad)
 }
 

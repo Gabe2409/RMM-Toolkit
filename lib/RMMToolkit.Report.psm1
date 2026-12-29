@@ -100,10 +100,8 @@ function Get-JobSummary {
         So the report still knows what was found after the last, clean scan.
         Tools and Findings = one row each for everything a scan listed, with its State now.
         Steps = what was done, in order.
-        Story and Sessions come from the scan that looked back furthest: a later one may see more, or, once the tool is gone, less.
-        Marks = what the technician said about findings, from Get-FindingMarks.
     #>
-    param($Results = @(), [int]$Days = 7, $Marks = @{})
+    param($Results = @(), [int]$Days = 7)
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
     $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Steps = @(); Removed = @(); Fixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Story = @(); Sessions = @() }
     if (-not $all) { return $job }
@@ -177,16 +175,11 @@ function Get-JobSummary {
             if ($x -and $f.Category -ne 'Keep out') { $text[$k] = [string]$f.Title }
             if ($s -eq $job.Last) { $still[$k] = [string]$f.Severity }
             if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Not checked', 'Virus scan' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
-            if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = ''; Here = $false; Unseen = $false; Raw = $f; Scan = $s } }
-            $found[$k].Raw = $f; $found[$k].Scan = $s
+            if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = '' } }
         }
     }
     # What is part of a ScreenConnect client goes with it
-    foreach ($f in $found.Values) {
-        $f.Here = $still.ContainsKey($f.Key)      # Unseen: the last scan didn't look there, so nobody knows
-        $f.Unseen = -not $f.Here -and -not $f.Past -and -not $done.ContainsKey($f.Key) -and -not (Test-LookedFor $f.Raw $f.Scan $job.Last)
-        $said = $Marks["$($f.Category)|$($f.Title)"]; $f.State = if ($said) { $(if ($said -eq 'wrong') { 'False alarm' } else { 'Dealt with' }) } elseif ($f.Past) { 'Happened' } elseif ($f.Unseen) { 'Open' } elseif ($f.Title -match '^ScreenConnect (is|folder) ') { (& $state 'sc:*' $still[$f.Key] $false) -replace '^Still there$', 'Open' } else { (& $state $f.Key $still[$f.Key] $false) -replace '^Still there$', 'Open' }
-    }
+    foreach ($f in $found.Values) { $f.State = if ($f.Past) { 'Happened' } elseif ($f.Title -match '^ScreenConnect (is|folder) ') { (& $state 'sc:*' $still[$f.Key] $false) -replace '^Still there$', 'Open' } else { (& $state $f.Key $still[$f.Key] $false) -replace '^Still there$', 'Open' } }
     # What still needs somebody comes first
     $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] }, { $_.Category -ne 'Snooping' })
     $job.Fixed = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) -and (& $state $_ $still[$_] $false) -ne 'Came back' } | Sort-Object | ForEach-Object { $text[$_] })
@@ -203,17 +196,10 @@ function Get-JobSummary {
 
     $every = @($scans | ForEach-Object { $_.Findings } | Where-Object { $_ })
     $job.SomeoneIn = [bool](@($job.Tools | Where-Object { -not $_.Trusted -and $_.Severity -eq 'High' }).Count -or @($every | Where-Object { $_.Severity -eq 'High' -and $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }).Count)
-    $far = { param($text) $m = @([regex]::Matches($text, '\b\d{4}-\d\d-\d\d( \d\d:\d\d)?') | ForEach-Object { $_.Value } | Sort-Object); if ($m) { $m[0] } else { '9999' } }
-    $told = @($scans | Where-Object { @(Get-Prop $_ 'Story' | Where-Object { $_ }).Count } | Sort-Object { (& $far (@($_.Story) -join ' ')) }, @{ e = { @($_.Story).Count }; Descending = $true }, @{ e = { [datetime]$_.Time }; Descending = $true })[0]
+    $told = @($scans | Where-Object { @(Get-Prop $_ 'Story' | Where-Object { $_ }).Count })[0]
     $job.Story = @(Get-Prop $told 'Story' | Where-Object { $_ })
     # Who connected, one row per person. Versions before 2.7 also listed the client's network errors here.
-    $came = @{}; foreach ($s in $scans) { $came[[string]$s.Time] = @(Get-Prop $s 'Sessions' | Where-Object { $_ } | Where-Object { $k = [string](Get-Prop $_ 'Kind'); if ($k) { $k -eq 'Visit' } else { "$($_.Who)" -notmatch '^System\.' -and "$($_.How)" -notmatch '^(sent|ran) ' } }) }
-    $visits = @(foreach ($tool in @($came.Values | ForEach-Object { $_ } | ForEach-Object { [string]$_.Tool } | Select-Object -Unique)) {
-        $per = @($scans | ForEach-Object { $rows = @($came[[string]$_.Time] | Where-Object { $_.Tool -eq $tool }); if ($rows) { $d = @($rows | ForEach-Object { [string]$_.Start } | Sort-Object); [pscustomobject]@{ Time = [datetime]$_.Time; Rows = $rows; First = $d[0]; Last = $d[-1] } } } | Sort-Object First, @{ e = 'Time'; Descending = $true })
-        $per[0].Rows
-        # Visits since then, known to a later scan only
-        $new = @($per | Where-Object { $_.Last -gt $per[0].Last } | Sort-Object Last)[-1]; if ($new) { $new.Rows | Where-Object { [string]$_.Start -gt $per[0].Last } }
-    })
+    $visits = @($job.Scan.Sessions | Where-Object { $_ } | Where-Object { $k = [string](Get-Prop $_ 'Kind'); if ($k) { $k -eq 'Visit' } else { "$($_.Who)" -notmatch '^System\.' -and "$($_.How)" -notmatch '^(sent|ran) ' } })
     $job.Sessions = @(foreach ($g in ($visits | Group-Object { "$($_.Tool)|$(Get-Prop $_ 'To')|$($_.Who)" })) {
         $t = @($g.Group | ForEach-Object { [string]$_.Start } | Sort-Object); $x = $g.Group[0]
         [pscustomobject]@{ Tool = [string]$x.Tool; Who = [string]$x.Who; To = [string](Get-Prop $x 'To'); Own = [bool](Get-Prop $x 'Own'); Start = $t[0]; Last = $t[-1]; Count = $g.Count }
@@ -298,8 +284,8 @@ function New-JobReport {
         file names and web addresses are chosen by the attacker. Long lists are cut
         until it fits one page; the files next to the report have everything.
     #>
-    param($Results = @(), $Company = $null, [datetime]$Now = (Get-Date), [string]$Computer = $env:COMPUTERNAME, $Marks = @{})
-    $j = Get-JobSummary -Results $Results -Marks $Marks; $todo = Get-JobTodo -Job $j -ReportTo @(Get-Prop $Company 'reportTo' | Where-Object { $_ })
+    param($Results = @(), $Company = $null, [datetime]$Now = (Get-Date), [string]$Computer = $env:COMPUTERNAME)
+    $j = Get-JobSummary -Results $Results; $todo = Get-JobTodo -Job $j -ReportTo @(Get-Prop $Company 'reportTo' | Where-Object { $_ })
     $en = [Globalization.CultureInfo]::GetCultureInfo('en-US')
     $day = { param([datetime]$t, $time = $true) $t.ToString("MMM d$(if ($t.Year -ne $Now.Year) { ', yyyy' })$(if ($time) { ', h:mm tt' })", $en) }
     # 2026-08-12 19:35 -> Aug 12, 7:35 PM
@@ -366,9 +352,9 @@ function New-JobReport {
 
     $h = [System.Collections.Generic.List[string]]::new()
     $more = { param($count, $shown, $what, $file) if ($count -gt $shown) { $h.Add("<p class='soft'>and $($count - $shown) more $(if ($count - $shown -eq 1) { $what -replace 's$' } else { $what }) in $file</p>") } }
-    $tone = @{ 'Removed' = 'green'; 'Put right' = 'green'; 'Dealt with' = 'green'; 'Removed, not checked yet' = 'amber'; 'Put right, not checked yet' = 'amber'; 'Not fully gone' = 'red'; 'Came back' = 'red' }
+    $tone = @{ 'Removed' = 'green'; 'Put right' = 'green'; 'Removed, not checked yet' = 'amber'; 'Put right, not checked yet' = 'amber'; 'Not fully gone' = 'red'; 'Came back' = 'red' }
     $pill = { param($row) $c = if ($tone.ContainsKey($row.State)) { $tone[$row.State] } elseif ($row.State -in 'Still there', 'Open') { if ($row.Severity -eq 'High') { 'red' } else { 'amber' } } else { 'grey' }; "<td class='state $c'>$(& $e $row.State)</td>" }
-    $h.Add("<header><div><h1>Remote access report</h1><p class='soft'><b>$(& $e $Computer 60)</b>$(if (Get-Prop $j.Last 'About') { ", $(& $e $j.Last.About 110)" })<br>$($Now.ToString('MMMM d, yyyy, h:mm tt', $en))$(if ($j.Last) { ". Last scan: $(& $day $j.Last.Time)$(if (Get-Prop $j.Last 'Days') { ", $([int]$j.Last.Days) days back" })" })</p></div>")
+    $h.Add("<header><div><h1>Remote access report</h1><p class='soft'><b>$(& $e $Computer 60)</b>$(if (Get-Prop $j.Last 'About') { ", $(& $e $j.Last.About 110)" })<br>$($Now.ToString('MMMM d, yyyy, h:mm tt', $en))</p></div>")
     $h.Add("<div class='us'>$(if ($us) { "<b>$(& $e $us 60)</b><br>" })$(& $e ($contact -join '  |  ') 110)</div></header>")
     $h.Add("<div class='box $color'><strong>$(& $e $head)</strong><p>$(& $e $lead 210)</p></div>")
     if ($j.Tools) {
@@ -436,7 +422,7 @@ function Write-JobReport {
     # The report of the whole job as it is now, next to the results of the last scan. Returns the path.
     param([Parameter(Mandatory)][string]$Folder, $Results = @(), [string]$ConfigDir = (Join-Path $PSScriptRoot '..\config'))
     $f = Join-Path $Folder 'report.html'
-    [IO.File]::WriteAllText($f, (New-JobReport -Results $Results -Company (Import-CompanyInfo -ConfigDir $ConfigDir) -Marks (Get-FindingMarks -OutputRoot (Split-Path -Parent $Folder))), (New-Object Text.UTF8Encoding $true))
+    [IO.File]::WriteAllText($f, (New-JobReport -Results $Results -Company (Import-CompanyInfo -ConfigDir $ConfigDir)), (New-Object Text.UTF8Encoding $true))
     return $f
 }
 

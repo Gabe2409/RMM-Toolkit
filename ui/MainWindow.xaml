@@ -276,7 +276,6 @@
                   <ToggleButton x:Name="TglMedium" Style="{StaticResource Filter}" Content="Medium" IsChecked="True"/>
                   <ToggleButton x:Name="TglLow" Style="{StaticResource Filter}" Content="Low"/>
                   <ToggleButton x:Name="TglInfo" Style="{StaticResource Filter}" Content="Info"/>
-                  <ToggleButton x:Name="TglGone" Style="{StaticResource Filter}" Content="Gone" IsChecked="True" ToolTip="Found by an earlier scan of this job and not there any more"/>
                 </WrapPanel>
               </DockPanel>
             </Border>
@@ -318,22 +317,7 @@
                             </Style>
                           </TextBlock.Style>
                         </TextBlock>
-                        <TextBlock Text="{Binding Said}" FontSize="13" FontWeight="SemiBold" Foreground="#17713A">
-                          <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                              <Style.Triggers><DataTrigger Binding="{Binding Said}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                            </Style>
-                          </TextBlock.Style>
-                        </TextBlock>
                         <TextBox Text="{Binding Detail, Mode=OneWay}" Style="{StaticResource Details}"/>
-                        <WrapPanel Style="{StaticResource RowBtns}" Margin="0,2,0,0">
-                          <Button Content="Dealt with" Tag="done" Style="{StaticResource RowBtn}" ToolTip="The report no longer lists it as open. Click again to take it back">
-                            <Button.Visibility><Binding Path="CanMark" Converter="{StaticResource Shown}"/></Button.Visibility>
-                          </Button>
-                          <Button Content="False alarm" Tag="wrong" Style="{StaticResource RowBtn}" ToolTip="The report no longer lists it as open, and the improvement file says so. Click again to take it back">
-                            <Button.Visibility><Binding Path="CanMark" Converter="{StaticResource Shown}"/></Button.Visibility>
-                          </Button>
-                        </WrapPanel>
                       </StackPanel>
                     </Grid>
                   </DataTemplate>
@@ -408,8 +392,7 @@
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Report" Margin="0,0,8,0" ToolTip="The whole job on one page. Opens in the browser, ready to print"/>
         <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>
         <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files" Margin="0,0,8,0"/>
-        <Button x:Name="BtnJob" Style="{StaticResource Btn}" Content="Save job file" Margin="0,0,8,0" ToolTip="Everything about this job in one zip, for your records"/>
-        <Button x:Name="BtnImprove" Style="{StaticResource Btn}" Content="Improvement file" ToolTip="What worked and what didn't, without anything about the customer. Read it, then send it in to make the toolkit better"/>
+        <Button x:Name="BtnJob" Style="{StaticResource Btn}" Content="Save job file" ToolTip="Everything about this job in one zip, for your records"/>
       </WrapPanel>
     </DockPanel>
   </Grid>

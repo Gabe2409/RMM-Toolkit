@@ -155,7 +155,6 @@ if ($VerifyOnly) {
         -Findings (@($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
         -NextStep $(if ($rem) { 'Items remain: run the removal again while offline, reboot, then verify.' } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { "Clean: $names gone. Scan once more, then reconnect the network." }) `
         -NextAction $(if ($rem) { 'Cleanup' } elseif ($gap) { 'Verify' } else { 'Triage' }) -SummaryPath (Join-Path $out 'verification.txt')
-    Update-ImprovementFile -OutputRoot $OutputRoot
     exit ([int]$bad)
 }
 

@@ -300,13 +300,11 @@ foreach ($g in ($sessions | Where-Object { $_.Start -ge $since -and $_.Kind -eq 
 $sent = @(foreach ($g in ($sessions | Where-Object { $_.Kind -eq 'File' -and -not $_.Own } | Sort-Object Start | Group-Object Item)) {
     $n = ($g.Group | Measure-Object Count -Sum).Sum; $first = $g.Group[0]
     [pscustomobject]@{ Name = $g.Name; Time = $first.Start; Times = $n; Who = [string]@($g.Group | ForEach-Object { $_.Who } | Where-Object { $_ })[0]; To = $first.To; Ran = [bool]@($g.Group | Where-Object { $_.How -match '^sent and ran' }).Count
-        Kind = Get-HelperKind $g.Name $wl; Client = Test-ClientInstaller $g.Name }
+        Kind = Get-HelperKind $g.Name $wl; Client = $g.Name -match '^(ScreenConnect|ClientSetup).*\.(msi|exe)$' }
 })
 foreach ($x in ($sent | Where-Object { $_.Kind })) {
     Add-Finding 'High' $x.Kind.Category "$($x.Kind.What): $($x.Name), $(if ($x.Ran) { 'sent and run' } else { 'sent' }) $($x.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($x.Who) { " by $($x.Who)" })" "Through ScreenConnect$(if ($x.To) { " ($($x.To))" })$(if ($x.Times -gt 1) { ", $($x.Times) times" }). $($x.Kind.Why)" -Past
 }
-$more = Get-InstallerNote $sessions
-if ($more) { Add-Finding $more.Severity 'Sessions' $more.Title $more.Detail 'ScreenConnect' -Past }
 $other = @($sent | Where-Object { -not $_.Kind -and -not $_.Client })
 if ($other) { Add-Finding 'Medium' 'Sessions' "Visitors sent $(if ($other.Count -eq 1) { 'a file' } else { "$($other.Count) files" }): $(Format-Few ($other | ForEach-Object { $_.Name }) 4)" "$((($other | Select-Object -First 20) | ForEach-Object { "$($_.Name) $($_.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($_.Ran) { ', run' })" }) -join '; '). Ask the customer what they were told then." 'ScreenConnect' -Past }
 
@@ -569,7 +567,7 @@ $story = @(Get-IncidentStory -Arrivals @($arrivals | Where-Object { $_.Bad -and 
 
 # Compared with the scan before. What happened stays on record, but is no new alarm once an earlier scan told it.
 $parts = @($(if (-not $SkipFileSweep) { 'Files' }), $(if ($IncludeBrowser) { 'Browser' }) | Where-Object { $_ })
-$compared = Compare-WithEarlierScan -Findings $sorted -Parts $parts -Days $RecentDays -Earlier (@($earlier | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time })[-1])
+$compared = Compare-WithEarlierScan -Findings $sorted -Parts $parts -Earlier (@($earlier | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time })[-1])
 $told = @($sorted | Where-Object { $_.Told -and $_.Severity -in 'High', 'Medium' })
 $high = @($sorted | Where-Object { $_.Severity -eq 'High' -and -not $_.Told }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' -and -not $_.Told })
 $badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) })
@@ -596,10 +594,9 @@ if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -En
 $report = Join-Path $out 'report.html'
 $pc = @(if ($computer) { "$($computer.Manufacturer) $($computer.Model)".Trim(); $computer.System; if ($computer.UserName) { "signed in: $($computer.UserName -replace '^.*\\')" } }) -join ', '
 Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
-    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Days ([int][Math]::Floor(((Get-Date) - $since).TotalDays)) -Parts $parts -NextStep $next[0] -NextAction $next[1] -About $pc -SummaryPath $report
+    -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Parts $parts -NextStep $next[0] -NextAction $next[1] -About $pc -SummaryPath $report
 # The whole job on one page. The window writes it again when it is opened, with everything that was done since.
 [void](Write-JobReport -Folder $out -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -ConfigDir (Join-Path $PSScriptRoot 'config'))
-Update-ImprovementFile -OutputRoot $OutputRoot
 Write-TriageLog "Done in $([int]$clock.Elapsed.TotalSeconds) s. High=$($high.Count) Medium=$($medium.Count). Report: $report" -Level OK
 Write-Host "`n$(if ($someoneIn) { 'REMOTE ACCESS FOUND' } elseif ($high) { 'SERIOUS FINDINGS' } elseif ($medium) { 'REVIEW REQUIRED' } else { 'NO SIGNIFICANT SIGNS' })$(if ($compared) { "  ($($compared.Fresh) new, $($compared.Gone) gone since the last scan)" })"
 Write-Host "$($next[0])`n"
