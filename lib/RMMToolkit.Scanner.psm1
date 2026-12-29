@@ -38,6 +38,8 @@ function Get-ScannerChoice {
         if ($Wanted -eq 'SafetyScanner') { return & $pick '' "There is no msert.exe next to the toolkit. $bring" }
     }
     if ($ready) { return & $pick 'Defender' }
+    $other = [string]@(Get-Prop $Status 'Others' | Where-Object { $_ -and $_.On } | ForEach-Object { $_.Name })[0]
+    if ($other) { return & $pick '' "$other is in charge of virus protection on this PC, so Microsoft Defender can't scan. Run a full scan with $other, or: $bring" }
     & $pick '' "Microsoft Defender is not running on this PC, probably because another virus protection is in charge. Scan with that one, or: $bring"
 }
 

@@ -20,7 +20,7 @@ holds the next step:
 
 1. **Scan.** Changes nothing. **Remote tools** lists each tool with the reason for its rating, where it
    connects to and when it arrived. **Findings** has everything else, **What happened** puts it in order,
-   **Who connected** shows the recorded sessions.
+   **Who connected** shows the recorded visits and what the visitors sent and ran.
 2. **Review and preview.** Tools that were hidden, renamed or arrived in a bunch start ticked, and so do
    findings nobody wants, such as a back door on the sign-in screen. Everything else starts unticked: ask
    the customer. The preview lists every step and changes nothing.
@@ -52,6 +52,11 @@ marks what is new since the one before and says how much is gone.
 **Programs that ran and are gone.** Windows remembers which programs were started, also after they were
 deleted. The scan reads those records, so a remote tool that was used once and removed, or a program that
 copies saved passwords, still shows up. Servers keep fewer of these records than Windows 10 and 11.
+
+**Helper programs.** Visitors bring small programs along: to hide the mouse or their tool, to show a fake Windows
+update, or to ask for the Windows PIN. The scan finds them on the disk, in zip files under Downloads, Desktop and
+`C:\Users`, among the programs that ran, and in ScreenConnect's own log, which names every file that was sent even if
+it is long gone. The scan covers the last 14 days (the window lets you choose), or goes back to the day the first unknown ScreenConnect client came.
 
 A file is identified by its signature and product name first, and by its file name second. So
 `Party_Invitation.exe` is reported as AnyDesk, and an unrelated program that happens to be called
@@ -312,7 +317,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
 | 3 | Uninstall | `msiexec /x {code} /qn /norestart` with verbose log. Product code from the Uninstall key, or from `Installer\Products` if the entry was hidden. Never executes arbitrary uninstall strings. |
 | 4 | Services | `sc delete` for each targeted service still present (by exact name, so renamed services are caught) and any other `ScreenConnect*` service in scope. Services the uninstaller already removed are logged as such. |
 | 5 | Remnants | Scheduled tasks (XML exported first), Run values, Startup shortcuts, `sc-<client ID>` link handler, sign-in add-on, firewall rules, Safe Mode start and the other traces listed above. |
-| 6 | LSA | Prints all three LSA package lists. A leftover ScreenConnect entry is **reported only** unless you pass `-RemoveLsaEntry`, which removes just that token, requires `msv1_0` to remain, and is backed up in step 1. |
+| 6 | Sign-in list (LSA) | Takes the client's sign-in add-on off the list that Windows reads at every start. The list is saved in step 1. Only entries of removed clients go, never those of a client that stays, never anything else, and only while Windows' own `msv1_0` stays on the list. |
 | 7 | Folders | Only folders named `ScreenConnect*` under Program Files, ProgramData, Windows\Temp, C:\Users or the SYSTEM profiles (System32 and SysWOW64 `config\systemprofile`): AppData Local, Roaming and Temp. System32/SysWOW64 ScreenConnect DLLs are kept while still LSA-registered. |
 | 8 | Verify | Full rescan; PASS/ITEMS REMAIN in `cleanup-summary.txt`. |
 
@@ -338,7 +343,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
   `tools\loldrivers-json.py` and then `.\tools\Update-DriverList.ps1` for the drivers. Then run the tests.
 - **What a tool is blocked by:** the optional `block` field in `config\rmm-signatures.json`, exact product and file names.
 - **New bait wording or helper program:** `lureFileNames`, `hidingToolFiles`, `passwordToolFiles`,
-  `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
+  `pinToolFiles`, `coverToolFiles`, `defenderToolFiles`. Leave out everyday words such
   as "setup" or "update".
 - **Another known attack:** add a block to `knownAttacks` in `config\ioc-watchlist.json`: client IDs, addresses,
   names of tasks, startup entries, folders and programs, and the advice to show.
@@ -387,9 +392,9 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 
 ## Limits
 
-- The removal of ScreenConnect is tested with look-alikes, not with the real client: its maker gives the
-  installer to customers only. Try it once with your own on a spare PC or virtual machine, see
-  `tests\RealTool.ps1`.
+- The automatic tests remove look-alikes of ScreenConnect, not the real client: its maker gives the installer to
+  customers only. On a real job the toolkit removed versions 24.3, 25.2 and 26.7. To try it with your own client
+  on a spare PC or virtual machine, see `tests\RealTool.ps1`.
 - Many tools keep no session log or delete it. An empty **Who connected** list is not proof.
 - Users who aren't signed in are read from a copy of their registry, which needs administrator rights. If
   that fails, the scan says so.

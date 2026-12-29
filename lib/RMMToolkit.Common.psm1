@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.6.0' }
+function Get-ToolkitVersion { '2.7.0' }
 
 function New-Fix {
     <#
@@ -158,7 +158,7 @@ function Get-Prop {
 # Config
 # ---------------------------------------------------------------------------
 
-$script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
+$script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'pinToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
     'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages', 'knownAttacks'
 $script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
@@ -932,7 +932,7 @@ function Get-ScheduledTaskInventory {
             TaskName = $t.TaskName
             State    = [string]$t.State
             Author   = $t.Author
-            RunAs    = $t.Principal.UserId
+            RunAs    = $(if ($t.Principal.UserId) { $t.Principal.UserId } else { [string]$t.Principal.GroupId })
             Created  = $created
             Actions  = $actions
             IsMicrosoft = ($t.TaskPath -like '\Microsoft\*')
@@ -1012,8 +1012,28 @@ function Get-ShortcutCommand([string]$Path) {
     return $r
 }
 
+function ConvertFrom-AppAlias {
+    # Pure. The program behind a Store app's start file, from what "fsutil reparsepoint query" prints: hex, the same in every language
+    param([string[]]$Lines)
+    $bytes = @(foreach ($l in $Lines) { if ($l -match '^\s*[0-9a-fA-F]{4,8}:\s+((?:[0-9a-fA-F]{2}\s+){1,16})') { foreach ($h in (-split $Matches[1])) { [Convert]::ToByte($h, 16) } } })
+    if ($bytes.Count -lt 8) { return '' }
+    [string]@([Text.Encoding]::Unicode.GetString([byte[]]$bytes) -split "`0" | Where-Object { $_ -match '^[A-Za-z]:\\Program Files\\WindowsApps\\[^\\]+\\.+\.exe$' -and $_ -notmatch '\\\.\.\\' })[0]
+}
+
+function Resolve-AppAlias([string]$Path) {
+    # Store apps start through an empty file in the user's WindowsApps folder that only points at the program. A real program put there stays what it is.
+    if ($Path -notmatch '\\Microsoft\\WindowsApps\\([^\\]+\\)?[^\\]+\.exe$') { return $Path }
+    try {
+        $f = New-Object IO.FileInfo $Path
+        if (-not $f.Exists -or $f.Length -or -not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $Path }
+        $real = ConvertFrom-AppAlias (& "$env:SystemRoot\System32\fsutil.exe" reparsepoint query $Path 2>$null)
+        if ($real) { return $real }
+    } catch { }
+    return $Path
+}
+
 function Get-CommandTargetPath {
-    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed, for a shortcut the program behind it.
+    # The file a command line really runs. For script hosts (powershell, wscript, rundll32...) that is the script/DLL it is handed, for a shortcut or a Store app the program behind it.
     param([string]$Command)
     if (-not $Command) { return '' }
     $c = [Environment]::ExpandEnvironmentVariables($Command.Trim()) -replace '^\\\?\?\\', '' -replace '^\\SystemRoot\\', "$env:SystemRoot\"
@@ -1032,7 +1052,7 @@ function Get-CommandTargetPath {
             return $Matches[1]
         }
     }
-    return $p
+    return Resolve-AppAlias $p
 }
 
 function Test-EmbeddedBrowserProfile([string]$Folder) {
@@ -1060,7 +1080,8 @@ function Get-AutostartRating {
     param([string]$Path, [datetime]$Created, [string]$SignatureStatus, [datetime]$Since)
     $inWindows = $Path -match '^[A-Za-z]:\\Windows\\' -and $Path -notmatch '^[A-Za-z]:\\Windows\\Temp\\'
     $standard  = $inWindows -or $Path -match '^[A-Za-z]:\\Program Files( \(x86\))?\\'
-    $unsigned  = $SignatureStatus -ne 'Valid'
+    # A Store app is signed as a whole, not file by file, and only Windows can write there
+    $unsigned  = $SignatureStatus -ne 'Valid' -and -not ($SignatureStatus -ne 'HashMismatch' -and $Path -match '^[A-Za-z]:\\Program Files\\WindowsApps\\')
     $sev = ''; $why = ''
     if ($Created -ge $Since) {
         if ($unsigned) { $sev = 'Medium'; $why = 'added recently and not signed' }
@@ -1154,9 +1175,38 @@ function Get-DefenderExclusions {
     [pscustomobject]$o
 }
 
+function ConvertFrom-ProtectionState([int]$State) {
+    # Pure. What a virus protection tells Windows Security: 0x061100 = on and up to date. Second byte: on, third: old signatures.
+    $on = ($State -shr 8) -band 0xF0; [pscustomobject]@{ On = $on -eq 0x10; Paused = $on -eq 0x20; Current = -not (($State -band 0xFF) -band 0x10) }
+}
+
+function Get-OtherProtection {
+    # Virus protection from someone else than Microsoft, as Windows Security knows it (not on Windows Server): Name, On, Paused, Current
+    foreach ($x in @(try { Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop } catch { })) {
+        if (-not $x -or -not $x.displayName -or $x.displayName -match '^(Microsoft|Windows) Defender' -or "$(Get-Prop $x 'instanceGuid')" -eq '{D68DDC3A-831F-4fae-9E44-DA132C1ACF46}') { continue }
+        $s = ConvertFrom-ProtectionState ([int]$x.productState)
+        [pscustomobject]@{ Name = [string]$x.displayName; On = $s.On; Paused = $s.Paused; Current = $s.Current }
+    }
+}
+
+function Get-OtherProtectionFindings {
+    # Pure. What to say about the virus protection when Defender isn't in charge. Status = Get-DefenderStatus. Nothing = nothing known.
+    param($Status)
+    $others = @(Get-Prop $Status 'Others' | Where-Object { $_ })
+    if (-not $others -or ((Get-Prop $Status 'Available') -and (Get-Prop $Status 'AMRunningMode') -eq 'Normal')) { return }
+    $on = @($others | Where-Object { $_.On })
+    if (-not $on) {
+        $x = $others[0]
+        New-Finding -Severity 'High' -Category 'Defender' -Title "Virus protection is OFF: $($x.Name)$(if ($x.Paused) { ' is paused' } else { ' is installed, but not running' })" -Detail "Switch it on. If it can't be, or its subscription has ended, uninstall it: Windows then uses Microsoft Defender again."
+        return
+    }
+    New-Finding -Severity 'Info' -Category 'Defender' -Title "$($on[0].Name) is in charge of virus protection" -Detail 'It is on, so Microsoft Defender steps back.'
+    if (-not @($on | Where-Object { $_.Current }).Count) { New-Finding -Severity 'Medium' -Category 'Defender' -Title "$($on[0].Name) has not been updated lately" -Detail 'New malware is not recognised. Open it and let it update.' }
+}
+
 function Get-DefenderStatus {
-    # Busy = Defender is in charge but did not answer; what it is told to ignore is known even then
-    $o = [ordered]@{ Available = $false; Busy = $false; Error = ''; ExclusionPath = @(); ExclusionProcess = @(); ExclusionExtension = @() }
+    # Busy = Defender is in charge but did not answer; what it is told to ignore is known even then. Others = other virus protection.
+    $o = [ordered]@{ Available = $false; Busy = $false; Others = @(Get-OtherProtection); Error = ''; ExclusionPath = @(); ExclusionProcess = @(); ExclusionExtension = @() }
     if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) { return [pscustomobject]$o }
     $s = $null; $p = $null; $ex = Get-DefenderExclusions
     for ($try = 1; ; $try++) {
@@ -1307,7 +1357,7 @@ function Invoke-FileSweep {
     $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
     $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
     $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
-        DropPrograms = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); Archives = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $queue = New-Object System.Collections.Queue
     $visited = @{}
@@ -1331,6 +1381,7 @@ function Invoke-FileSweep {
                 $files++
                 if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
                 if ($name.EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase)) { $out.Drivers.Add($e) }
+                elseif ($drop -and $e.CreationTime -ge $Since -and $name.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) { $out.Archives.Add($e) }
                 elseif ($rxProg.IsMatch($name)) {
                     if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
                     if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
@@ -1339,7 +1390,7 @@ function Invoke-FileSweep {
         } catch { }   # folder not readable or gone meanwhile
     }
     $out.Folders = $folders; $out.Files = $files
-    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'BrowserData', 'Drivers') { $out.$p = $out.$p.ToArray() }
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'BrowserData', 'Drivers') { $out.$p = $out.$p.ToArray() }
     return $out
 }
 
@@ -1415,8 +1466,35 @@ function Test-ScreenConnectFolderRemovable {
 # ScreenConnect verification (pure: takes a state object, used by cleanup + tests)
 # ---------------------------------------------------------------------------
 
+function Format-Few($Items, [int]$Most = 2) {
+    # "a; b and 3 more"
+    $all = @($Items | Where-Object { $_ })
+    return "$(($all | Select-Object -First $Most) -join '; ')$(if ($all.Count -gt $Most) { " and $($all.Count - $Most) more" })"
+}
+
+function Get-ScreenConnectId([string]$Text) { if ($Text -match '\(([0-9a-fA-F]{8,})\)') { $Matches[1].ToLowerInvariant() } }
+
+function Select-ScreenConnectLsaEntries {
+    <#
+        Pure. The sign-in entries that go with the clients being removed, as they
+        are written in the registry: usually the full path of the client's add-on.
+        Never one of a client that stays. Without a client ID in it, an entry goes
+        only when no client stays; one of another client only when its file is gone.
+        Windows Installer leaves an entry behind when two clients of the same
+        version are on the PC, so this can't be left to the uninstaller.
+    #>
+    param([string[]]$Entries = @(), [string[]]$ClientIds = @(), $Survivors = @(), [scriptblock]$FileExists = { param($path) [IO.File]::Exists($path) -or [IO.File]::Exists("$path.dll") })
+    $Survivors = @($Survivors | Where-Object { $_ }); $stay = @($Survivors | ForEach-Object { $_.ClientId })
+    foreach ($e in $Entries) {
+        $id = Get-ScreenConnectId $e
+        if ($e -notmatch 'ScreenConnect' -and (-not $id -or $ClientIds -notcontains $id)) { continue }      # a renamed client is known by its ID
+        if (-not $Survivors -or ($id -and $stay -notcontains $id -and ($ClientIds -contains $id -or -not (& $FileExists $e)))) { $e }
+    }
+}
+
 function Write-VerificationReport {
-    param($state, [string]$heading, $survivors = @())
+    param($state, [string]$heading, $survivors = @(), [string[]]$Targets = @())
+    # Targets = the only clients that had to go. What belongs to any other one doesn't fail the check either: a removal of these can't take it away.
     # Items owned by intentionally-kept instances ($survivors) are logged as KEPT and don't fail the check.
     # Shared items (ProgramData\ScreenConnect, System32 DLLs, LSA token) are kept whenever any survivor exists.
     $survivors = @($survivors | Where-Object { $_ })
@@ -1434,15 +1512,16 @@ function Write-VerificationReport {
     foreach ($x in $state.Startup)       { & $add "Startup item: $($x.Location)\$($x.Name)" "$($x.Name) $($x.Target)" $false }
     foreach ($x in $state.Folders)       { & $add "Folder: $x" $x ($x -notmatch '\([0-9a-fA-F]{8,}\)$') }
     foreach ($x in $state.SystemDlls)    { & $add "System DLL: $x" $x $true }
-    foreach ($x in $state.LsaScreenConnect) { & $add "LSA package entry: $x" $x $true }
+    foreach ($x in $state.LsaScreenConnect) { & $add "Windows sign-in entry: $x" $x (-not (Get-ScreenConnectId $x)) }
 
     $remaining = [System.Collections.Generic.List[string]]::new()
     Write-TriageLog "--- $heading ---"
     foreach ($i in $items) {
-        $kept = $survivors -and ($i.Shared -or ($ids -and (Test-InScope $i.Text $ids)) -or @($dirs | Where-Object { $i.Text -like "$_*" }).Count)
+        $id = Get-ScreenConnectId $i.Text
+        $kept = $survivors -and ($i.Shared -or ($ids -and (Test-InScope $i.Text $ids)) -or ($Targets -and $id -and $Targets -notcontains $id) -or @($dirs | Where-Object { $i.Text.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count)
         if ($kept) { Write-TriageLog "KEPT (instance not targeted): $($i.Label)" } else { $remaining.Add($i.Label) }
     }
-    if ($remaining.Count -eq 0) { Write-TriageLog 'PASS: no targeted ScreenConnect services, processes, install entries, tasks, startup items, folders or LSA entries remain.' -Level OK }
+    if ($remaining.Count -eq 0) { Write-TriageLog 'PASS: no targeted ScreenConnect services, processes, install entries, tasks, startup items, folders or sign-in entries remain.' -Level OK }
     else { foreach ($r in $remaining) { Write-TriageLog "REMAINING: $r" -Level WARN } }
     return $remaining.ToArray()
 }
@@ -1487,7 +1566,7 @@ function Write-ToolkitResult {
                           Id = (Get-InstanceKey $_); ClientId = $_.ClientId; CallbackHost = $_.CallbackHost; CallbackPort = $_.CallbackPort
                           SessionType = $_.SessionType; State = [string](Get-Prop $_ 'State'); Trusted = [bool](Test-HostListed $_.CallbackHost $TrustedHosts -Trusted) } })
         Tools       = @($Tools | Where-Object { $_ })
-        Sessions    = @($Sessions | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Tool = $_.Tool; Start = $(if ($_.Start) { $_.Start.ToString('yyyy-MM-dd HH:mm') } else { '' }); Who = $_.Who; How = $_.How } })
+        Sessions    = @($Sessions | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Tool = $_.Tool; Start = $(if ($_.Start) { $_.Start.ToString('yyyy-MM-dd HH:mm') } else { '' }); Who = $_.Who; How = $_.How; Kind = [string](Get-Prop $_ 'Kind'); To = [string](Get-Prop $_ 'To'); Own = [bool](Get-Prop $_ 'Own') } })
         Connections = @($Connections | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{
                           ProcessId = $_.OwningProcess; Tool = Get-Prop $_ 'Tool'; Remote = "$($_.RemoteAddress):$($_.RemotePort)"; State = [string]$_.State } })
         Findings    = @($Findings | Where-Object { $_ } | ForEach-Object { [pscustomobject][ordered]@{ Severity = $_.Severity; Category = $_.Category; Title = $_.Title; Detail = [string](Get-Prop $_ 'Detail')
@@ -1554,12 +1633,13 @@ function Get-ToolkitGuide {
         Selected = ticked rows ('sc:<id>', 'sc:*', tool key, 'fix:<id>'). Online = adapters still connected.
         Cleaned = already done since the scan, Fixed = those of them that can be undone.
         Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
+        Again = what the check still found, for doing it once more.
         Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
     #>
     param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue)
     $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
-        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' -and -not $final[$_] }) } }
-    $cleaned = @(); $final = @{}
+        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Again = @($again); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' -and -not $final[$_] }) } }
+    $cleaned = @(); $again = @(); $final = @{}
     $latest = { param($list) @($list | Sort-Object { [datetime]$_.Time } -Descending)[0] }
     $scan = & $latest @($Results | Where-Object { $_.Tool -eq 'Triage' })
     if (-not $scan) { return & $say 1 'Neutral' 'Scan this PC' 'Looks for remote-access software and who used it. Changes nothing on this PC.' 'Scan' 'Start scan' }
@@ -1585,12 +1665,18 @@ function Get-ToolkitGuide {
     }
     if ($removals) {
         $toolsGone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
+        $still = @(); $tries = 0
         $state = foreach ($group in 'sc', 'tools', 'fix') {
             $mine = { param($r) (Get-ResultGroup @(Get-Prop $r 'Targets')[0]) -eq $group }
             $removed = & $latest @($removals | Where-Object { & $mine $_ })
             if (-not $removed) { continue }
             $check = & $latest @($Results | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt [datetime]$removed.Time -and (& $mine $_) })
             if (-not $check) { 'open' } else { $check.Verdict }
+            if ($check -and $check.Verdict -eq 'Red') {
+                $again += @($cleaned | Where-Object { (Get-ResultGroup $_) -eq $group })
+                $still += @(Get-Prop $check 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title })
+                $tries = [math]::Max($tries, @($removals | Where-Object { & $mine $_ }).Count)
+            }
         }
         if ($state -contains 'open') {
             $last = & $latest $removals
@@ -1598,7 +1684,13 @@ function Get-ToolkitGuide {
             $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
             return & $say 5 'Amber' $(if ($toolsGone) { 'Restart while still offline' } else { 'Restart to finish' }) "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })$(if ($toolsGone) { 'Keep the network off, restart' } else { 'Restart' }), open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
         }
-        if ($state -contains 'Red') { return & $say 4 'Red' 'Something is still there' "The check found items that came back or could not be removed (see Findings). $(if ($toolsGone) { 'Remove them again while offline, then restart.' } else { 'Do it again, then restart.' })" $(if ($Online -and $toolsGone) { 'Network' } else { 'Cleanup' }) $(if ($Online -and $toolsGone) { 'Open network settings' } else { 'Do it again' }) }
+        if ($state -contains 'Red') {
+            $names = if ($still) { "Still there: $(Format-Few $still)." } else { 'The check found items that came back or could not be removed (see Findings).' }
+            # The same thing a third time won't help. A new scan shows what is there now, and what puts it back.
+            if ($tries -ge 2) { return & $say 4 'Red' 'It is still there after the second try' "$names Scan again: the new list shows what is there now and what may put it back." 'Scan' 'Scan again' }
+            $off = [bool]@($again | Where-Object { $_ -notlike 'fix:*' })
+            return & $say 4 'Red' 'Something is still there' "$names $(if ($off) { 'Remove it again while offline, then restart.' } else { 'Do it again, then restart.' })" $(if ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Online -and $off) { 'Open network settings' } else { 'Do it again' })
+        }
         return & $say 5 'Green' $(if ($toolsGone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
     }
     $title = switch ($scan.Verdict) { 'Red' { 'Action needed' } 'Amber' { 'Check with the customer' } default { 'No unwanted remote access found' } }

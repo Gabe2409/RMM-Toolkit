@@ -409,7 +409,11 @@ function Get-ToolController {
 # Who connected: session history from the tools' own logs
 # ---------------------------------------------------------------------------
 
-function New-Session { param([string]$Tool, $Start, [string]$Who, [string]$How, [string]$Source, $End = $null) [pscustomobject][ordered]@{ Tool = $Tool; Start = $Start; End = $End; Who = $Who; How = $How; Source = $Source } }
+function New-Session {
+    # Kind: Visit = somebody connected, Command = ran a command, File = sent a file (Item). Client and To: which ScreenConnect client, and where it reports.
+    param([string]$Tool, $Start, [string]$Who, [string]$How, [string]$Source, $End = $null, [string]$Kind = 'Visit', [string]$Item = '', [string]$Client = '', [string]$To = '')
+    [pscustomobject][ordered]@{ Tool = $Tool; Start = $Start; End = $End; Who = $Who; How = $How; Source = $Source; Kind = $Kind; Item = $Item; Client = $Client; To = $To; Count = 1; Own = $false }
+}
 
 function ConvertFrom-DateText {
     param([string]$Text, [string[]]$Formats)
@@ -446,14 +450,44 @@ function ConvertFrom-RustDeskLog {
     }
 }
 
-function ConvertFrom-ScreenConnectEvent {
-    # "<operator> Connected", "Executed command of length: 33", "Transferred files with action 'RunElevated': x.exe"
-    param([datetime]$Time, [AllowEmptyString()][string]$Message, [string]$Source)
-    $first = ($Message -split '\r?\n')[0].Trim()
-    if ($first -match '^(.*?)\s*\bDisconnected\b') { return }
-    if ($first -match '^(.*?)\s*\bConnected\b') { return New-Session 'ScreenConnect' $Time $(if ($Matches[1]) { $Matches[1] } else { 'unnamed operator' }) 'connected' $Source }
-    if ($first -match '^Executed command') { return New-Session 'ScreenConnect' $Time '' 'ran a command' $Source }
-    if ($first -match "^Transferred files with action '([^']+)':?\s*(.*)$") { return New-Session 'ScreenConnect' $Time '' "sent files ($($Matches[1])): $($Matches[2])" $Source }
+function ConvertFrom-ScreenConnectLog {
+    <#
+        Pure. What a ScreenConnect client wrote to the Application log (Time, Message;
+        oldest first) as sessions: who connected and until when, which commands ran
+        and which files were sent. The same log is full of network errors, some of
+        which say "connected" as well; those are no visitors.
+        A command or file belongs to whoever was connected through that client then.
+        The same file sent again and again on one day is one entry with a count.
+    #>
+    param($Events = @(), [string]$Source = 'event log')
+    $open = @{}; $sent = @{}; $where = @{}; $all = [System.Collections.Generic.List[object]]::new()
+    foreach ($e in $Events) {
+        $text = [string]$e.Message
+        $id = if ($text -match 'Instance Fingerprint:\s*([0-9a-fA-F]{16})\b' -or $text -match '\(([0-9a-fA-F]{16})\)\\') { $Matches[1].ToLowerInvariant() } else { '' }
+        if ($text -match 'Relay Server:\s*\w+://([^/\s:]+(?::\d+)?)') { $where[$id] = $Matches[1] }
+        # The version, path and address at the end say nothing about what happened
+        $what = ($text -creplace '(?s)\s*\bVersion:\s*\d.*$').Trim(); $line = ($what -split '\r?\n')[0].Trim()
+        if (-not $open.ContainsKey($id)) { $open[$id] = [System.Collections.Generic.List[object]]::new() }
+        $now = if ($open[$id].Count) { $open[$id][$open[$id].Count - 1] }; $new = $null
+        if ($line -cmatch '^(.*?)\s*\bDisconnected$') {
+            $name = $(if ($Matches[1]) { $Matches[1] } else { 'unnamed operator' }); $s = @($open[$id] | Where-Object { $_.Who -eq $name })[-1]
+            if ($s) { $s.End = $e.Time; $s.How = "connected until $($e.Time.ToString($(if ($e.Time.Date -eq $s.Start.Date) { 'HH:mm' } else { 'yyyy-MM-dd HH:mm' })))"; [void]$open[$id].Remove($s) }
+        }
+        elseif ($line -cmatch '^(.*?)\s*\bConnected$') { $new = New-Session 'ScreenConnect' $e.Time $(if ($Matches[1]) { $Matches[1] } else { 'unnamed operator' }) 'connected' $Source; $open[$id].Add($new) }
+        elseif ($line -match '^Executed command(?: of length:\s*(\d+))?') { $new = New-Session 'ScreenConnect' $e.Time $(if ($now) { $now.Who }) "ran a command$(if ($Matches[1]) { " ($($Matches[1]) characters)" })" $Source -Kind Command }
+        elseif ($what -match "(?s)^Transferred files with action '([^']+)':?\s*(.*)$") {
+            $act = $Matches[1]; $files = $Matches[2]
+            $verb = if ($act -like 'Run*') { "sent and ran$(if ($act -like '*Silent*') { ' unseen' })$(if ($act -like '*Elevated*') { ' as administrator' })" } else { 'sent' }
+            foreach ($file in @($files -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                $key = "$id|$($e.Time.Date)|$verb|$file|$(if ($now) { $now.Who })"
+                if ($sent[$key]) { $sent[$key].Count++; $sent[$key].End = $e.Time; $sent[$key].How = "$verb $file ($($sent[$key].Count) times)"; continue }
+                $s = $sent[$key] = New-Session 'ScreenConnect' $e.Time $(if ($now) { $now.Who }) "$verb $file" $Source -Kind File -Item $file -Client $id; $all.Add($s)
+            }
+        }
+        if ($new) { $new.Client = $id; $all.Add($new) }
+    }
+    foreach ($s in $all) { $s.To = [string]$where[$s.Client] }
+    $all.ToArray()
 }
 
 function Read-LogText {
@@ -466,6 +500,36 @@ function Read-LogText {
     } finally { $fs.Dispose() }
     if ($b.Length -gt 3 -and $b[1] -eq 0 -and $b[3] -eq 0) { return [Text.Encoding]::Unicode.GetString($b) }
     return (New-Object IO.StreamReader((New-Object IO.MemoryStream(,$b)), [Text.Encoding]::UTF8, $true)).ReadToEnd()
+}
+
+function Get-ScreenConnectSessions {
+    # From the Application log, also of clients that are gone
+    param([Parameter(Mandatory)][datetime]$Since)
+    $events = { param($filter) try { Get-WinEvent -FilterHashtable $filter -MaxEvents 3000 -ErrorAction Stop } catch { } }
+    # The event source is "ScreenConnect" or "ScreenConnect Client (id)" and is unregistered by its uninstaller, so match by prefix
+    $names = @(try { Get-WinEvent -ListProvider 'ScreenConnect*' -ErrorAction Stop | Select-Object -ExpandProperty Name } catch { })
+    $sc = @(if ($names) { & $events @{ LogName = 'Application'; ProviderName = $names; StartTime = $Since } }) + @(& $events @{ LogName = 'Application'; Id = 100, 101, 200, 201; StartTime = $Since } | Where-Object { $_.ProviderName -like 'ScreenConnect*' })
+    $log = @($sc | Sort-Object RecordId -Unique | ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Message = $(if ($_.Message) { $_.Message } else { (@($_.Properties | ForEach-Object { [string]$_.Value }) -join "`n") }) } })
+    ConvertFrom-ScreenConnectLog $log
+}
+
+function Get-ScreenConnectStart {
+    <#
+        When the first ScreenConnect client that isn't yours got here, or nothing.
+        Asked before the scan, which then looks back that far, so it must be quick:
+        only services with a client ID in the name, and the log only when there is
+        such a client. A folder's date alone can be too late, an update makes it new.
+    #>
+    param([Parameter(Mandatory)][datetime]$Since, [string[]]$TrustedHosts = @())
+    $root = 'SYSTEM\CurrentControlSet\Services'
+    $services = @(foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
+        if ($n -match '\([0-9a-f]{16}\)$') { [pscustomobject]@{ Name = $n; DisplayName = $n; State = ''; StartMode = ''; StartName = ''; ProcessId = 0; PathName = [string](Get-RegValues HKLM "$root\$n")['ImagePath'] } }
+    })
+    $clients = @(if ($services) { Get-ScreenConnectInstances -Services $services | Where-Object { -not (Test-HostListed $_.CallbackHost $TrustedHosts -Trusted) } })
+    if (-not $clients) { return }
+    $times = @(foreach ($c in $clients) { if ($c.InstallFolder -and [IO.Directory]::Exists($c.InstallFolder)) { [IO.Directory]::GetCreationTime($c.InstallFolder) } }) +
+             @(Get-ScreenConnectSessions -Since $Since | Where-Object { @($clients | ForEach-Object { $_.ClientId }) -contains $_.Client } | ForEach-Object { $_.Start })
+    @($times | Sort-Object)[0]
 }
 
 function Get-RemoteSessions {
@@ -481,15 +545,8 @@ function Get-RemoteSessions {
     foreach ($d in ${env:ProgramFiles}, ${env:ProgramFiles(x86)}) { if ($d) { & $from "$d\TeamViewer\Connections_incoming.txt" { param($t, $s) ConvertFrom-TeamViewerLog $t $s } } }
     foreach ($d in $users) { & $from "$d\AppData\Roaming\RustDesk\log\server\*.log" { param($t, $s) ConvertFrom-RustDeskLog $t $s } }
 
+    foreach ($s in (Get-ScreenConnectSessions -Since $Since)) { $all.Add($s) }
     $events = { param($filter) try { Get-WinEvent -FilterHashtable $filter -MaxEvents 3000 -ErrorAction Stop } catch { } }
-    # The event source is "ScreenConnect" or "ScreenConnect Client (id)" and is unregistered by its uninstaller, so match by prefix
-    $names = @(try { Get-WinEvent -ListProvider 'ScreenConnect*' -ErrorAction Stop | Select-Object -ExpandProperty Name } catch { })
-    $sc = @(if ($names) { & $events @{ LogName = 'Application'; ProviderName = $names; StartTime = $Since } }) + @(& $events @{ LogName = 'Application'; Id = 100, 101, 200, 201; StartTime = $Since } | Where-Object { $_.ProviderName -like 'ScreenConnect*' })
-    foreach ($e in ($sc | Sort-Object RecordId -Unique)) {
-        $msg = if ($e.Message) { $e.Message } else { (@($e.Properties | ForEach-Object { [string]$_.Value }) -join "`n") }
-        $s = ConvertFrom-ScreenConnectEvent $e.TimeCreated $msg $e.ProviderName
-        if ($s) { $all.Add($s) }
-    }
     foreach ($e in (& $events @{ LogName = 'Splashtop-Splashtop Streamer-Remote Session/Operational'; Id = 1000; StartTime = $Since })) {
         $all.Add((New-Session 'Splashtop' $e.TimeCreated ((@($e.Properties | ForEach-Object { [string]$_.Value } | Where-Object { $_ }) | Select-Object -First 3) -join ', ') 'connected' 'event log'))
     }

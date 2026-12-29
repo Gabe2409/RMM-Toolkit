@@ -263,7 +263,7 @@ Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
         else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
 $next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names. Disconnect the network, then remove.", 'Cleanup' }
-        elseif ($rem) { 'Some items remain, often because they are locked until a reboot. Reboot offline, then verify.', 'Verify' }
+        elseif ($rem) { "Not removed: $(Format-Few $rem). Restart while still offline, then verify.", 'Verify' }
         elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
         else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
 $code = [int]($rem.Count -gt 0 -and -not $DryRun)

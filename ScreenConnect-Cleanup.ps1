@@ -18,8 +18,8 @@
       3. Run the registered Windows Installer uninstall (msiexec /x)
       4. Delete orphaned ScreenConnect services left behind
       5. Remove ScreenConnect scheduled tasks, Run-key values, Startup shortcuts
-      6. Inspect LSA package registration - report only, unless
-         -RemoveLsaEntry is given (backed up, msv1_0 sanity-checked)
+      6. Unregister the client's Windows sign-in add-on (LSA package) if the
+         uninstaller left it: only that entry, saved first, checked afterwards
       7. Remove remaining ScreenConnect folders
       8. Rescan and verify
 
@@ -35,10 +35,6 @@
     Target every ScreenConnect instance found, except ones whose callback
     host is listed in config\ioc-watchlist.json trustedTenantHosts
     (add -IncludeTrusted to remove those too).
-
-.PARAMETER RemoveLsaEntry
-    If, after uninstall, a ScreenConnect entry is still listed in the LSA
-    package values, remove ONLY that entry (after a reg export backup).
 
 .PARAMETER VerifyOnly
     Make no changes; rescan and report whether any ScreenConnect remains.
@@ -62,7 +58,6 @@ param(
     [string[]]$ClientId,
     [switch]$AllInstances,
     [switch]$IncludeTrusted,
-    [switch]$RemoveLsaEntry,
     [switch]$VerifyOnly,
     [switch]$SkipEvidenceArchive,
     [switch]$NoRestorePoint,
@@ -114,7 +109,7 @@ function Get-ScreenConnectState {
     $dirs  = @(Get-ScreenConnectFolders -ClientIds $ids) + @($homes | Where-Object { [IO.Directory]::Exists($_) }) | Select-Object -Unique
     $sysDlls = @(foreach ($d in "$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64") { Get-ChildItem -LiteralPath $d -Filter 'ScreenConnect*' -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName })
     $lsa   = Get-LsaAuthenticationPackages
-    $lsaSc = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { $_ -match 'ScreenConnect' })
+    $lsaSc = @(@($lsa.AuthenticationPackages) + @($lsa.SecurityPackages) + @($lsa.NotificationPackages) | Where-Object { & $mine $_ })
     $orph  = @($svc | Where-Object { $_.Name -match '^ScreenConnect' -and -not ($inst | Where-Object ServiceName -eq $_.Name) })
     # A PC that runs its own ScreenConnect server is somebody's support system, not a victim's client: hands off all of it
     $server = @($orph | Where-Object { Test-ScreenConnectServerService $_.Name })
@@ -176,7 +171,7 @@ if ($VerifyOnly) {
     # Trusted (own MSP) instances are expected to stay; -IncludeTrusted verifies they are gone too
     # With -ClientId only those are expected to be gone: the technician left the others on purpose
     $kept = if ($ClientId) { @($before.Instances | Where-Object { $ClientId -notcontains (Get-InstanceKey $_) }) } elseif ($IncludeTrusted) { @() } else { @($before.Instances | Where-Object { Test-HostListed $_.CallbackHost $trustedHosts -Trusted }) }
-    $rem = @(Write-VerificationReport $before 'Verification' $kept)
+    $rem = @(Write-VerificationReport $before 'Verification' $kept -Targets $ClientId)
     $gone = @($script:KnownIds | Where-Object { $_ -notin @($kept | ForEach-Object { $_.ClientId }) })
     $rem += @(foreach ($t in (Get-ScreenConnectTraces -Ids $gone -Shared (-not $kept) -HasServer ([bool]$before.Server))) { $l = Format-Trace $t; Write-TriageLog "REMAINING: $l" -Level WARN; $l })
     $text = @("SCREENCONNECT VERIFICATION - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
@@ -224,6 +219,12 @@ $script:KnownIds = $ClientId
 
 # What this run covers, for the window: each client it may touch, or everything when no other client stays
 $covers = @($ClientId | ForEach-Object { "sc:$_" }) + @(if (-not $survivors) { 'sc:*' })
+# When no client stays, what earlier ones left behind goes as well. The check afterwards asks for that, too.
+if ($ClientId -and -not $survivors) {
+    $dead = @(@($before.Folders) + @($before.Uninstall | ForEach-Object { $_.DisplayName }) + @($before.Msi | ForEach-Object { $_.ProductName }) + @($before.OtherServices | ForEach-Object { $_.Name }) + @($before.LsaScreenConnect) |
+        ForEach-Object { Get-ScreenConnectId $_ } | Where-Object { $_ -and $ClientId -notcontains $_ } | Select-Object -Unique)
+    if ($dead) { Write-TriageLog "Also cleaning what earlier clients left behind: $($dead -join ', ')"; $ClientId = @($ClientId) + $dead; $script:KnownIds = $ClientId }
+}
 $scope = if ($ClientId) { $ClientId -join ', ' } else { 'ALL ScreenConnect remnants (no service found)' }
 Write-TriageLog "Target scope: $scope" -Level ACTION
 $scTraces = @(Get-ScreenConnectTraces -Ids $ClientId -Folders @($targets | ForEach-Object { $_.InstallFolder } | Where-Object { $_ -and (Test-ScreenConnectFolderName $_ $ClientId) }) -Shared (-not $survivors) -HasServer ([bool]$before.Server))
@@ -320,40 +321,32 @@ foreach ($s in $before.Startup) { if (-not $survivors -or (Test-InScope $s.Targe
 Remove-ToolTraces -Traces $scTraces
 
 # ---------------------------------------------------------------------------
-# 6. LSA packages - inspect, change only on explicit request
+# 6. Windows sign-in add-on (LSA packages)
 # ---------------------------------------------------------------------------
-Write-TriageLog 'LSA package registration:'
 $lsaKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-$lsaNow = Get-LsaAuthenticationPackages
-Write-TriageLog ("Authentication Packages: {0}" -f (@($lsaNow.AuthenticationPackages) -join ', '))
-Write-TriageLog ("Security Packages      : {0}" -f (@($lsaNow.SecurityPackages) -join ', '))
-Write-TriageLog ("Notification Packages  : {0}" -f (@($lsaNow.NotificationPackages) -join ', '))
-$lsaLeft = $false
-foreach ($valueName in 'Authentication Packages','Security Packages','Notification Packages') {
-    $current = @(switch ($valueName) { 'Authentication Packages' { $lsaNow.AuthenticationPackages } 'Security Packages' { $lsaNow.SecurityPackages } default { $lsaNow.NotificationPackages } })
-    $scEntries = @($current | Where-Object { $_ -match '^ScreenConnect' })
-    if (-not $scEntries) { continue }
-    $lsaLeft = $true
-    if (-not $RemoveLsaEntry) {
-        Add-Action 'LSA' $valueName "ScreenConnect entry still present ($($scEntries -join ', ')). NOT changed. Re-run with -RemoveLsaEntry after review."
-        continue
-    }
-    $newList = @($current | Where-Object { $_ -notmatch '^ScreenConnect' })
-    if ($valueName -eq 'Authentication Packages' -and ($newList -notcontains 'msv1_0')) {
-        Add-Action 'LSA' $valueName 'FAILED safety check: msv1_0 would not remain. NOT changed.'
-        continue
-    }
-    if (-not $lsaBackup -or -not (Test-Path -LiteralPath $lsaBackup)) {
-        Add-Action 'LSA' $valueName 'FAILED safety check: no LSA backup (evidence\reg-01-Lsa.reg). NOT changed.'
-        continue
-    }
-    if (Approve-Step "$lsaKey\$valueName" "Remove entries: $($scEntries -join ', ')") {
+$lsaNow = Get-LsaAuthenticationPackages; $lsaLeft = $false
+foreach ($valueName in 'Authentication Packages', 'Security Packages', 'Notification Packages') {
+    $current = @(@(Get-Prop $lsaNow ($valueName -replace ' ')) | Where-Object { $_ })
+    Write-TriageLog "$($valueName): $($current -join ', ')"
+    $go = @(Select-ScreenConnectLsaEntries -Entries $current -ClientIds $ClientId -Survivors $survivors)
+    $newList = @($current | Where-Object { $go -notcontains $_ })
+    $stays = @($newList | Where-Object { $before.LsaScreenConnect -contains $_ })
+    foreach ($x in $stays) { Write-TriageLog "KEPT (client not targeted): $x" }
+    if ($stays) { $lsaLeft = $true }
+    if (-not $go) { continue }
+    $gone = $false
+    # Without msv1_0 nobody could sign in with a password any more
+    if ($valueName -eq 'Authentication Packages' -and $newList -notcontains 'msv1_0') { Add-Action 'LSA' $valueName 'FAILED safety check: msv1_0 would not remain. NOT changed.' }
+    elseif (-not $lsaBackup -or -not (Test-Path -LiteralPath $lsaBackup)) { Add-Action 'LSA' $valueName 'FAILED safety check: the registry key could not be saved first. NOT changed.' }
+    elseif (Approve-Step ($go -join ', ') 'Unregister the Windows sign-in add-on') {
         try {
             Set-ItemProperty -Path $lsaKey -Name $valueName -Value ([string[]]$newList) -Type MultiString -ErrorAction Stop
-            Add-Action 'LSA' $valueName "Removed $($scEntries -join ', ') (backup in evidence\reg-01-Lsa.reg). New: $($newList -join ', ')"
-            $lsaLeft = $false
+            # Protection software may put it back at once
+            $gone = "$(@(Get-Prop (Get-LsaAuthenticationPackages) ($valueName -replace ' ')) -join '|')" -eq ($newList -join '|')
+            Add-Action 'LSA' $valueName $(if ($gone) { "Removed $($go -join ', ') (saved in $(Split-Path -Leaf $lsaBackup)). Now: $($newList -join ', ')" } else { 'FAILED: Windows still shows the old list. A protection program may be guarding it.' })
         } catch { Add-Action 'LSA' $valueName "FAILED: $($_.Exception.Message)" }
-    }
+    } elseif ($DryRun) { $gone = $true }
+    if (-not $gone) { $lsaLeft = $true }
 }
 
 # ---------------------------------------------------------------------------
@@ -365,7 +358,7 @@ foreach ($code in @(if (-not $DryRun) { $productCodes.Keys })) { Remove-MsiRegis
 # A one-off client started straight from Downloads or the Desktop: the program file itself
 foreach ($t in $targets) { if (-not $t.ServiceName -and $t.Executable -and $targetFolders -notcontains $t.InstallFolder -and (Test-UserWritablePath $t.Executable)) { Move-ToEvidence -Path $t.Executable } }
 foreach ($dll in $before.SystemDlls) {
-    if ($lsaLeft) { Add-Action 'SystemDll' $dll 'kept - still referenced by LSA; removing it while registered is not done by this tool'; continue }
+    if ($lsaLeft) { Add-Action 'SystemDll' $dll 'kept - Windows still loads it at sign-in'; continue }
     if ($survivors) { Add-Action 'SystemDll' $dll 'kept - another ScreenConnect instance remains'; continue }
     Move-ToEvidence -Path $dll -Step 'SystemDll'
 }
@@ -378,7 +371,7 @@ $actions = @(Get-RemovalActions)
 $unread = ''
 $after = if ($DryRun) { $before } else { try { Get-ScreenConnectState } catch { $unread = $_.Exception.Message; $before } }
 $after | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $evid 'state-after.json') -Encoding UTF8
-$blocking = @(if (-not $DryRun) { Write-VerificationReport $after 'Post-cleanup verification' $survivors })
+$blocking = @(if (-not $DryRun) { Write-VerificationReport $after 'Post-cleanup verification' $survivors -Targets $ClientId })
 if (-not $DryRun) { $blocking += @($scTraces | Where-Object { Test-TracePresent $_ } | ForEach-Object { $l = Format-Trace $_; Write-TriageLog "REMAINING: $l" -Level WARN; $l }) }
 $waiting = @($blocking | Where-Object { Test-WaitsForRestart $_ })      # in use now, deleted while Windows starts
 $blocking = @($blocking | Where-Object { $waiting -notcontains $_ })
@@ -414,7 +407,6 @@ foreach ($r in $waiting) { [void]$sum.AppendLine("  $r (in use now, goes at the 
 [void]$sum.AppendLine('Next steps:')
 [void]$sum.AppendLine('  1. Keep the machine OFF the network and reboot.')
 [void]$sum.AppendLine('  2. Run: .\ScreenConnect-Cleanup.ps1 -VerifyOnly   (and .\RMM-Triage.ps1 for a full rescan)')
-if ($lsaLeft) { [void]$sum.AppendLine('  3. LSA still lists a ScreenConnect package: review evidence\reg-01-Lsa.reg, then re-run with -RemoveLsaEntry.') }
 [void]$sum.AppendLine('  - Remove any HideUL files reported by RMM-Triage after evidence is kept.')
 [void]$sum.AppendLine('  - Customer: rotate email password first (from a clean device), then banking; enable MFA.')
 $sum.ToString() | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding UTF8
@@ -422,7 +414,7 @@ $sum.ToString() | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding U
 Write-Host ''
 Write-Host $sum.ToString()
 $next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for ScreenConnect. Disconnect the network, then remove.", 'Cleanup' }
-        elseif ($blocking.Count) { 'Some items remain, often because they are locked until a reboot. Reboot offline, then verify.', 'Verify' }
+        elseif ($blocking.Count) { "Not removed: $(Format-Few $blocking). Restart while still offline, then verify.", 'Verify' }
         elseif ($waiting.Count) { "Removed. $($waiting.Count) item$(if ($waiting.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
         else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
 $verdict = if ($DryRun) { 'Amber' } elseif ($blocking.Count) { 'Red' } elseif ($waiting.Count) { 'Amber' } else { 'Green' }

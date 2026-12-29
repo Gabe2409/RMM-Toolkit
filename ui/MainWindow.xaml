@@ -225,9 +225,6 @@
             <Border DockPanel.Dock="Top" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
               <TextBlock x:Name="TxtTools" Foreground="{StaticResource Soft}" TextWrapping="Wrap"/>
             </Border>
-            <Border x:Name="LsaBox" DockPanel.Dock="Bottom" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
-              <CheckBox x:Name="ChkLsa" Content="Also remove the ScreenConnect sign-in component (backed up first)"/>
-            </Border>
             <Border x:Name="BlockBox" DockPanel.Dock="Bottom" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Visibility="Collapsed">
               <CheckBox x:Name="ChkBlock" Content="Also block the ticked tools: Windows then refuses to start them if they are installed again (can be undone)"/>
             </Border>
