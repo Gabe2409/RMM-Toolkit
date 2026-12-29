@@ -174,6 +174,7 @@ $cat = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DomotzFake'; N
 $zipBad = "$env:PUBLIC\rmmtk-set.zip"; $zipGood = "$down\rmmtk-photos.zip"; $zipIn = New-Item -ItemType Directory (Join-Path $env:TEMP 'rmmtk-zip') -Force
 'x' | Set-Content "$zipIn\HideUL.exe"; 'x' | Set-Content "$zipIn\photo.jpg"
 Compress-Archive -Path "$zipIn\*" -DestinationPath $zipBad -Force; Compress-Archive -Path "$zipIn\photo.jpg" -DestinationPath $zipGood -Force
+Remove-Item -LiteralPath $zipIn -Recurse -Force      # only the zips stay, or the scan finds the loose copy too
 # ScreenConnect's own log, in the words of a real client: who connected, what they sent and ran, and network errors in between
 if (-not [Diagnostics.EventLog]::SourceExists('ScreenConnect')) { New-EventLog -LogName Application -Source ScreenConnect }
 $scSay = { param($id, $text) Write-EventLog -LogName Application -Source ScreenConnect -EventId $id -EntryType Information -Message "$text`r`n`r`nVersion: 26.7.9.9792`r`nExecutable Path: $scDir\ScreenConnect.ClientService.exe`r`nRelay Server: relay://relay.example.test:443/`r`nInstance Fingerprint: 0123456789abcdef"; Start-Sleep -Milliseconds 20 }
