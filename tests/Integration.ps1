@@ -340,7 +340,8 @@ $f = Get-ChildItem (Join-Path $root 'improvement') -Filter 'improvement-*.txt' -
 $x = if ($f) { Get-Content -Raw -Encoding UTF8 $f.FullName }; $data = if ($x) { $x | ConvertFrom-Json }
 Check ([bool]$data -and @($data.Steps).Count -ge 3 -and @($data.Findings | Where-Object { $_.Marked -eq 'dealt with' }).Count -eq 1 -and @($data.Tools | Where-Object { $_.Tool -eq 'anydesk' }).Count -eq 1) "improvement: $(@($data.Steps).Count) steps, $(@($data.Findings).Count) kinds of findings"
 $bare = "$x" -replace '"About":[^\r\n]+'
-$told = @(@($env:COMPUTERNAME, $env:USERNAME, 'C:\\Users\\', 'ProgramData', '0123456789abcdef', 'fedcba9876543210', '@') + @($t.Result.Instances | ForEach-Object { $_.CallbackHost }) | Where-Object { $_ -and $bare.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+# "Administrator" is also a word of the toolkit's own sentences
+$told = @(@($env:COMPUTERNAME, $($env:USERNAME | Where-Object { $_ -notin 'Administrator', 'SYSTEM' }), 'C:\\Users\\', 'ProgramData', '0123456789abcdef', 'fedcba9876543210', '@') + @($t.Result.Instances | ForEach-Object { $_.CallbackHost }) | Where-Object { $_ -and $bare.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
 Check ($bare.Length -gt 500 -and -not $told) "improvement: nothing of this PC in it ($($told -join ', '))"
 "$x" -split '\r?\n' | Select-Object -First 200 | ForEach-Object { Write-Host "  $_" }
 
