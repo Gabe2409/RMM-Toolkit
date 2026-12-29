@@ -51,7 +51,7 @@ if (Test-Path -LiteralPath (Join-Path $unfinished 'checksums.txt')) {
     }
     Start-Again; exit 0
 }
-foreach ($m in 'Common', 'Report', 'JobFile', 'Update') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Report', 'JobFile', 'Improve', 'Update') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $configDir = Join-Path $PSScriptRoot 'config'
 . (Join-Path $PSScriptRoot 'ui\SettingsWindow.ps1')
 
@@ -70,6 +70,8 @@ $script:results = @(); $script:scan = $null; $script:shown = $null; $script:guid
 $script:run = $null                                          # the script that is running now
 $script:queue = [Collections.Generic.Queue[object]]::new()   # what runs after it
 $script:loading = $false
+$script:marked = $false                                       # findings marked since the improvement file was written
+$said = { param($mark) switch ($mark) { 'done' { 'You marked this as dealt with' } 'wrong' { 'You marked this as a false alarm' } default { '' } } }
 $script:ticks = @{}                                          # findings to put right: fix id -> ticked
 $script:blocks = @{}                                         # tools that can be kept from starting again: key -> fix id
 $exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 17 = 'no scanner of Microsoft can be used here. If another virus protection is in charge, scan with that one, or put msert.exe (Microsoft Safety Scanner) next to Launch.bat'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
@@ -85,7 +87,7 @@ function New-Table([Collections.IDictionary]$Columns) {
     return ,$t
 }
 $tblTools = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Severity = [string]; Name = [string]; Why = [string]; Connects = [string]; Arrived = [string]; Items = [string]; Trusted = [bool]; CanTrust = [bool]; CanBad = [bool]; Address = [string] })
-$tblFind  = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Fix = [string]; Severity = [string]; Category = [string]; Title = [string]; Detail = [string]; Mark = [string] })
+$tblFind  = New-Table ([ordered]@{ On = [bool]; CanTick = [bool]; Key = [string]; Fix = [string]; Severity = [string]; Category = [string]; Title = [string]; Detail = [string]; Mark = [string]; CanMark = [bool]; Said = [string] })
 $tblWho   = New-Table ([ordered]@{ Start = [string]; Tool = [string]; Who = [string]; How = [string] })
 $tblTime  = New-Table ([ordered]@{ Time = [string]; Source = [string]; Message = [string]; User = [string]; Key = [bool] })
 $ui.LstTime.ItemsSource = $tblTime.DefaultView
@@ -182,16 +184,28 @@ function Show-Findings($list) {
     $script:loading = $true
     $script:shown = @($list)
     $tblFind.Clear()
-    $done = @($script:guide.Cleaned)
+    $done = @($script:guide.Cleaned); $marks = Get-FindingMarks -OutputRoot $OutputRoot
     foreach ($r in $script:shown) { foreach ($f in @($r.Findings)) {
         $x = Get-FindingFix $f; $id = if ($x) { [string]$x.Id } else { '' }
         $can = $id -and $script:ticks.ContainsKey($id) -and $script:scan -and $r.Time -eq $script:scan.Time -and $done -notcontains $id
-        $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id) { 'Put right' } else { '' }
-        [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'), $(if (Get-Prop $f 'Fresh') { 'New since the last scan' } elseif (Get-Prop $f 'Told') { 'Known from the last scan' } else { '' }))
+        $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id) { 'Put right' } elseif (Get-Prop $f 'Past') { 'From a log, nothing to remove here' } else { '' }
+        [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'), $(if (Get-Prop $f 'Fresh') { 'New since the last scan' } elseif (Get-Prop $f 'Told') { 'Known from the last scan' } else { '' }),
+            [bool]($r.Tool -eq 'Triage' -and $f.Severity -ne 'Info'), $(if ($r.Tool -eq 'Triage') { & $said $marks["$($f.Category)|$($f.Title)"] } else { '' }))
     } }
-    foreach ($s in 'High', 'Medium', 'Low', 'Info') { $ui["Tgl$s"].Content = "$s $(@($tblFind.Rows | Where-Object { $_.Severity -eq $s }).Count)" }
+    # What earlier scans of this job found and this one doesn't any more
+    if ($script:shown.Count -and $script:shown[0].Tool -eq 'Triage') {
+        $gone = @((Get-JobSummary -Results $script:results -Marks $marks).Findings | Where-Object { -not $_.Here -and -not $_.Past })
+        foreach ($f in @($gone | Where-Object { $_.Unseen })) {
+            [void]$tblFind.Rows.Add($false, $false, '', '', $f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f.Raw 'Detail'), 'Found by an earlier scan. This one did not look there, or not that far back', $true, (& $said $marks["$($f.Category)|$($f.Title)"]))
+        }
+        foreach ($f in @($gone | Where-Object { -not $_.Unseen -and $_.State -in 'Gone', 'Put right', 'Removed', 'Dealt with', 'False alarm' })) {
+            [void]$tblFind.Rows.Add($false, $false, '', '', 'Gone', [string]$f.Category, [string]$f.Title, "Was rated $($f.Severity).", $(if ($f.State -in 'Put right', 'Removed') { "$($f.State), not there any more" } else { 'Not there any more in this scan' }), $false, (& $said $marks["$($f.Category)|$($f.Title)"]))
+        }
+    }
+    foreach ($s in 'High', 'Medium', 'Low', 'Info', 'Gone') { $ui["Tgl$s"].Content = "$s $(@($tblFind.Rows | Where-Object { $_.Severity -eq $s }).Count)" }
     $isScan = $script:shown.Count -and $script:shown[0].Tool -eq 'Triage'
     # A preview's steps are "Info": show them, they are the point of the preview
+    $ui.TglGone.IsChecked = $true; $ui.TglGone.Visibility = if (@($tblFind.Rows | Where-Object { $_.Severity -eq 'Gone' }).Count) { 'Visible' } else { 'Collapsed' }
     $ui.TglInfo.IsChecked = -not $isScan; $ui.TglLow.IsChecked = -not $isScan; $ui.TglHigh.IsChecked = $true; $ui.TglMedium.IsChecked = $true
     if ($script:shown.Count) {
         $r = $script:shown[0]
@@ -199,7 +213,7 @@ function Show-Findings($list) {
         $since = Get-Prop $r 'Since'
         $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })"
     } else { $ui.TxtShown.Text = 'No results yet' }
-    $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. Ask the customer about the others.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
+    $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. The others need you: click one to mark it as dealt with or as a false alarm.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
     $ui.BtnBack.Visibility = if ($script:shown.Count -and -not $isScan -and $script:scan) { 'Visible' } else { 'Collapsed' }
     $script:loading = $false
     Update-Filter
@@ -207,7 +221,7 @@ function Show-Findings($list) {
 
 function Update-Filter {
     if ($script:loading) { return }
-    $parts = @(foreach ($s in 'High', 'Medium', 'Low', 'Info') { if ($ui["Tgl$s"].IsChecked) { "Severity = '$s'" } })
+    $parts = @(foreach ($s in 'High', 'Medium', 'Low', 'Info', 'Gone') { if ($ui["Tgl$s"].IsChecked) { "Severity = '$s'" } })
     $q = if ($parts) { '(' + ($parts -join ' OR ') + ')' } else { '1 = 0' }
     $text = $ui.TxtSearch.Text.Trim()
     if ($text) {
@@ -260,7 +274,7 @@ function Update-Window {
     $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
     foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond', 'BtnUpdate') { $ui[$b].IsEnabled = -not $busy }
     foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
-    foreach ($b in 'BtnReport', 'BtnJob') { $ui[$b].IsEnabled = [bool]$script:scan }
+    foreach ($b in 'BtnReport', 'BtnJob', 'BtnImprove') { $ui[$b].IsEnabled = [bool]$script:scan }
     foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
     $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy
     # Ticks on the other tab must not go unnoticed
@@ -444,9 +458,23 @@ function Save-JobFile {
     $d = New-Object Microsoft.Win32.SaveFileDialog
     $d.Title = 'Save job file'; $d.Filter = 'Zip file|*.zip'; $d.InitialDirectory = $PSScriptRoot; $d.FileName = "$env:COMPUTERNAME $(Get-Date -Format 'yyyy-MM-dd').zip"
     if (-not $d.ShowDialog($win)) { return }
-    $r = New-JobFile -OutputRoot $OutputRoot -Path $d.FileName -Report (New-JobReport -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir))
+    $r = New-JobFile -OutputRoot $OutputRoot -Path $d.FileName -Report (New-JobReport -Results $script:results -Company (Import-CompanyInfo -ConfigDir $configDir) -Marks (Get-FindingMarks -OutputRoot $OutputRoot))
     Add-LogLine "Job file: $($d.FileName), $($r.Files) files, $($r.LeftOut) left out"
     [void](Show-Message "Saved $($d.FileName).`n`nThe report, logs and saved registry entries of this job, $($r.Files) files.$(if ($r.LeftOut) { " $($r.LeftOut) removed programs and large files stay on this PC; not-included.txt lists them." })`n`nIt holds private details of the customer: keep it where you keep their other records.")
+}
+function Open-ImprovementFile {
+    $win.Cursor = [Windows.Input.Cursors]::Wait
+    try { $f = Save-ImprovementFile -OutputRoot $OutputRoot; $script:marked = $false } finally { $win.Cursor = $null }
+    if (-not $f) { return }
+    Add-LogLine "Improvement file: $f"
+    [void](Show-Message "Saved $f.`n`nIt shows what worked and what didn't. A * stands for every name, path or address that was left out. Read it before you send it in: nothing is sent by itself.")
+    Start-Process explorer.exe -ArgumentList "/select,`"$f`""
+}
+function Set-RowMark([string]$Tag, $Row) {
+    # The same button again takes the mark back
+    $key = "$($Row.Category)|$($Row.Title)"; $mark = if ((Get-FindingMarks -OutputRoot $OutputRoot)[$key] -ne $Tag) { $Tag } else { '' }
+    Set-FindingMark -OutputRoot $OutputRoot -Finding $key -Mark $mark
+    $Row.Said = & $said $mark; $script:marked = $true
 }
 
 # ---------------------------------------------------------------------------
@@ -551,6 +579,9 @@ $ui.BtnUpdate.Add_Click({ Invoke-Safely { Invoke-Update } })
 $ui.BtnSettings.Add_Click({ Invoke-Safely { if (Show-SettingsWindow -Owner $win -ConfigDir $configDir -Vendors $cfg.Signatures.vendors) { Update-Settings 'Settings saved.' } } })
 $ui.LstTools.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] { param($s, $e)
     $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Invoke-RowButton ([string]$b.Tag) $b.DataContext.Row } } })
+$ui.LstFind.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler] { param($s, $e)
+    $b = $e.OriginalSource; if ($b -is [Windows.Controls.Button] -and $b.Tag -and -not $script:run) { Invoke-Safely { Set-RowMark ([string]$b.Tag) $b.DataContext.Row } } })
+$ui.BtnImprove.Add_Click({ Invoke-Safely { Open-ImprovementFile } })
 $ui.BtnBack.Add_Click({ Invoke-Safely { Show-Findings @($script:scan); Update-Window } })
 # Not the click: a screen reader ticks a box without one
 foreach ($e in 'Checked', 'Unchecked') { $ui.ChkAll."Add_$e"({ Invoke-Safely { Update-TimeFilter } }); $ui.ChkBlock."Add_$e"({ Invoke-Safely { Update-Window } }) }
@@ -563,7 +594,7 @@ $ui.BtnCopy.Add_Click({ Invoke-Safely {
     $lines = @($tblFind.DefaultView | ForEach-Object { "[$($_.Severity)] $($_.Category): $($_.Title)$(if ($_.Detail) { "`r`n    $($_.Detail)" })" })
     if ($lines) { [Windows.Clipboard]::SetText($lines -join "`r`n"); $ui.TxtShown.Text = "Copied $($lines.Count) finding$(if ($lines.Count -ne 1) { 's' })" }
 } })
-foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo') { foreach ($e in 'Checked', 'Unchecked') { $ui[$s]."Add_$e"({ Invoke-Safely { Update-Filter } }) } }
+foreach ($s in 'TglHigh', 'TglMedium', 'TglLow', 'TglInfo', 'TglGone') { foreach ($e in 'Checked', 'Unchecked') { $ui[$s]."Add_$e"({ Invoke-Safely { Update-Filter } }) } }
 $ui.TxtSearch.Add_TextChanged({ Invoke-Safely { Update-Filter } })
 foreach ($l in $ui.LstTools, $ui.LstFind) {
     $l.Add_PreviewKeyDown({ param($s, $e)     # space ticks the row, wherever the focus is in it
@@ -590,7 +621,7 @@ $timer.Add_Tick({ Invoke-Safely {
 } })
 $win.Add_Closing({
     param($s, $e)
-    if (-not $script:run) { return }
+    if (-not $script:run) { if ($script:marked) { Update-ImprovementFile -OutputRoot $OutputRoot }; return }
     if ($script:run.Kind -in 'Scan', 'Preview') { if ((Show-Message 'Stop what is running and close?' 'OKCancel' 'Question') -ne 'OK') { $e.Cancel = $true } else { & "$env:SystemRoot\System32\taskkill.exe" /PID $script:run.Process.Id /T /F *> $null } }
     else { [void](Show-Message 'Please wait until the removal or check is finished.'); $e.Cancel = $true }
 })

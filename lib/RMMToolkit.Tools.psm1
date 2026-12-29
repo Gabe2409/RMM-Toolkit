@@ -646,4 +646,23 @@ function Get-DownloadRating {
     return [pscustomobject]@{ Severity = ''; Why = '' }
 }
 
+function Test-ClientInstaller([string]$Name) { $Name -match '^(ScreenConnect|ConnectWiseControl|ClientSetup).*\.(msi|exe)$' }
+
+function Get-InstallerNote {
+    # Pure. Visitors sent ScreenConnect's own installer over and ran it: Severity, Title and Detail, or nothing.
+    # A ScreenConnect server also does that by itself, to update its client, and then the log has no name.
+    param($Sessions = @())
+    $all = @($Sessions | Where-Object { $_ -and $_.Kind -eq 'File' -and -not $_.Own -and $_.How -match '^sent and ran' -and (Test-ClientInstaller $_.Item) } | Sort-Object Start)
+    if (-not $all) { return }
+    $hand = @($all | Where-Object { $_.Who }); $n = ($all | Measure-Object Count -Sum).Sum
+    $names = Format-Few @($all | ForEach-Object { $_.Item } | Select-Object -Unique) 3
+    $by = Format-Few @($hand | ForEach-Object { $_.Who } | Select-Object -Unique) 3
+    $when = "$n time$(if ($n -ne 1) { 's' }) between $($all[0].Start.ToString('yyyy-MM-dd HH:mm')) and $($all[-1].Start.ToString('yyyy-MM-dd HH:mm'))"
+    [pscustomobject]@{
+        Severity = $(if ($hand) { 'Medium' } else { 'Info' })
+        Title    = $(if ($hand) { "Visitors installed more ScreenConnect clients: $names, by $by" } else { "ScreenConnect's server ran its own installer here: $names" })
+        Detail   = "$when$(if ($hand.Count -lt $all.Count) { $(if ($hand) { ', partly without a name' } else { ', without a name' }) + ': the server may do that by itself, to update its client or put it back' }). $(if ($hand) { 'Each one can add another way in. ' })After the removal, scan again and check that no ScreenConnect client is left."
+    }
+}
+
 Export-ModuleMember -Function *
