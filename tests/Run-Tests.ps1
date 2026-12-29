@@ -805,6 +805,10 @@ $b44 = & $run44 'sc-cleanup' 50 'Cleanup' 'Red' $false @('sc:00aa11bb22cc33dd', 
 @([pscustomobject]@{ Time = 'x'; Step = 'Service'; Target = 'ScreenConnect Client (00aa11bb22cc33dd)'; Result = 'Removed'; Code = '' }, [pscustomobject]@{ Time = 'x'; Step = 'Folder'; Target = 'C:\Users\Zebra'; Result = 'FAILED: Zugriff auf Quagga verweigert'; Code = 'UnauthorizedAccessException 0x80070005' }, [pscustomobject]@{ Time = 'x'; Step = 'Zebra'; Target = 'Quagga'; Result = 'Zebra'; Code = 'Quagga' }) | Export-Csv "$b44/actions.csv" -NoTypeInformation -Encoding UTF8
 [void](& $run44 'sc-verify' 40 'Verify' 'Red' $false @('sc:*') @((& $f44 'High' 'Remaining' 'Folder: C:\Users\Zebra\ScreenConnect Client (00aa11bb22cc33dd)')))
 Set-FindingMark -OutputRoot $o44 -Finding "Files|$($find44[1].Title)" -Mark wrong
+# As the scripts do it: only a few modules are loaded, the function brings the others along
+$ps = [powershell]::Create(); [void]$ps.AddScript('param($Common, $Out) Import-Module $Common -DisableNameChecking; Update-ImprovementFile -OutputRoot $Out 6>&1 | Out-String').AddArgument("$kit44/lib/RMMToolkit.Common.psm1").AddArgument($o44)
+$out44 = "$($ps.Invoke()) $($ps.Streams.Error) $($ps.Streams.Information)"; $ps.Dispose()
+Assert-Equal "$(@(Get-ChildItem "$kit44/improvement" -Filter *.txt -ErrorAction SilentlyContinue).Count) $($out44 -match 'could not be written')" '1 False' "improvement: written by a script that loaded only its own modules"
 $p44 = Save-ImprovementFile -OutputRoot $o44 -ToolkitRoot $kit44; $t44 = [IO.File]::ReadAllText($p44); $j44 = $t44 | ConvertFrom-Json
 Assert-Equal ([regex]::Matches($t44, "(?i)zebra|quagga|00aa11bb|10\.1\.|Users|0123456789ab$(if ($env:COMPUTERNAME) { "|$([regex]::Escape($env:COMPUTERNAME))" })").Count) 0 'improvement: no name, path, address or number of the PC in it'
 Assert-Equal "$($p44 -match 'improvement[\\/]improvement-[0-9a-f]{12}\.txt$') $((Split-Path -Parent (Split-Path -Parent $p44)) -eq $kit44)" 'True True' 'improvement: a file with a random name in the toolkit''s folder'

@@ -1627,7 +1627,8 @@ function Update-ImprovementFile {
     # Notes for a better toolkit, nothing about the customer (see RMMToolkit.Improve.psm1). Never stops a run.
     param([Parameter(Mandatory)][string]$OutputRoot)
     try {
-        foreach ($m in 'JobFile', 'Improve') { Import-Module (Join-Path $PSScriptRoot "RMMToolkit.$m.psm1") -DisableNameChecking }
+        # -Global: loaded from in here they would not see each other
+        foreach ($m in 'JobFile', 'Improve') { Import-Module (Join-Path $PSScriptRoot "RMMToolkit.$m.psm1") -Global -DisableNameChecking }
         $f = Save-ImprovementFile -OutputRoot $OutputRoot; if ($f) { Write-TriageLog "Improvement file (nothing about the customer, not sent anywhere): $f" }
     } catch { Write-TriageLog "The improvement file could not be written: $($_.Exception.Message)" -Level WARN }
 }

@@ -238,7 +238,7 @@ Check (@($r.Findings | Where-Object { $_.Category -eq 'Hiding' -and $_.Title -ma
 Check (@($r.Findings | Where-Object { $_.Past -and $_.Severity -eq 'Medium' -and $_.Title -match 'installed more ScreenConnect clients: ScreenConnect\.ClientSetup \(4\)\.msi, by Pat Sample' }).Count -eq 1) 'triage: a visitor who installs more clients is named'
 Check (@($r.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Title -match 'in a zip file: .*rmmtk-set\.zip' -and $_.Detail -match 'HideUL\.exe' -and $_.Fix.On }).Count -eq 1 -and -not @($r.Findings | Where-Object { $_.Title -match 'rmmtk-photos|directly in .*rmmtk-set' }).Count) 'scan: hiding tool found inside a zip, once; a harmless zip is left alone'
 $seen = @($r.Sessions | Where-Object { $_.Tool -eq 'ScreenConnect' }); $seen | ForEach-Object { Write-Host "  $($_.Start) $($_.Kind) $($_.Who): $($_.How) ($($_.To))" }
-Check ((@($seen | ForEach-Object { "$($_.Kind) $($_.Who)" } | Sort-Object) -join ',') -eq 'Command Pat Sample,File Pat Sample,Visit Pat Sample' -and @($seen | Where-Object { $_.To -match '\.example\.test' }).Count -eq 3) 'scan: ScreenConnect visitor, file and command, without the network errors'
+Check ((@($seen | ForEach-Object { "$($_.Kind) $($_.Who)" } | Sort-Object) -join ',') -eq 'Command Pat Sample,File Pat Sample,File Pat Sample,Visit Pat Sample' -and @($seen | Where-Object { $_.To -match '\.example\.test' }).Count -eq 4) 'scan: ScreenConnect visitor, files and command, without the network errors'
 Check (@($r.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Title -match 'MouseHiderGUI\.exe, sent and run .* by Pat Sample' }).Count -eq 1) 'scan: names the helper program the visitor sent'
 $lsaF = @($r.Findings | Where-Object { $_.Title -match 'sign-in add-on on the list' }); Check ($lsaF.Count -eq 1 -and $lsaF[0].Severity -eq 'Medium') 'scan: only the sign-in entry of the client that is gone is a finding'
 Import-Csv (Join-Path $t.Dir 'programs-run.csv') | Group-Object Sources | ForEach-Object { Write-Host "  programs that ran, from $($_.Name): $($_.Count)" }
@@ -326,6 +326,7 @@ if ($s) {
     Remove-Item $mine -Force
 }
 # What the technician says about a finding, and the improvement file
+Check (@(Get-ChildItem (Join-Path $root 'improvement') -Filter 'improvement-*.txt' -ErrorAction SilentlyContinue).Count -ge 1) 'improvement: the scans wrote the file by themselves'
 Use-Window $outRoot {
     (& $part 'TabFind').Select(); Start-Sleep 1
     $row = (& $part 'LstFind').Row(); if (-not $row) { throw 'the list of findings has no row' }
@@ -334,7 +335,7 @@ Use-Window $outRoot {
     $m = Join-Path $outRoot 'marks.json'; $m = if (Test-Path $m) { Get-Content -Raw -Encoding UTF8 $m }
     Check ("$m" -match '"Mark":\s*"done"') "findings: one is marked as dealt with ($("$m" -replace '\s+', ' '))"
     & $click 'BtnImprove'
-    Check (& $answer 1) 'improvement: the window says where the file is'
+    Check (& $answer 2) 'improvement: the window says where the file is'      # a lone OK has the number of Cancel, so that Esc works
 }
 $f = Get-ChildItem (Join-Path $root 'improvement') -Filter 'improvement-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
 $x = if ($f) { Get-Content -Raw -Encoding UTF8 $f.FullName }; $data = if ($x) { $x | ConvertFrom-Json }
@@ -342,6 +343,7 @@ Check ([bool]$data -and @($data.Steps).Count -ge 3 -and @($data.Findings | Where
 $bare = "$x" -replace '"About":[^\r\n]+'
 # "Administrator" is also a word of the toolkit's own sentences
 $told = @(@($env:COMPUTERNAME, $($env:USERNAME | Where-Object { $_ -notin 'Administrator', 'SYSTEM' }), 'C:\\Users\\', 'ProgramData', '0123456789abcdef', 'fedcba9876543210', '@') + @($t.Result.Instances | ForEach-Object { $_.CallbackHost }) | Where-Object { $_ -and $bare.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+Check ("$x" -notmatch 'improvement file could not') 'improvement: no run had trouble writing it'
 Check ($bare.Length -gt 500 -and -not $told) "improvement: nothing of this PC in it ($($told -join ', '))"
 "$x" -split '\r?\n' | Select-Object -First 200 | ForEach-Object { Write-Host "  $_" }
 
