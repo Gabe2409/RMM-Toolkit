@@ -15,6 +15,17 @@ config/bad-drivers.txt is derived from:
     Full text: licenses/LOLDrivers-Apache-2.0.txt
     Changes: reduced to file name, company and fingerprint of each driver; Windows' own drivers left out.
 
+config/bad-extensions.txt is derived from:
+
+    chrome-mal-ids  -  https://github.com/The-Privacy-Commons-Institute/chrome-mal-ids
+    (c) 2021-2026 Mallory Bowes Brown and contributors, licensed under CC BY 4.0
+    https://creativecommons.org/licenses/by/4.0/
+    Changes: reduced to the IDs of extensions confirmed as malicious, with a mark for those that take passwords.
+
+Files and names of adware (Wave Browser, OneLaunch, OneStart and others) were learned from:
+
+    Threat-Remediation-Scripts  -  https://github.com/xephora/Threat-Remediation-Scripts
+
 Log and configuration formats used to read remote sessions and controller addresses follow the
 published research in:
 

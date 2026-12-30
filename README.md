@@ -3,7 +3,7 @@
 Technician toolkit for Windows PCs hit by phishing that installs remote-access software: a fake
 invitation, a fake CAPTCHA, an installer, and someone has unattended access. It finds ScreenConnect
 and about 70 other remote tools, shows how they got in and who connected, removes the ones you pick and
-puts changed settings right.
+puts changed settings right. It also removes adware such as Wave Browser and cleans hijacked browsers.
 
 The scan is read-only. Nothing is changed unless it is ticked and you approve it. Then one click does the whole job.
 
@@ -22,9 +22,9 @@ The scan is read-only. Nothing is changed unless it is ticked and you approve it
 Plug in the USB stick, double-click **`Launch.bat`** and accept the UAC prompt. The big button always
 holds the next step:
 
-1. **Scan.** Changes nothing. **Remote tools** lists each tool with the reason for its rating, where it
-   connects to and when it arrived. **Findings** has everything else, **What happened** puts it in order,
-   **Who connected** shows the recorded visits and what the visitors sent and ran.
+1. **Scan.** Changes nothing. **Programs** lists each remote tool and unwanted program with the reason for its
+   rating, where it connects to and when it arrived. **Findings** has everything else, **What happened** puts it in
+   order, **Who connected** shows the recorded visits and what the visitors sent and ran.
 2. **Look over the ticks.** Tools that scammers often use, that were hidden or renamed, or that arrived in a bunch
    start ticked, and so do findings nobody wants, such as a back door on the sign-in screen. Everything else
    starts unticked: ask the customer. **Preview first** lists every step and changes nothing.
@@ -86,6 +86,29 @@ A file is identified by its signature and product name first, and by its file na
 `client32.exe` is left alone. Anything that could not be read is listed as **Not checked**, so a broken
 PC never looks clean by accident.
 
+## Adware and hijacked browsers
+
+**Programs.** About 30 are known by name and removed whole. Rogue browsers (Wave Browser, OneLaunch, OneStart and
+others) and fake cleaners start ticked. Shift, PC Cleaner, Driver Support and the like may have been paid for and start unticked: ask. If only
+adware was found, the PC stays online and needs a restart only if a file is in use. Bookmarks of a rogue browser are saved as a web
+page on the customer's desktop, which Chrome and Edge can import. Passwords are **not** saved; the window warns if there are any.
+Rogue browsers are kept from being installed again.
+
+**Chrome, Edge, Brave and other browsers of that kind.** Only the bad parts go. Bookmarks, passwords and good extensions stay.
+
+| Found | |
+|---|---|
+| Another search engine, start page or home page was put in, also when it is hidden in the profile and no setting or policy shows it | ticked |
+| An extension on the list of known bad ones, one that sends searches elsewhere, one from outside the store | ticked |
+| An extension that only changes the new tab, or was added lately | unticked |
+| Sites that may send notifications: the pop-ups in the corner of the screen | ticked, except well-known ones such as Gmail, Teams or Facebook |
+| Turn website notifications off altogether, offered where pop-up sites were found | ticked |
+| **Last resort:** a fresh profile that keeps bookmarks, saved passwords and history; the old one is kept for undo | unticked |
+
+The toolkit closes the browser for this, after your one yes. It sets no policy, so the browser doesn't say it is
+"managed by your organization". If the customer is signed in to the browser on other devices, the extension has to go there as well,
+or the sync may bring it back; the report says so. In Firefox, extensions are checked, but not search and notifications.
+
 ## What can be fixed
 
 Findings with a tick box can be put right. Ticked from the start:
@@ -106,9 +129,6 @@ Offered, but unticked, because there can be a good reason:
 - firewall, SmartScreen or account control off, antivirus exclusions
 - local accounts, Remote Desktop and other ways in that are part of Windows
 - anything else in a place from which hardly any program starts, and rules that keep cleaning tools from starting
-- sites that may send notifications, the usual source of fake virus warnings: the site is blocked, so it
-  can't ask again. Close the browser first, it would write its old settings back. (Not for Firefox.)
-- a browser extension that was loaded from a folder instead of the store
 
 On a PC that belongs to a company network, policies are only mentioned.
 
@@ -117,10 +137,7 @@ programs on it without any remote tool, and scammers have begun to use that. The
 account. Only the customer can say whether it is theirs, so the toolkit doesn't disconnect it; the finding says
 how. If you manage your customers' PCs yourself, put the address of your server on your trusted list.
 
-Other new extensions are only reported. Remove them on the browser's own extensions page, or they come back
-with the next sync.
-
-**Fixes can be undone** with the **Undo fixes** button or `RMM-Fix.ps1 -Undo`. Files come back too: they are
+**Fixes can be undone** (a hijacked search or start page and a removed extension can't) with the **Undo fixes** button or `RMM-Fix.ps1 -Undo`. Files come back too: they are
 moved to the evidence folder, not deleted. The way back is stored where only administrators can write, and
 isn't used if somebody changed that. Two fixes stay: virus protection that was switched back on, and a
 back door on the sign-in screen.
@@ -184,7 +201,7 @@ the old one; then the window opens again and says what is new. Nothing is ever i
 By hand: unpack the [newest version](https://github.com/Gabe2409/RMM-Toolkit/releases/latest) over the old folder.
 Versions before 2.5.0 can only be updated that way.
 
-GitHub fetches the lists of LOLRMM and LOLDrivers once a week. If there is something new, it builds the next
+GitHub fetches the lists of LOLRMM, LOLDrivers and bad extensions once a week. If there is something new, it builds the next
 version, runs the tests on Windows and opens a pull request. Merging it publishes the version.
 
 ## Improvement file
@@ -227,7 +244,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.Block.psm1   Writes and reads the rules that keep removed tools from starting.
 |-- lib\RMMToolkit.OneClick.psm1 The one-click job: what comes next, across a restart, and the network.
 |-- lib\RMMToolkit.Scanner.psm1 Finds and runs Microsoft's scanners.
-|-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
+|-- lib\RMMToolkit.Browser.psm1 Extensions, search, start pages and notifications of all common browsers.
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
 |-- lib\RMMToolkit.MySettings.psm1 Reads and saves your own settings.
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
@@ -239,14 +256,16 @@ RMM-Toolkit\
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
 |-- config\lolrmm-catalog.json  170 less common tools, by name, report only. Generated.
 |-- config\bad-drivers.txt      Fingerprints of dangerous drivers. Generated.
+|-- config\bad-extensions.txt   IDs of known bad browser extensions. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
 |-- config\company.json         Where customers report fraud, for the report.
 |-- improvement\                One improvement file per job. Not in the download.
 |-- checksums.txt               Every file of the download with its checksum.
-|-- tools\Update-Lists.ps1      Refreshes both lists below and makes the next version out of it. Weekly on GitHub.
+|-- tools\Update-Lists.ps1      Refreshes the lists below and makes the next version out of it. Weekly on GitHub.
 |-- tools\Update-RmmCatalog.ps1 Refreshes the catalogue from LOLRMM.
 |-- tools\Update-DriverList.ps1 Refreshes the driver list from LOLDrivers, with tools\loldrivers-json.py.
+|-- tools\Update-ExtensionList.ps1 Refreshes the extension list from chrome-mal-ids.
 `-- tests\                      Unit tests, and tests with fake and real tools for throw-away machines.
 ```
 
@@ -279,7 +298,7 @@ customers report fraud; the two that are in it are for the United States.
 Open **PowerShell as Administrator** in the folder.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # scan
+powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # scan, with browsers
 .\RMM-Cleanup.ps1 -List                                  # what can be removed, with keys
 
 .\ScreenConnect-Cleanup.ps1 -WhatIf                      # previews
@@ -457,7 +476,7 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 - **What happened** is put together from what Windows and the tools recorded. If a download is named as the
   way in, it is the likely one, not proof.
 - Device management: the toolkit reads which server manages the PC, it doesn't disconnect it.
-- Firefox: extensions and policies are checked, sites that may send notifications are not.
+- Firefox: extensions and policies are checked, search, start pages and sites that may send notifications are not.
 - A block stops programs. It can't stop a customer from being talked into another remote tool.
 
 ## Credits

@@ -59,7 +59,7 @@ function Get-JobMove {
     #>
     param([Parameter(Mandatory)]$Job, [Parameter(Mandatory)]$Guide, [datetime]$LastScan, [string[]]$Online = @())
     if ($LastScan -gt [datetime]$Job.Time) { return 'End' }
-    $tools = [bool]@($Job.Keys | Where-Object { $_ -notlike 'fix:*' }).Count
+    $tools = [bool]@($Job.Keys | Where-Object { Test-WayIn $_ }).Count
     switch ($Guide.Action) {
         'Network' { if ($Job.Tries -ge 2) { return 'Scan' }; if ($Job.Cuts -lt 2) { return 'Offline' }; return 'Wait' }
         'Cleanup' { if ($Job.Tries -ge 2) { return 'Scan' }; return 'Cleanup' }

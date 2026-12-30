@@ -275,6 +275,11 @@ function Get-ToolFolderParents {
     $p | Where-Object { $_ } | Select-Object -Unique
 }
 
+function Get-UserParents([string[]]$Parents, [string]$Which) {
+    # Pure: the Local folder of every user, or the user's own folder above it
+    foreach ($p in $Parents) { if ($p -match '^(.+)\\AppData\\Local$') { if ($Which -eq 'USERPROFILE') { $Matches[1] } else { $p } } }
+}
+
 function Test-ToolFolderMatch {
     # Pure safety rule: does this folder match one of the vendor's own folder names, directly inside a known parent?
     param([string]$Path, [string[]]$Rules, [string[]]$Parents, [string]$WinDir = $env:SystemRoot)
@@ -284,7 +289,7 @@ function Test-ToolFolderMatch {
         if (-not $r -or -not (Test-CleanupFolderRule $r)) { continue }
         if ($r -match '^%WINDIR%\\(.+)$') { if ($Path -ieq "$WinDir\$($Matches[1])") { return $true }; continue }
         $in = $Parents
-        if ($r -match '^%LOCALAPPDATA%\\(.+)$') { $r = $Matches[1]; $in = @($Parents | Where-Object { $_ -match '\\AppData\\Local$' }) }
+        if ($r -match '^%(LOCALAPPDATA|USERPROFILE)%\\(.+)$') { $in = @(Get-UserParents $Parents $Matches[1]); $r = $Matches[2] }
         foreach ($p in $in) {
             $pre = $p.TrimEnd('\') + '\'
             if (-not $Path.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -308,7 +313,7 @@ function Find-ToolFolders {
         foreach ($r in @(Get-Prop $v 'folders' | Where-Object { $_ })) {
             if ($r -match '^%WINDIR%\\(.+)$') { $d = "$env:SystemRoot\$($Matches[1])"; if ([IO.Directory]::Exists($d)) { [pscustomobject]@{ Key = $v.key; Path = $d } }; continue }
             $in = $Parents
-            if ($r -match '^%LOCALAPPDATA%\\(.+)$') { $r = $Matches[1]; $in = @($Parents | Where-Object { $_ -match '\\AppData\\Local$' }) }
+            if ($r -match '^%(LOCALAPPDATA|USERPROFILE)%\\(.+)$') { $in = @(Get-UserParents $Parents $Matches[1]); $r = $Matches[2] }
             $ix = $r.LastIndexOf('\'); $sub = if ($ix -gt 0) { $r.Substring(0, $ix) } else { '' }; $leaf = $r.Substring($ix + 1)
             foreach ($p in $in) {
                 $dir = if ($sub) { "$p\$sub" } else { $p }
@@ -347,6 +352,11 @@ function Get-ToolRating {
     if ($active) { $sev = 'Medium'; $why.Add($(if ($Tool.Running) { 'running now' } else { 'installed' })) }
     elseif ($Tool.Files.Count) { $why.Add('downloaded, not installed'); if ($recent) { $sev = 'Medium' } }
     else { $why.Add('leftovers only: the tool itself is gone') }
+    if ($Tool.Kind -eq 'adware') {
+        # No way in, so never High. A folder of the user, a hidden task: that is how all of them work.
+        if ($recent) { $why.Add("arrived $($Tool.InstalledOn.ToString('yyyy-MM-dd'))") }
+        return [pscustomobject]@{ Severity = $(if ($Tool.Trusted) { 'Info' } else { $sev }); Why = $why -join ', '; Recent = [bool]$recent }
+    }
     if ($recent) { $why.Add("arrived $($Tool.InstalledOn.ToString('yyyy-MM-dd'))") }
     if ($Tool.Source -eq 'catalog') { if (-not ($recent -and $active)) { $sev = 'Low' } }
     elseif ($Tool.ViewerOnly -and -not $Tool.Renamed) { $sev = 'Low'; $why.Add('only its viewer: lets this PC look at others, not the other way round') }

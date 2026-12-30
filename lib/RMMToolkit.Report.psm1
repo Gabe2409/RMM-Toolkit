@@ -106,7 +106,7 @@ function Get-JobSummary {
     #>
     param($Results = @(), [int]$Days = 7, $Marks = @{})
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
-    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Removed = @(); Fixed = @(); Unfixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Sessions = @() }
+    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Removed = @(); Fixed = @(); Unfixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Sessions = @(); Bookmarks = @() }
     if (-not $all) { return $job }
     $from = ([datetime]$all[-1].Time).AddDays(-$Days)
     $all = @($all | Where-Object { [datetime]$_.Time -ge $from })
@@ -128,6 +128,7 @@ function Get-JobSummary {
         if ($r.Tool -eq 'Cleanup' -and -not $r.DryRun) { foreach ($t in @($r.Targets)) { $done[[string]$t] = [datetime]$r.Time } }
         if ($r.Tool -eq 'Undo') { foreach ($t in @($r.Targets)) { $done.Remove([string]$t) } }
     }
+    $job.Bookmarks = @($all | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun } | ForEach-Object { Get-Prop $_ 'Findings' } | Where-Object { $_ -and $_.Category -eq 'Bookmarks' } | ForEach-Object { [string]$_.Title } | Select-Object -Unique)
     $check = @{}
     foreach ($g in @($done.Keys | ForEach-Object { Get-ResultGroup $_ } | Select-Object -Unique)) {
         $end = @($done.Keys | Where-Object { (Get-ResultGroup $_) -eq $g } | ForEach-Object { $done[$_] } | Sort-Object)[-1]
@@ -152,8 +153,8 @@ function Get-JobSummary {
     # Remote tools: how each looked at its worst, and whether the last scan still has it
     $tools = [ordered]@{}; $here = @{}
     $see = {
-        param($s, $key, $name, $to, $since, $why, $severity, $trusted)
-        if (-not $tools.Contains($key) -or $rank[$severity] -lt $rank[$tools[$key].Severity]) { $tools[$key] = [pscustomobject]@{ Key = $key; Name = $name; To = $to; Since = $since; Why = $why; Severity = $severity; Trusted = $trusted; State = '' } }
+        param($s, $key, $name, $to, $since, $why, $severity, $trusted, $junk = $false)
+        if (-not $tools.Contains($key) -or $rank[$severity] -lt $rank[$tools[$key].Severity]) { $tools[$key] = [pscustomobject]@{ Key = $key; Name = $name; To = $to; Since = $since; Why = $why; Severity = $severity; Trusted = $trusted; Junk = $junk; State = '' } }
         $tools[$key].Trusted = $trusted
         if ($s -eq $job.Last) { $here[$key] = $severity }
     }
@@ -166,11 +167,11 @@ function Get-JobSummary {
         foreach ($t in @($s.Tools | Where-Object { $_ })) {
             $to = [string](Get-Prop $t 'Controller')
             if (-not $to) { $to = @(Get-Prop $s 'Connections' | Where-Object { $_ -and $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote } | Select-Object -Unique -First 2) -join ', ' }
-            & $see $s ([string]$t.Key) ([string]$t.Name) $to ([string](Get-Prop $t 'InstalledOn')) ([string](Get-Prop $t 'Why') -replace '(^|, )arrived \d{4}-\d\d-\d\d(?=,|$)' -replace '^, ') ([string]$t.Severity) ([bool]$t.Trusted)
+            & $see $s ([string]$t.Key) ([string]$t.Name) $to ([string](Get-Prop $t 'InstalledOn')) ([string](Get-Prop $t 'Why') -replace '(^|, )arrived \d{4}-\d\d-\d\d(?=,|$)' -replace '^, ') ([string]$t.Severity) ([bool]$t.Trusted) ($t.Key -like 'ad-*' -and [bool](Get-Prop $t 'Pick'))
         }
     }
     foreach ($k in ($done.Keys | Where-Object { $_ -notlike 'fix:*' -and -not $tools.Contains($_) -and ($_ -ne 'sc:*' -or -not @($tools.Keys -like 'sc:*').Count) })) {
-        $tools[$k] = [pscustomobject]@{ Key = $k; Name = $(if ($k -like 'sc:*') { 'ScreenConnect' } else { $k }); To = ''; Since = ''; Why = ''; Severity = 'Medium'; Trusted = $false; State = '' }
+        $tools[$k] = [pscustomobject]@{ Key = $k; Name = $(if ($k -like 'sc:*') { 'ScreenConnect' } else { $k }); To = ''; Since = ''; Why = ''; Severity = 'Medium'; Trusted = $false; Junk = $false; State = '' }
     }
     foreach ($t in $tools.Values) { $t.State = & $state $t.Key $here[$t.Key] $t.Trusted }
     $job.Tools = @($tools.Values | Sort-Object { $_.Trusted }, { $rank[$_.Severity] }, { $_.Key -notlike 'sc:*' }, Name)
@@ -185,7 +186,7 @@ function Get-JobSummary {
             $x = Get-FindingFix $f; $k = if ($x) { [string]$x.Id } else { "$($f.Category)|$($f.Title)" }
             if ($x -and $f.Category -ne 'Keep out') { $text[$k] = [string]$f.Title }
             if ($s -eq $job.Last) { $still[$k] = [string]$f.Severity }
-            if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Not checked', 'Virus scan' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
+            if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Adware', 'Not checked', 'Virus scan' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
             if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = ''; Here = $false; Unseen = $false; Raw = $f; Scan = $s } }
             $found[$k].Raw = $f; $found[$k].Scan = $s
         }
@@ -236,6 +237,22 @@ function Get-JobSummary {
     return $job
 }
 
+function Format-FixedList([string[]]$Titles) {
+    # Pure: what was put right, for the sheet. What came from a browser gets a line per program or extension by name; sites only a number.
+    $sites = 0; $quiet = @{}
+    foreach ($t in $Titles) {
+        if ($t -match '^(.+?) lets this site send notifications: ') { $sites++ }
+        elseif ($t -match '^(.+?) lets every site ask to send notifications') { $quiet[$Matches[1]] = $true }
+        elseif ($t -match '^(\w[\w ]*?) extension (?:from outside the store|known to be malicious|added recently|shows its own page in every new tab|sends every search to \S+|sets the start page to \S+): (.+)$') { "$($Matches[1]) extension removed: $($Matches[2])" }
+        elseif ($t -match '^(\w[\w ]*?) searches with (.+)$') { "Hijacked search in $($Matches[1]) removed: $($Matches[2])" }
+        elseif ($t -match '^(\w[\w ]*?) (?:opens at start:|has the start page) (.+)$') { "Start page in $($Matches[1]) removed: $($Matches[2])" }
+        elseif ($t -match '^(\w[\w ]*?) still hijacked after the cleaning\? .+ (\(.+\))$') { "$($Matches[1]) started afresh, with bookmarks and saved passwords $($Matches[2])" }
+        else { $t }
+    }
+    if ($sites) { "$sites pop-up site$(if ($sites -ne 1) { 's' }) removed" }
+    if ($quiet.Count) { "Website notifications turned off in $(@($quiet.Keys | Sort-Object) -join ' and ')" }
+}
+
 function Get-JobTodo {
     # Pure. What is still to do for a job from Get-JobSummary: Us (the technician) and Them (the customer), most urgent first.
     param([Parameter(Mandatory)]$Job, [string[]]$ReportTo = @())
@@ -243,11 +260,14 @@ function Get-JobTodo {
     $some = { param($items) (@($items | Select-Object -First 4) + @(if (@($items).Count -gt 4) { "$(@($items).Count - 4) more" })) -join ', ' }
     $of = { param($states, $severity) @($Job.Tools | Where-Object { $_.State -in $states -and $_.Severity -in $severity } | ForEach-Object { $_.Name } | Select-Object -Unique) }
     if (-not $Job.Scan) { return [pscustomobject]@{ Us = @('Scan this PC.'); Them = @() } }
-    $bad = & $of @('Still there', 'Came back', 'Not fully gone') 'High'; $ask = @(& $of @('Still there', 'Came back', 'Not fully gone') 'Medium' | Where-Object { $bad -notcontains $_ })
+    $junk = @($Job.Tools | Where-Object { $_.Junk -and $_.State -in 'Still there', 'Came back', 'Not fully gone' } | ForEach-Object { $_.Name } | Select-Object -Unique)
+    $wayIn = [bool]@($Job.Tools | Where-Object { $_.State -in 'Removed', 'Removed, not checked yet', 'Not fully gone' -and (Test-WayIn $_.Key) }).Count
+    $bad = & $of @('Still there', 'Came back', 'Not fully gone') 'High'; $ask = @(& $of @('Still there', 'Came back', 'Not fully gone') 'Medium' | Where-Object { $bad -notcontains $_ -and $junk -notcontains $_ })
     if ($bad) { $us.Add("Take the PC offline and remove $(& $some $bad).") }
+    if ($junk) { $us.Add("Remove $(& $some $junk).") }
     if ($ask -and -not $Job.Removed) { $us.Add("Ask whether $(& $some $ask) $(if ($ask.Count -eq 1) { 'is' } else { 'are' }) wanted. Remove what nobody knows.") }
-    if (($Job.Removed -or $Job.Fixed) -and -not $Job.Checked) { $us.Add($(if ($Job.Removed) { 'Restart while still offline, then verify.' } else { 'Restart, then verify.' })) }
-    elseif (($Job.Removed -or $Job.Fixed) -and -not $Job.CleanAfter) { $us.Add('Scan once more before the PC goes back online.') }
+    if (($Job.Removed -or $Job.Fixed) -and -not $Job.Checked) { $us.Add($(if ($wayIn) { 'Restart while still offline, then verify.' } elseif ($Job.Removed) { 'Verify the removal.' } else { 'Restart, then verify.' })) }
+    elseif (($Job.Removed -or $Job.Fixed) -and -not $Job.CleanAfter) { $us.Add("Scan once more$(if ($wayIn) { ' before the PC goes back online' }).") }
     $all = @($Job.Last.Findings | Where-Object { $_ -and $_.Severity -eq 'High' })
     foreach ($x in ($all | Where-Object { $_.Category -eq 'Known attack' -and $_.Title -like 'Traces of*' } | Select-Object -First 1)) { $us.Add(([string](Get-Prop $x 'Detail') -replace ' Found: .*$', '')) }
     if (@($all | Where-Object { $_.Category -eq 'Device management' }).Count) { $us.Add('An unknown server manages this PC: disconnect it under Settings > Accounts > Access work or school.') }
@@ -255,15 +275,19 @@ function Get-JobTodo {
     $has = { param($category) [bool]@($Job.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -in $category }).Count }
     $pin = [bool]@($Job.Findings | Where-Object { $_.Title -like 'Fake Windows question*' }).Count
     $stolen = [bool]@($Job.Findings | Where-Object { $_.Severity -eq 'High' -and $_.Category -eq 'Snooping' -and $_.Title -notlike 'Fake Windows question*' }).Count; $bait = & $has @('Typed command')
+    $ext = @(Format-FixedList $Job.Fixed | Where-Object { $_ -match '^\w[\w ]* extension removed: (.+?)( \([^()]*\))?$' } | ForEach-Object { $Matches[1] } | Select-Object -Unique)
     if ($Job.SomeoneIn) { $them.Add('Email account first: set a new password from another device and turn on two-step verification.') }
     if ($pin) { $them.Add('Change the Windows PIN and password, here and wherever else you use them: a fake Windows question asked for them.') }
     if ($stolen) { $them.Add('Saved passwords were read or copied: change every one of them, banking first.') }
     elseif ($bait) { $them.Add('Treat passwords saved in the browser as stolen: somebody was tricked into running a command.') }
+    elseif (& $has @('Browser')) { $them.Add('Change the passwords saved in the browser, banking first: an extension could read them.') }
     elseif ($Job.SomeoneIn) { $them.Add('Change the passwords for banking and for every site used on this PC lately.') }
     if ($Job.SomeoneIn) {
         $them.Add("$(if ($Job.Since) { "Check bank and card statements since $($Job.Since). " })Call the bank if you were signed in there, paid something or gave card details.")
         if ($ReportTo) { $them.Add("Report it: $($ReportTo -join '; ')") }
     }
+    foreach ($b in $Job.Bookmarks) { $them.Add("Bookmarks of $b are on the desktop: in Chrome or Edge, open the bookmarks page, then Import.") }
+    if ($ext) { $them.Add("Signed in to the browser on other devices? Remove there, too: $(& $some $ext).") }
     [pscustomobject]@{ Us = $us.ToArray(); Them = $them.ToArray() }
 }
 
@@ -282,6 +306,10 @@ function New-JobReport {
     $e = { param($t, $max = 120) [Net.WebUtility]::HtmlEncode((& $cut $t $max)) }
     $some = { param($items) $a = @($items | Select-Object -First 4); if (@($items).Count -gt 4) { $a += "$(@($items).Count - 4) more" }; if ($a.Count -le 1) { "$a" } else { "$(($a | Select-Object -SkipLast 1) -join ', ') and $($a[-1])" } }
 
+    $junk = @($j.Tools | Where-Object { $_.Junk -and $_.State -in 'Still there', 'Came back' } | ForEach-Object { $_.Name } | Select-Object -Unique)
+    # Nobody was let in: then the sheet doesn't talk about remote access
+    $only = -not $j.SomeoneIn -and -not @($j.Tools | Where-Object { -not $_.Trusted -and (Test-WayIn $_.Key) }).Count -and [bool]@($j.Tools | Where-Object { $_.Key -like 'ad-*' }).Count
+    $name = if ($only) { 'Unwanted software removal' } else { 'Remote access removal' }
     # The answer first
     $bad = 'Open', 'Came back', 'Not fully gone'
     $serious = @($j.Findings | Where-Object { $_.Severity -eq 'High' -and $_.State -in $bad }); $openHigh = $serious.Count
@@ -291,11 +319,12 @@ function New-JobReport {
     $color, $head, $lead = if (-not $j.Scan) { 'grey', 'Not checked yet', 'No scan has been done on this PC.' }
         elseif ($j.Removed -and $left) { 'red', 'Partly cleaned up', "Still there: $(& $some $left)." }
         elseif ($j.Removed -and @($j.Tools | Where-Object { $_.State -eq 'Not fully gone' })) { 'amber', 'Removed, but something is left', "The check afterwards still found $(if ($j.Left) { Format-Few $j.Left 1 } else { 'something' })." }
-        elseif ($j.Removed -and -not $j.Checked) { 'amber', 'Removed, final check still to come', 'Restart and verify to be sure.' }
-        elseif ($j.Removed -and $others) { 'amber', 'Remote access removed, other findings open', "$($others.Count) finding$(if ($others.Count -ne 1) { 's' }) still open." }
+        elseif ($j.Removed -and -not $j.Checked) { 'amber', 'Removed, final check still to come', "$(if ($only) { 'Verify' } else { 'Restart and verify' }) to be sure." }
+        elseif ($j.Removed -and $others) { 'amber', "$(if ($only) { 'Removed' } else { 'Remote access removed' }), other findings open", "$($others.Count) finding$(if ($others.Count -ne 1) { 's' }) still open." }
         elseif ($j.Removed) { 'green', 'Cleaned up and checked', 'The check afterwards found nothing left.' }
         elseif ($j.SomeoneIn -and ($j.Open -or $openHigh)) { 'red', 'Unwanted remote access found', $(if ($in) { "Someone else can see and control this PC through $(& $some $in)." } else { 'Settings on this PC let someone else in, or hide that they were there.' }) }
         elseif ($openHigh) { 'red', 'Serious findings', "No unwanted remote tool, but $openHigh serious finding$(if ($openHigh -ne 1) { 's' }) to deal with." }
+        elseif ($junk) { 'amber', 'Unwanted software found', "To be removed: $(& $some $junk)." }
         elseif ($j.Open) { 'amber', 'Check with the customer', "Does the customer use $(& $some $j.Open)?" }
         elseif ($j.Unfixed) { 'amber', 'Not everything could be put right', "Still open: $(& $some $j.Unfixed)." }
         elseif ($j.Fixed) { 'green', 'Settings put right', 'No unwanted remote access was found. Some settings had been changed and are back to normal.' }
@@ -304,7 +333,7 @@ function New-JobReport {
 
     $us = [string](Get-Prop $Company 'name'); $contact = @('phone', 'email', 'website' | ForEach-Object { Get-Prop $Company $_ } | Where-Object { $_ })
     $h = [System.Collections.Generic.List[string]]::new()
-    $h.Add("<header><div><h1>Remote access removal</h1><p class='soft'><b>$(& $e $Computer 60)</b>$(if (Get-Prop $j.Last 'About') { ", $(& $e $j.Last.About 110)" })<br>$($Now.ToString('MMMM d, yyyy, h:mm tt', $en))</p></div>")
+    $h.Add("<header><div><h1>$name</h1><p class='soft'><b>$(& $e $Computer 60)</b>$(if (Get-Prop $j.Last 'About') { ", $(& $e $j.Last.About 110)" })<br>$($Now.ToString('MMMM d, yyyy, h:mm tt', $en))</p></div>")
     $h.Add("<div class='us'>$(if ($us) { "<b>$(& $e $us 60)</b><br>" })$(& $e ($contact -join '  |  ') 110)</div></header>")
     $h.Add("<div class='box $color'><strong>$(& $e $head)</strong><p>$(& $e $lead 210)</p></div>")
     # A section with one line per thing. Several clients of the same tool share a line; a long list ends with how many more there are.
@@ -318,7 +347,7 @@ function New-JobReport {
     }
     $named = { param($states) $j.Tools | Where-Object { $_.State -in $states } | ForEach-Object { $_.Name } }
     & $list 'Removed' 'yes' (& $named @('Removed', 'Removed, not checked yet'))
-    & $list 'Problems fixed' 'yes' $j.Fixed 8
+    & $list 'Problems fixed' 'yes' (Format-FixedList $j.Fixed) 8
     & $list 'Blocked from being installed again' 'yes' ($j.Blocked -replace ' / .*$')
     $open = @(@(& $named 'Came back' | ForEach-Object { "$_ came back" }) + @(& $named 'Not fully gone' | ForEach-Object { "$_ is not fully gone" }) + @($j.Tools | Where-Object { $_.State -eq 'Still there' -and $_.Severity -eq 'High' } | ForEach-Object { $_.Name }) + @($j.Left) + $others | Where-Object { $_ })
     & $list 'Still open' 'no' $open 6
@@ -346,7 +375,7 @@ footer{margin-top:20px;border-top:1px solid #dce1ea;padding-top:6px;font-size:11
     $js = 'document.querySelector("button").onclick=function(){print()}'
     $sha = [Security.Cryptography.SHA256]::Create(); $hash = try { [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($js))) } finally { $sha.Dispose() }
     return (@('<!DOCTYPE html>', '<html lang="en"><head><meta charset="utf-8">', "<meta http-equiv=`"Content-Security-Policy`" content=`"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-$hash'`">",
-        "<title>Remote access removal, $(& $e $Computer 60), $($Now.ToString('yyyy-MM-dd'))</title><style>$css</style></head><body>", '<div class="bar"><button type="button">Print or save as PDF</button></div><div class="page">') +
+        "<title>$name, $(& $e $Computer 60), $($Now.ToString('yyyy-MM-dd'))</title><style>$css</style></head><body>", '<div class="bar"><button type="button">Print or save as PDF</button></div><div class="page">') +
         $h.ToArray() + @('</div>', "<script>$js</script>", '</body></html>')) -join "`r`n"
 }
 

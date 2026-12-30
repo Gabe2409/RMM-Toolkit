@@ -30,6 +30,8 @@ $script:TraceKinds = [ordered]@{
     'Link handler'        = 'link handler'
     'File type'           = 'file type'
     'App path'            = 'app path'
+    'Browser entry'       = 'entry in the list of browsers'
+    'Default app'         = 'entry in the list of default apps'
     'Component'           = 'component registration'
     'Event source'        = 'event-log source'
     'Settings'            = 'settings key'
@@ -203,6 +205,15 @@ function Get-SystemTraces {
     foreach ($sid in (Get-UserHiveSids)) {
         foreach ($n in (Get-RegSubKeyNames HKU "$sid\SOFTWARE\$cv\App Paths")) { $v = Get-RegValues HKU "$sid\SOFTWARE\$cv\App Paths\$n"; if ($v -and $v['']) { New-Trace 'App path' $n (ConvertTo-ProgramPath ([string]$v[''])) "HKEY_USERS\$sid\SOFTWARE\$cv\App Paths\$n" } }
     }
+    # What a browser registers to be offered as the default one. The second list points to the first.
+    foreach ($r in @(,@('HKLM', 'SOFTWARE', "$lm\SOFTWARE")) + @(,@('HKLM', 'SOFTWARE\WOW6432Node', "$lm\SOFTWARE\WOW6432Node")) + @(foreach ($sid in (Get-UserHiveSids)) { ,@('HKU', "$sid\SOFTWARE", "HKEY_USERS\$sid\SOFTWARE") })) {
+        foreach ($n in (Get-RegSubKeyNames $r[0] "$($r[1])\Clients\StartMenuInternet")) {
+            $v = Get-RegValues $r[0] "$($r[1])\Clients\StartMenuInternet\$n\shell\open\command"
+            if ($v -and $v['']) { New-Trace 'Browser entry' $n (ConvertTo-ProgramPath ([string]$v[''])) "$($r[2])\Clients\StartMenuInternet\$n" }
+        }
+        $v = Get-RegValues $r[0] "$($r[1])\RegisteredApplications"
+        foreach ($n in @(if ($v) { $v.Keys })) { if ([string]$v[$n] -match '\\StartMenuInternet\\([^\\]+)\\') { New-Trace 'Default app' $n '' "$($r[2])\RegisteredApplications" $n $Matches[1] } }
+    }
     foreach ($p in 'Credential Providers', 'Credential Provider Filters', 'PLAP Providers') {
         foreach ($id in (Get-RegSubKeyNames HKLM "SOFTWARE\$cv\Authentication\$p")) {
             $label = Get-RegValues HKLM "SOFTWARE\$cv\Authentication\$p\$id"
@@ -252,6 +263,7 @@ function Test-TraceKeyRemovable {
     if ($Key -match '[\r\n]' -or $Key.EndsWith('\')) { return $false }
     if ($Key -match "$lm$cv\\Authentication\\(Credential Providers|Credential Provider Filters|PLAP Providers)\\$guid$") { return $true }
     if ($Key -match "^(HKEY_LOCAL_MACHINE|HKEY_USERS\\$sid)\\$cv\\App Paths\\[^\\]+$") { return $true }
+    if ($Key -match "^(HKEY_LOCAL_MACHINE|HKEY_USERS\\$sid)\\SOFTWARE\\(WOW6432Node\\)?Clients\\StartMenuInternet\\[^\\]+$") { return $true }
     if ($Key -match "${lm}SYSTEM\\CurrentControlSet\\Services\\EventLog\\[^\\]+\\[^\\]+$") { return $true }
     if ($Key -match "${lm}SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\(Network|Minimal)\\[^\\{]+$") { return $true }
     if ($Key -match '^(HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes|HKEY_USERS\\S-1-[\d-]+(\.rmmtk)?_Classes)\\(.+)$') {
@@ -323,16 +335,16 @@ function Select-Traces {
     #>
     param([AllowEmptyCollection()][object[]]$Traces = @(), [Parameter(Mandatory)][scriptblock]$Owns)
     $mine = [System.Collections.Generic.List[object]]::new(); $rest = [System.Collections.Generic.List[object]]::new()
-    $ids = @{}; $progs = @{}; $infs = @{}
+    $ids = @{}; $progs = @{}; $infs = @{}; $apps = @{}
     foreach ($t in $Traces) {
         if (-not (& $Owns $t)) { $rest.Add($t); continue }
         $mine.Add($t)
-        switch ($t.Kind) { 'Component' { $ids[$t.Name] = $true } 'Sign-in add-on' { if ($t.Detail) { $ids[$t.Detail] = $true } } 'Link handler' { $progs[$t.Name] = $true } 'Driver package' { $infs[$t.Value] = $true } }
+        switch ($t.Kind) { 'Component' { $ids[$t.Name] = $true } 'Sign-in add-on' { if ($t.Detail) { $ids[$t.Detail] = $true } } 'Link handler' { $progs[$t.Name] = $true } 'Browser entry' { $apps[$t.Name] = $true } 'Driver package' { $infs[$t.Value] = $true } }
     }
     foreach ($t in $rest) { if ($t.Kind -eq 'Link handler' -and $t.Detail -and $ids.ContainsKey($t.Detail)) { $mine.Add($t); $progs[$t.Name] = $true } }
     foreach ($t in $rest) {
         if (-not $t.Detail) { continue }
-        if (($t.Kind -eq 'File type' -and -not $t.Path -and $progs.ContainsKey($t.Detail)) -or ($t.Kind -eq 'Driver' -and $infs.ContainsKey($t.Detail)) -or ($t.Kind -eq 'Component' -and $ids.ContainsKey($t.Name))) { $mine.Add($t) }
+        if (($t.Kind -eq 'Default app' -and $apps.ContainsKey($t.Detail)) -or ($t.Kind -eq 'File type' -and -not $t.Path -and $progs.ContainsKey($t.Detail)) -or ($t.Kind -eq 'Driver' -and $infs.ContainsKey($t.Detail)) -or ($t.Kind -eq 'Component' -and $ids.ContainsKey($t.Name))) { $mine.Add($t) }
     }
     $order = @($script:TraceKinds.Keys)
     $mine | Sort-Object { $order.IndexOf($_.Kind) }, Name, Key, Value
@@ -413,7 +425,7 @@ function Test-TracePresent {
         'System file'         { return [IO.File]::Exists($Trace.Path) }
         'Driver package'      { return [IO.File]::Exists($Trace.Path) }
         'Antivirus exclusion' { return @(Get-ExclusionTraces | Where-Object { $_.Name -eq $Trace.Name -and $_.Value -eq $Trace.Value }).Count -gt 0 }
-        'Firewall rule'       { $h = & $split $Trace.Key; $v = Get-RegValues $h[0] $h[1]; return $null -ne $v -and $v.ContainsKey($Trace.Value) }
+        { $_ -in 'Firewall rule', 'Default app' } { $h = & $split $Trace.Key; $v = Get-RegValues $h[0] $h[1]; return $null -ne $v -and $v.ContainsKey($Trace.Value) }
         default               { $h = & $split $Trace.Key; return $null -ne (Get-RegValues $h[0] $h[1]) }
     }
 }

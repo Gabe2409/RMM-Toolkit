@@ -65,7 +65,7 @@ jobs:
   false-alarms:
     name: false-alarms-${{ matrix.set }}
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

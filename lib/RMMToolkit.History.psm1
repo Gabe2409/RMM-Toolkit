@@ -129,7 +129,7 @@ function Get-RunVerdicts {
         $v = if ($byFile) { $byFile } else { $byName }
         if ($v) {
             $renamed = $byFile -and -not $byName -and -not (Find-RmmVendor -Signatures ([pscustomobject]@{ vendors = @($byFile) }) -Text ($r.Name -replace '[_\-.]', ' ') -Field names)
-            if ($Trusted -contains $v.key) { continue }
+            if ($Trusted -contains $v.key -or (Get-Prop $v 'kind') -eq 'adware') { continue }
             if ($there -or $Present -contains $v.key) { if ($r.Time) { & $say '' '' '' $r.Name 'Remote tool run' $v.name -Key:$renamed }; continue }
             if ($renamed) { & $say 'High' 'Ran earlier' "$($v.name) was run under another name$($when): $($r.Name)" "$rest. Ask the customer who was on the PC then." 'Remote tool run' $v.name -Key }
             elseif ($r.Time) { & $say 'Low' 'Ran earlier' "$($v.name) was run$when and is no longer on this PC" "$($r.Name); $rest. Ask the customer who helped them then." 'Remote tool run' $v.name -Key }
@@ -165,7 +165,7 @@ function Compare-WithEarlierScan {
     foreach ($f in $Findings) { $f | Add-Member -NotePropertyMembers @{ Fresh = $false; Told = $false } -Force }
     if (-not $Earlier) { return }
     $before = if ($Earlier.PSObject.Properties['Parts']) { @($Earlier.Parts) } else { @('Files', 'Browser') }
-    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
+    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = 'Browser', 'Last resort' }
     $apart = @('Not checked', 'Keep out') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
     $scan = [pscustomobject]@{ Time = Get-Date; Days = $Days; Parts = $Parts }
     $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category -or -not (Test-LookedFor $f $Earlier $scan)) { 'Info' } else { $f.Severity }) } }

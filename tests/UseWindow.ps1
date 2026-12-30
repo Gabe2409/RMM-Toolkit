@@ -134,7 +134,7 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps, [string]$More = ''
         }
         $win = if ($script:fromInside) { New-Object Rmmtk.Far $talk } else { $frame }
         # One element by its name in the layout, or by what is written on it
-        $part  = { param($value, $how = 'id') $e = $win.Find($how, $value); if (-not $e) { & $show; throw "the window has no $value" }; $e }
+        $part  = { param($value, $how = 'id') $e = $null; for ($k = 0; $k -lt 10 -and -not $e; $k++) { if ($k) { Start-Sleep -Milliseconds 500 }; $e = $win.Find($how, $value) }; if (-not $e) { & $show; throw "the window has no $value" }; $e }
         $text  = { param($name) $e = $win.Find('id', $name); if ($e) { $e.Name } else { '' } }
         $click = { param($name) (& $part $name).Press() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }

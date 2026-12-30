@@ -189,15 +189,27 @@ function Get-DnsAdapters {
 # ---------------------------------------------------------------------------
 
 $script:BrowserPolicies = [ordered]@{ 'Google\Chrome' = 'Chrome'; 'Microsoft\Edge' = 'Edge'; 'BraveSoftware\Brave' = 'Brave'; 'Vivaldi' = 'Vivaldi' }
-$script:BrowserValues = [ordered]@{ HomepageLocation = 'start page'; NewTabPageLocation = 'new tab page'; DefaultSearchProviderSearchURL = 'search engine'; ProxyServer = 'proxy'; ProxyPacUrl = 'proxy script'; ProxySettings = 'proxy' }
+$script:BrowserValues = [ordered]@{ HomepageLocation = 'start page'; NewTabPageLocation = 'new tab page'; DefaultSearchProviderSearchURL = 'search engine'; ProxyServer = 'proxy'; ProxyPacUrl = 'proxy script'; ProxySettings = 'proxy'; CloudManagementEnrollmentToken = 'manager on the internet' }
+# What belongs to one of them and goes with it. Whatever stays keeps the browser saying "managed by your organization".
+$script:BrowserMore = @{ HomepageLocation = '^HomepageIsNewTabPage$'; DefaultSearchProviderSearchURL = '^DefaultSearchProvider'; ProxyServer = '^Proxy'; ProxyPacUrl = '^Proxy' }
+
+$script:BadExtensions = $null
+function Get-BadExtensions {
+    # config\bad-extensions.txt: id -> takes passwords?
+    if ($null -eq $script:BadExtensions) {
+        $h = @{}; foreach ($l in [IO.File]::ReadAllLines([IO.Path]::Combine($PSScriptRoot, '..', 'config', 'bad-extensions.txt'))) { if ($l -match '^([a-p]{32})(\tp)?$') { $h[$Matches[1]] = $l.Length -gt 32 } }
+        $script:BadExtensions = $h
+    }
+    return $script:BadExtensions
+}
 
 function Get-BrowserPolicyFindings {
     <#
         Pure except for -Read, which returns the values of a key. An extension
         forced by policy can't be removed by the user and sees every page.
     #>
-    param([scriptblock]$Read, [string]$Hive, [string]$Prefix = '', [string]$User = 'all users', [bool]$Managed)
-    $sev = if ($Managed) { 'Info' } else { 'Medium' }
+    param([scriptblock]$Read, [string]$Hive, [string]$Prefix = '', [string]$User = 'all users', [bool]$Managed, [scriptblock]$Keys = { })
+    $sev = if ($Managed) { 'Info' } else { 'Medium' }; $bad = Get-BadExtensions
     # Firefox has its own names for the same things
     foreach ($x in @('Extensions\Install', '', 'installs an extension by itself'), @('Homepage', 'URL', 'has a fixed start page')) {
         $key = "${Prefix}SOFTWARE\Policies\Mozilla\Firefox\$($x[0])"; $v = & $Read $Hive $key
@@ -215,15 +227,28 @@ function Get-BrowserPolicyFindings {
             foreach ($n in $v.Keys) {
                 $id = ([string]$v[$n] -split ';')[0]
                 New-SettingFinding $sev 'Browser' "$name is forced to keep an extension: $id ($User)" "Look it up: https://chromewebstore.google.com/detail/$id. The user can't remove it. $(if ($Managed) { 'Set by this company.' } else { 'Only companies do this; on a home PC it is a sign of adware or spyware.' })" `
-                    $(if (-not $Managed) { New-Fix -Kind 'Registry' -Target "$Hive\$key\ExtensionInstallForcelist\$n" -Value ([string]$v[$n]) -Text 'Stop forcing it; the browser then removes it' -Data @{ Changes = @(@{ Hive = $Hive; Path = "$key\ExtensionInstallForcelist"; Name = $n; To = $null }) } })
+                    $(if (-not $Managed) { New-Fix -Kind 'Registry' -Target "$Hive\$key\ExtensionInstallForcelist\$n" -Value ([string]$v[$n]) -Text 'Stop forcing it; the browser then removes it' -Data @{ Changes = @(@{ Hive = $Hive; Path = "$key\ExtensionInstallForcelist"; Name = $n; To = $null }) } -On:$bad.ContainsKey($id) })
             }
+        }
+        # The newer way to do the same
+        foreach ($id in @(& $Keys $Hive "$key\ExtensionSettings")) {
+            $v = & $Read $Hive "$key\ExtensionSettings\$id"
+            if ($Managed -or $id -notmatch '^[a-p]{32}$' -or -not $v -or $v['installation_mode'] -notin 'force_installed', 'normal_installed') { continue }
+            New-SettingFinding $sev 'Browser' "$name is forced to keep an extension: $id ($User)" "Look it up: https://chromewebstore.google.com/detail/$id. The user can't remove it. Only companies do this; on a home PC it is a sign of adware or spyware." `
+                (New-Fix -Kind 'Registry' -Target "$Hive\$key\ExtensionSettings\$id" -Value ([string]$v['installation_mode']) -Text 'Stop forcing it; the browser then removes it' -Data @{ Changes = @(foreach ($n in $v.Keys) { @{ Hive = $Hive; Path = "$key\ExtensionSettings\$id"; Name = $n; To = $null } }) } -On:$bad.ContainsKey($id))
+        }
+        # Pages it opens at every start
+        $v = & $Read $Hive "$key\RestoreOnStartupURLs"
+        if ($v -and -not $Managed) {
+            New-SettingFinding $sev 'Browser' "$name always opens these pages: $(@($v.Values) -join ', ') ($User)" 'Set as a policy, so the user cannot change it back. Unusual on a home PC.' `
+                (New-Fix -Kind 'Registry' -Target "$Hive\$key\RestoreOnStartupURLs" -Value (@($v.Values) -join ' ') -Text 'Let the user choose again' -Data @{ Changes = @(foreach ($n in $v.Keys) { @{ Hive = $Hive; Path = "$key\RestoreOnStartupURLs"; Name = $n; To = $null } }) + @(@{ Hive = $Hive; Path = $key; Name = 'RestoreOnStartup'; To = $null }) })
         }
         $v = & $Read $Hive $key
         if ($v -and -not $Managed) {
             foreach ($n in $script:BrowserValues.Keys) {
                 if (-not $v[$n]) { continue }
                 New-SettingFinding $sev 'Browser' "$name has a fixed $($script:BrowserValues[$n]): $($v[$n]) ($User)" 'Set as a policy, so the user cannot change it back. Unusual on a home PC.' `
-                    (New-Fix -Kind 'Registry' -Target "$Hive\$key\$n" -Value ([string]$v[$n]) -Text 'Let the user choose again' -Data @{ Changes = @(@{ Hive = $Hive; Path = $key; Name = $n; To = $null }) })
+                    (New-Fix -Kind 'Registry' -Target "$Hive\$key\$n" -Value ([string]$v[$n]) -Text 'Let the user choose again' -Data @{ Changes = @(foreach ($x in $v.Keys) { if ($x -eq $n -or ($script:BrowserMore[$n] -and $x -match $script:BrowserMore[$n])) { @{ Hive = $Hive; Path = $key; Name = $x; To = $null } } }) })
             }
         }
     }
@@ -313,7 +338,7 @@ function Get-SettingFindings {
     # All of the above for this PC and every user. Needs RMMToolkit.Hidden.psm1.
     param($Watchlist)
     $managed = Test-ManagedPC -Watchlist $Watchlist
-    $read = { param($h, $p) Get-RegValues $h $p }
+    $read = { param($h, $p) Get-RegValues $h $p }; $keys = { param($h, $p) Get-RegSubKeyNames $h $p }
     $hosts = Get-HostsPath
     if ($hosts -notlike "$env:SystemRoot\*") {
         New-SettingFinding 'High' 'Internet settings' "Windows uses a hosts file in an unusual place: $hosts" 'It decides where website names lead. Malware moves it to hide its own version.' `
@@ -324,13 +349,13 @@ function Get-SettingFindings {
     $fw = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName FirewallProduct -ErrorAction SilentlyContinue | ForEach-Object { $_.displayName })[0]
     Get-ProtectionFindings -Read $read -Managed $managed -OtherFirewall $fw
     $inet = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings'
-    Get-BrowserPolicyFindings -Read $read -Hive HKLM -Managed $managed
+    Get-BrowserPolicyFindings -Read $read -Keys $keys -Hive HKLM -Managed $managed
     Get-LockoutFindings -Read $read -Hive HKLM -Managed $managed
     Get-BlockRuleFindings -Managed $managed
     foreach ($sid in (Get-UserHiveSids)) {
         $user = Get-SidUser $sid
         Get-ProxyFindings -Values (Get-RegValues HKU "$sid\$inet") -Hive HKU -Path "$sid\$inet" -User $user
-        Get-BrowserPolicyFindings -Read $read -Hive HKU -Prefix "$sid\" -User $user -Managed $managed
+        Get-BrowserPolicyFindings -Read $read -Keys $keys -Hive HKU -Prefix "$sid\" -User $user -Managed $managed
         Get-LockoutFindings -Read $read -Hive HKU -Prefix "$sid\" -User $user -Managed $managed
     }
 }
@@ -493,7 +518,7 @@ function Get-FixCandidates {
     foreach ($x in $d['Settings']) { & $give $x.Fix $x.Title }
     foreach ($x in $d['Drivers']) { & $give $x.Fix $x.Title }
     foreach ($x in $d['Hidden']) { & $give (New-HiddenStartFix $x) (Get-HiddenStartTitle $x) }
-    foreach ($x in $d['Browser']) { & $give $(if ($x.Kind -eq 'notifications') { New-NotifyFix $x } else { New-ExtensionFix $x }) "$($x.Browser) $(if ($x.Kind -eq 'notifications') { 'notifications from' } else { 'extension' }) $($x.Name) ($($x.User))" }
+    foreach ($x in $d['Browser']) { & $give (Get-BrowserFix $x) (Get-BrowserTitle $x) }
     $def = @($d['Defender'])[0]
     if ($def) {
         foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension') { foreach ($n in $def.$k) { & $give (New-ExclusionFix $k $n) "Defender is told to ignore: $n" } }

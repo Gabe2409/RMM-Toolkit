@@ -59,7 +59,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Tools', 'Traces', 'Browser', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so evidence and reports are still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -131,6 +131,7 @@ if (-not $targets.Count) {
     exit 14
 }
 $names = ($targets | ForEach-Object { $vendors[$_].name }) -join ', '
+$wayIn = [bool]@($targets | Where-Object { Test-WayIn $_ }); $off = if ($wayIn) { ' while still offline' } else { '' }      # adware is removed online
 
 function Get-Left($Found, $Known = @()) {
     # One line per thing that is still there. $Known: the tools as they were before, so their own folders are still recognised.
@@ -153,7 +154,7 @@ if ($VerifyOnly) {
     $bad = [bool]($rem -or $gap)
     Write-ToolkitResult -Folder $out -Tool Verify -ExitCode ([int]$bad) -Verdict $(if ($rem) { 'Red' } elseif ($gap) { 'Amber' } else { 'Green' }) -Targets $targets `
         -Findings (@($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
-        -NextStep $(if ($rem) { 'Items remain: run the removal again while offline, reboot, then verify.' } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { "Clean: $names gone. Scan once more, then reconnect the network." }) `
+        -NextStep $(if ($rem) { "Items remain: run the removal again$(if ($wayIn) { ' while offline' }), reboot, then verify." } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { "Clean: $names gone. Scan once more$(if ($wayIn) { ', then reconnect the network' })." }) `
         -NextAction $(if ($rem) { 'Cleanup' } elseif ($gap) { 'Verify' } else { 'Triage' }) -SummaryPath (Join-Path $out 'verification.txt')
     Update-ImprovementFile -OutputRoot $OutputRoot
     exit ([int]$bad)
@@ -176,7 +177,8 @@ $todo | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evid 'state-before.jso
 $keys = @(foreach ($t in $todo) { $t.Services | ForEach-Object { "HKLM\SYSTEM\CurrentControlSet\Services\$($_.Name)" }; $t.Uninstall | ForEach-Object { $_.RegistryPath }; $t.RunKeys | ForEach-Object { $_.Location -replace '^HKLM:', 'HKLM' -replace '^Registry::', '' } })
 [void](Save-RegistryEvidence $keys)
 try { Get-RemoteSessions -Since (Get-Date).AddDays(-365) | Export-Csv (Join-Path $evid 'sessions.csv') -NoTypeInformation -Encoding UTF8 } catch { Write-TriageLog "Session history not saved: $($_.Exception.Message)" -Level WARN }
-Save-FolderEvidence -Folders @($todo | ForEach-Object { $_.Folders }) -SkipArchive:$SkipEvidenceArchive
+# Not of a rogue browser: that would be the customer's passwords and cookies
+Save-FolderEvidence -Folders @($todo | Where-Object { $_.Kind -ne 'adware' } | ForEach-Object { $_.Folders }) -SkipArchive:$SkipEvidenceArchive
 # Read before anything is removed: afterwards it is harder to tell whose they were
 $mine = @{}
 foreach ($k in $targets) { $mine[$k] = @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool ($todo | Where-Object { $_.Key -eq $k } | Select-Object -First 1)) }
@@ -191,9 +193,18 @@ Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_
 foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      # before its programs end, so that no task starts them again
 foreach ($t in $todo) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
 
+# The customer's bookmarks out of a rogue browser. Without them it stays.
+$keep = @{}; $saved = @{}
+foreach ($t in $todo) {
+    if ($t.Kind -ne 'adware' -or -not @(Get-ProfileFiles $t.Folders 'Bookmarks').Count -or -not (Approve-Step $t.Name "Save its bookmarks to the customer's desktop")) { continue }
+    try { foreach ($f in @(Export-Bookmarks -Folders $t.Folders -Name $t.Name)) { Add-Action 'Bookmarks' $f 'Saved'; $saved[$t.Name] = $true } }
+    catch { $keep[$t.Key] = $true; Add-Action 'Bookmarks' $t.Name "FAILED: $($_.Exception.Message). Its folders stay, so that nothing is lost: save them by hand." }
+}
+
 Write-ToolkitProgress 55 'Uninstalling'
 $tried = @{}      # Windows Installer products: one product can be listed twice
 foreach ($t in $todo) {
+    if ($keep[$t.Key]) { continue }
     $done = @{}
     foreach ($u in $t.Uninstall) {
         $plan = Get-UninstallPlan -Entry $u
@@ -228,7 +239,7 @@ foreach ($k in $targets) {
     if (-not $DryRun) { $mine[$k] = @(@($mine[$k]) + @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool $t) | Where-Object { $_ } | Sort-Object Kind, Key, Value, Path -Unique) }
     Remove-ToolTraces -Traces $mine[$k] -Settings @(Get-Prop $vendors[$k] 'regKeys' | Where-Object { $_ })
     if (-not $t) { continue }
-    foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
+    foreach ($f in @(if (-not $keep[$k]) { $t.Folders }))  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
     foreach ($f in $t.Files)    { if (@($t.Folders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { Move-ToEvidence -Path $f } }
     foreach ($u in $t.Uninstall) {
         # Keep the entry while its program is still there: it is the way to uninstall it later. What goes at the restart counts as gone.
@@ -257,16 +268,16 @@ $sum = @("REMOTE TOOL CLEANUP - SUMMARY$(if ($DryRun) { ' (PREVIEW, NOTHING WAS 
     "Computer name : $env:COMPUTERNAME", "Technician    : $env:USERDOMAIN\$env:USERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Tools         : $names", '')
 foreach ($t in $todo) { $sum += @("$($t.Name)", "  Installed on : $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd HH:mm') } else { 'unknown' })", "  Reports to   : $(if ($t.Controller) { $t.Controller } else { 'not recorded' })", "  Made by      : $($t.Signer)") }
 $sum += @('', $(if ($DryRun) { 'Would do:' } else { 'Done:' })) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { if ($DryRun) { "  $($_.Result): $($_.Target)" } else { "  [$($_.Step)] $($_.Target) - $($_.Result)" } })
-if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @($wait | ForEach-Object { "  $_ (in use now, goes at the restart)" }) + @('', 'Next: reboot while still offline, then verify.') }
+if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @($wait | ForEach-Object { "  $_ (in use now, goes at the restart)" }) + @('', "Next: $(if ($wayIn -or $wait) { "reboot$off, then " })verify.") }
 $sum | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding UTF8
 Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
-        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
-$next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names. Disconnect the network, then remove.", 'Cleanup' }
-        elseif ($rem) { "Not removed: $(Format-Few $rem). Restart while still offline, then verify.", 'Verify' }
-        elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
-        else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
+        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) + @($saved.Keys | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Bookmarks'; Title = $_ } }) }
+$next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names.$(if ($wayIn) { ' Disconnect the network, then remove.' })", 'Cleanup' }
+        elseif ($rem) { "Not removed: $(Format-Few $rem). Restart$off, then verify.", 'Verify' }
+        elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot$off, then verify.", 'Verify' }
+        else { "Removed. $(if ($wayIn) { 'Reboot while still offline, then verify.' } else { 'Verify it.' })", 'Verify' }
 $code = [int]($rem.Count -gt 0 -and -not $DryRun)
 Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($DryRun) { 'Amber' } elseif ($rem) { 'Red' } elseif ($wait) { 'Amber' } else { 'Green' }) -DryRun $DryRun -Targets $targets `
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')

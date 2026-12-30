@@ -1,6 +1,6 @@
 name: lists
 
-# Once a week: fetch the lists of LOLRMM and LOLDrivers, make the next version out of what is new, test it on
+# Once a week: fetch the lists of LOLRMM, LOLDrivers and chrome-mal-ids, make the next version out of what is new, test it on
 # real Windows and ask for approval with a pull request. Merging it publishes the version (see release.yml).
 # Nothing reaches anybody without that. A push that changes this job only rehearses it: fetch, compare, unit tests.
 on:

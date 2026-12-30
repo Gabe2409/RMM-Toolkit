@@ -57,6 +57,12 @@ if ($Packages -match 'chrome') {
     }
     foreach ($b in 'Chrome', 'Edge', 'Brave', 'Vivaldi', 'Opera', 'Firefox') { if (-not $opened.Contains($b)) { Write-Host "  not opened: $b" } }
 }
+# Dropbox takes out its own updater 9 to 10 minutes after the installation, also when the toolkit is never started. Not during the test, please
+if ($ok -contains 'dropbox') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalMinutes -lt 12 -and (Get-Service dbupdate, dbupdatem -ErrorAction SilentlyContinue)) { Start-Sleep 10 }
+    Write-Host "Waited $([int]$clock.Elapsed.TotalSeconds) s for Dropbox to finish"; Start-Sleep 20
+}
 $before = Get-PcState
 
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser'
@@ -123,10 +129,8 @@ if ($opened['Chrome'] -and (Test-Path $prefs)) {
     if ($f) {
         $start = { Start-Process $exe['Chrome'] '--no-first-run --no-default-browser-check about:blank'; Start-Sleep 12 }
         $stop = { & taskkill.exe /IM chrome.exe *> $null; Start-Sleep 5; & taskkill.exe /IM chrome.exe /F *> $null; Start-Sleep 2 }
-        & $start; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; & $stop
-        Check ("$($x.Text)" -match 'left alone: Chrome is open') 'Chrome: left alone while it is open'
-        $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match 'Fix|ERROR' } | ForEach-Object { Write-Host "  $_" }
-        Check ($x.Exit -eq 0 -and $x.Errors -eq 0) 'Chrome: site blocked'
+        & $start; $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match 'Fix|ERROR' } | ForEach-Object { Write-Host "  $_" }
+        Check ($x.Exit -eq 0 -and $x.Errors -eq 0 -and "$($x.Text)" -match 'Browser \| Chrome \| Closed') 'Chrome: closed, site blocked'
         & $start; & $stop
         $o = Get-Node (ConvertFrom-JsonText ([IO.File]::ReadAllText($prefs))) 'profile' 'content_settings' 'exceptions' 'notifications' $site 'setting'
         Check ($o -eq 2) "Chrome: still blocked after it ran again ($o)"
