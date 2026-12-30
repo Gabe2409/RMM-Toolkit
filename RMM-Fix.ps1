@@ -186,7 +186,7 @@ if ($List) { $found.Values | Sort-Object Kind, Title | Format-Table Id, Title, T
 if (-not $wanted) { Write-TriageLog 'No item was named. Run with -List to see what can be put right. Nothing was changed.' -Level ERROR; exit 14 }
 
 if ($VerifyOnly) {
-    $rem = @($wanted | Where-Object { $found.Contains($_) } | ForEach-Object { $found[$_].Title })
+    $back = @($wanted | Where-Object { $found.Contains($_) } | ForEach-Object { $found[$_] }); $rem = @($back | ForEach-Object { $_.Title })
     $gap = @($readErrors | Where-Object { $needed -contains $_ })
     foreach ($r in $rem) { Write-TriageLog "REMAINING: $r" -Level WARN }
     @("CHECK OF THE FIXES - $env:COMPUTERNAME - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')", "Result: $(if ($rem) { 'FAIL - items are back' } elseif ($gap) { "INCOMPLETE - could not read: $($gap -join ', ')" } else { "PASS - $($wanted.Count) checked, all still fixed" })", '') +
@@ -194,7 +194,7 @@ if ($VerifyOnly) {
     if (-not $rem -and -not $gap) { Write-TriageLog "PASS: $($wanted.Count) checked, all still fixed." -Level OK }
     $bad = [bool]($rem -or $gap)
     Write-ToolkitResult -Folder $out -Tool Verify -ExitCode ([int]$bad) -Verdict $(if ($rem) { 'Red' } elseif ($gap) { 'Amber' } else { 'Green' }) -Targets $wanted `
-        -Findings (@($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
+        -Findings (@($back | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_.Title; Fix = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
         -NextStep $(if ($rem) { 'Something came back: a program on this PC puts it there again. Scan again to find it.' } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { 'All fixes are still in place.' }) `
         -NextAction $(if ($rem) { 'Triage' } elseif ($gap) { 'Verify' } else { '' }) -SummaryPath (Join-Path $out 'verification.txt')
     Update-ImprovementFile -OutputRoot $OutputRoot
@@ -237,7 +237,7 @@ Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 
 $note = @($gone | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "Not there any more, or changed since the scan: $(Get-Title $_)" } })
 $rows = if ($DryRun) { @($actions | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + $note }
-        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_.Title } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_.Title } }) +
+        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_.Title; Fix = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_.Title } }) +
                @($actions | Where-Object { $_.Step -eq 'Fix' } | ForEach-Object { $ok = $_.Result -like 'Done*'; [pscustomobject]@{ Severity = $(if ($ok) { 'Info' } else { 'Medium' }); Category = $(if ($ok) { 'Put right' } else { 'Not done' }); Title = "$($_.Target)$(if (-not $ok) { ": $($_.Result)" })"; Detail = $_.Result } }) + $note }
 $next = if ($DryRun) { "Preview ready: $($todo.Count) fix$(if ($todo.Count -ne 1) { 'es' }).", 'Cleanup' }
         elseif ($rem) { 'Some items could not be put right (see Findings).', 'Verify' }

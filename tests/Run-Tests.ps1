@@ -153,6 +153,7 @@ if ($env:OS -eq 'Windows_NT' -and (Test-IsAdmin)) {
     Save-OneClickJob -OutputRoot $o11 -Job $one11; & icacls.exe "$o11\one-click.json" /setowner '*S-1-5-19' | Out-Null; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: not used when somebody else wrote it'
 }
 Remove-Item -LiteralPath $o11 -Recurse -Force
+Assert-Equal "$(Get-KeptKeys -Picked @{ anydesk = $true; vnc = $false; 'fix:1' = $true } -Unticked 'anydesk', 'vnc', 'new')|$(@(Get-KeptKeys -Picked @{} -Unticked @()).Count)" 'anydesk|0' 'job: only what was ticked and then unticked stays unticked'
 $own11 = { param($trusted, $state, $tool) (Get-OwnConnection ([pscustomobject]@{ Instances = @([pscustomobject]@{ Id = 'a'; Trusted = $trusted })
     Tools = @([pscustomobject]@{ Key = 'logmeinrescue'; Name = 'LogMeIn Rescue'; Trusted = $false }, [pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Trusted = $false })
     Connections = @([pscustomobject]@{ Tool = $tool; State = $state }) })) -join ',' }
@@ -160,6 +161,7 @@ $sc11 = @((Get-Content -Raw -Encoding UTF8 (Join-Path $root 'config/rmm-signatur
 Assert-Equal "$(& $own11 $true 'Established' $sc11)|$(& $own11 $false 'Established' $sc11)|$(& $own11 $true 'Listen' $sc11)|$(& $own11 $true 'Established' 'LogMeIn Rescue')|$(& $own11 $true 'Established' 'AnyDesk')" 'ScreenConnect|||LogMeIn Rescue|' 'job: knows when going offline would cut off the technician'
 $move = { param($action, $job = @{}, $online = $null, $keys = @('anydesk'), $scan = -5) $j = New-OneClickJob -Keys $keys; foreach ($k in $job.Keys) { $j.$k = $job[$k] }; Get-JobMove -Job $j -Guide ([pscustomobject]@{ Action = $action }) -LastScan (Get-Date).AddMinutes($scan) -Online $online }
 Assert-Equal "$(& $move 'Network') $(& $move 'Network' @{ Cuts = 2 }) $(& $move 'Cleanup')" 'Offline Wait Cleanup' 'job: goes offline by itself, and waits for a hand when that did not work'
+Assert-Equal "$(& $move 'Network' @{ Cuts = 3 }) $(& $move 'Verify' @{ Cuts = 3 } 'Ethernet')" 'Wait Verify' 'job: refused over Remote Desktop, it does not try again'
 Assert-Equal "$(& $move 'Restart') $(& $move 'Restart' @{ NoRestart = $true }) $(& $move 'Restart' @{ Tries = 2 })" 'Wait Verify Verify' 'job: the restart is the technician''s decision, and asked for once'
 Assert-Equal "$(& $move 'Verify') $(& $move 'Verify' @{ Cuts = 1 } 'Wi-Fi') $(& $move 'Verify' @{ Cuts = 3 } 'Wi-Fi') $(& $move 'Verify' @{} 'Wi-Fi' @('fix:1'))" 'Verify Offline Verify Verify' 'job: offline again when the restart brought Wi-Fi back, but not for settings'
 Assert-Equal "$(& $move 'Cleanup' @{ Tries = 1 }) $(& $move 'Cleanup' @{ Tries = 2 }) $(& $move 'Network' @{ Tries = 2 } 'Wi-Fi') $(& $move 'Verify' @{ Checks = 3 }) $(& $move 'Restart' @{ Tries = 2; Checks = 3 }) $(& $move 'Scan')" 'Cleanup Scan Scan Scan Scan Scan' 'job: tries twice, then the scan shows what is left'
@@ -602,6 +604,13 @@ $l = New-JobReport -Results @((& $whole 'Triage' 60 'Red' $false @() (@{ Instanc
 Assert-Equal "$($l -match 'Remote access removed, other findings open') $($l -match 'Problems fixed</h2>') $($l -match 'Still open</h2><ul class=''no''>\s*<li><span>Defender skips a folder</span></li>\s*</ul>')" 'True False True' 'report: a setting that is still wrong is open, not put right'
 $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $bad31), $job[2], (& $whole 'Verify' 19 'Red' $false @($fx)), (& $whole 'Triage' 5 'Amber' $false @() $bad31))
 Assert-Equal ($l -match 'Not everything could be put right') $true 'report: only settings, and one is still wrong'
+# Two settings, one went wrong, and no scan since: the check or the fix itself says which one
+$fy = 'fix:00000000000b'; $two31 = @{ Findings = @($bad31.Findings) + [pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = 'Proxy set'; Fix = [pscustomobject]@{ Id = $fy } } }
+$rem31 = @{ Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = 'Defender skips a folder'; Fix = [pscustomobject]@{ Id = $fx } }) }
+foreach ($last31 in @((& $whole 'Cleanup' 39 'Green' $false @($fx, $fy)), (& $whole 'Verify' 19 'Red' $false @($fx, $fy) $rem31)), @(, (& $whole 'Cleanup' 39 'Red' $false @($fx, $fy) $rem31))) {
+    $l = New-JobReport -Results (@(& $whole 'Triage' 60 'Amber' $false @() $two31) + $last31)
+    Assert-Equal "$($l -match 'Not everything could be put right') $($l -match 'Problems fixed</h2><ul class=''yes''>\s*<li><span>Proxy set</span></li>\s*</ul>') $($l -match 'Still open</h2><ul class=''no''>\s*<li><span>Defender skips a folder</span></li>\s*</ul>')" 'True True True' "report: one of two settings went wrong, according to the $($last31[-1].Tool)"
+}
 $s = Get-JobSummary -Results ($job + (& $whole 'Undo' 10 'Amber' $false @($fx)))
 Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Findings[0].State)" '1 0 Open' 'job: an undone fix is not claimed'
 $s = Get-JobSummary -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))

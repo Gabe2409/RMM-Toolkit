@@ -200,7 +200,7 @@ function Show-Findings($list) {
     foreach ($r in $script:shown) { foreach ($f in @($r.Findings)) {
         $x = Get-FindingFix $f; $id = if ($x) { [string]$x.Id } else { '' }
         $can = $id -and $script:ticks.ContainsKey($id) -and $script:scan -and $r.Time -eq $script:scan.Time -and $done -notcontains $id
-        $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id) { 'Put right' } elseif (Get-Prop $f 'Past') { 'From a log, nothing to remove here' } else { '' }
+        $text = if ($can) { "Fix: $($x.Text)$(if (Get-Prop $x 'Final') { ' (no undo)' })" } elseif ($id -and $done -contains $id -and $f.Category -ne 'Remaining') { 'Put right' } elseif (Get-Prop $f 'Past') { 'From a log, nothing to remove here' } else { '' }
         [void]$tblFind.Rows.Add([bool]($can -and $script:ticks[$id]), [bool]$can, $id, $text, [string]$f.Severity, [string]$f.Category, [string]$f.Title, [string](Get-Prop $f 'Detail'), $(if (Get-Prop $f 'Fresh') { 'New since the last scan' } elseif (Get-Prop $f 'Told') { 'Known from the last scan' } else { '' }),
             [bool]($r.Tool -eq 'Triage' -and $f.Severity -ne 'Info'), $(if ($r.Tool -eq 'Triage') { & $said $marks["$($f.Category)|$($f.Title)"] } else { '' }))
     } }
@@ -366,6 +366,7 @@ function Complete-Run {
     if ($j.Kind -eq 'Update') { Complete-Update $j $code; return }
     if ($j.Kind -in 'Offline', 'Online') {
         $script:online = @(Get-OnlineAdapters); $script:offline = $false; Update-Window
+        if ($code -eq 16 -and $script:job) { $script:job.Cuts = 3 }      # Remote Desktop: trying again would only say the same again
         if ($code -and ($j.Kind -eq 'Online' -or $j.Contains('Said'))) { [void](Show-Message "$(if ($j.Kind -eq 'Online') { 'The network could not be switched on again.' } else { 'This PC was not taken offline.' })`n`n$(if ($j.Contains('Said')) { $j.Said } else { "Exit code $code." })" 'OK' 'Warning') }
         return
     }
@@ -437,8 +438,7 @@ function Invoke-Step([string]$Action) {
             $mine = @(Get-OwnConnection $script:scan)
             if ($tools -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
-            # Only what the scan had ticked: something harmless today can turn up as High next time
-            $script:kept = @(@(@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] })) | Where-Object { $script:picked[$_] })
+            $script:kept = @(Get-KeptKeys -Picked $script:picked -Unticked (@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] })))
             $script:job = New-OneClickJob -Keys $keys -Kept $script:kept
             Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job
             Update-Window; Step-OneClick

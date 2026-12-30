@@ -116,8 +116,15 @@ function Get-JobSummary {
     $rank = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
 
     # What was removed or fixed, when, and what the check afterwards said
-    $done = @{}
+    $done = @{}; $wrong = @{}      # wrong: settings that the newest result about them still found
     foreach ($r in $all) {
+        if (($r.Tool -in 'Verify', 'Undo' -or ($r.Tool -eq 'Cleanup' -and -not $r.DryRun)) -and (Get-ResultGroup @($r.Targets)[0]) -eq 'fix') {
+            foreach ($t in @($r.Targets)) { $wrong.Remove([string]$t) }
+            if ($r.Tool -ne 'Undo' -and $r.Verdict -eq 'Red') {
+                $ids = @(Get-Prop $r 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ } | ForEach-Object { [string]$_.Id })
+                foreach ($t in $(if ($ids) { $ids } else { @($r.Targets) })) { $wrong[[string]$t] = [datetime]$r.Time }      # it doesn't say which: then none is called fixed
+            }
+        }
         if ($r.Tool -eq 'Cleanup' -and -not $r.DryRun) { foreach ($t in @($r.Targets)) { $done[[string]$t] = [datetime]$r.Time } }
         if ($r.Tool -eq 'Undo') { foreach ($t in @($r.Targets)) { $done.Remove([string]$t) } }
     }
@@ -126,8 +133,7 @@ function Get-JobSummary {
         $end = @($done.Keys | Where-Object { (Get-ResultGroup $_) -eq $g } | ForEach-Object { $done[$_] } | Sort-Object)[-1]
         $v = @($all | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt $end -and (Get-ResultGroup @($_.Targets)[0]) -eq $g })
         $check[$g] = if ($v) { [string]$v[-1].Verdict } else { '' }
-        # A newer scan knows better which settings are still wrong
-        if ($check[$g] -eq 'Red' -and -not ($g -eq 'fix' -and $lastTime -gt [datetime]$v[-1].Time)) { $job.Left += @(Get-Prop $v[-1] 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title }) }
+        if ($check[$g] -eq 'Red' -and $g -ne 'fix') { $job.Left += @(Get-Prop $v[-1] 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title }) }
     }
     # $now = its rating in the last scan, if it is still there. Something done before that scan and still in it came back, or never went; harmless leftovers of a tool don't count.
     $state = {
@@ -135,6 +141,7 @@ function Get-JobSummary {
         $when = if ($done.ContainsKey($key)) { $done[$key] } elseif ($key -like 'sc:*' -and $done.ContainsKey('sc:*')) { $done['sc:*'] }
         $word = if ($key -like 'fix:*') { 'Put right' } else { 'Removed' }
         if ($when -and $lastTime -gt $when -and $(if ($key -like 'fix:*') { $now } else { $now -in 'High', 'Medium' })) { return 'Came back' }
+        if ($key -like 'fix:*' -and $when) { return $(if ($wrong.ContainsKey($key) -and $lastTime -le $wrong[$key]) { 'Not fully gone' } elseif ($check['fix'] -or $lastTime -gt $when) { $word } else { "$word, not checked yet" }) }      # a newer scan knows better
         if ($when) { return $(switch ($check[(Get-ResultGroup $key)]) { 'Green' { $word } 'Red' { 'Not fully gone' } default { if ($lastTime -gt $when) { $word } else { "$word, not checked yet" } } }) }
         if ($trusted) { return 'Yours' }
         if (-not $now) { return 'Gone' }
@@ -191,16 +198,16 @@ function Get-JobSummary {
     }
     # What still needs somebody comes first
     $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] }, { $_.Category -ne 'Snooping' })
-    $known = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) } | Sort-Object)
-    $job.Fixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -ne 'Came back' } | ForEach-Object { $text[$_] })
-    $job.Unfixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -eq 'Came back' } | ForEach-Object { $text[$_] })
+    $bad = 'Came back', 'Not fully gone'; $known = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) } | Sort-Object)
+    $job.Fixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -notin $bad } | ForEach-Object { $text[$_] })
+    $job.Unfixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -in $bad } | ForEach-Object { $text[$_] })
     $job.Unread = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Not checked' } | ForEach-Object { [string]$_.Title })
 
     $blocks = @{}; foreach ($b in @($scans | ForEach-Object { Get-Prop $_ 'Blockable' } | Where-Object { $_ })) { $blocks[(Get-FixId 'Block' ([string]$b.Key))] = [string]$b.Name; $blocks["off:$(Get-FixId 'Block' ([string]$b.Key))"] = Get-FixId 'Unblock' ([string]$b.Key) }
     $job.Blocked = @($blocks.Keys | Where-Object { $done.ContainsKey($_) } | Where-Object { $off = $blocks["off:$_"]; -not ($done.ContainsKey($off) -and $done[$off] -gt $done[$_]) })
     # Only what is known to hold goes on the sheet: the scan after it says "is blocked", or, before that scan, no check said otherwise
-    $holds = @($job.Blocked | Where-Object { if ($lastTime -gt $done[$_]) { $still.ContainsKey($blocks["off:$_"]) } else { $check['fix'] -ne 'Red' } })
-    $job.Unfixed += @($job.Blocked | Where-Object { $holds -notcontains $_ -and $still.ContainsKey($_) } | ForEach-Object { "$($blocks[$_] -replace ' / .*$') is not blocked" })
+    $holds = @($job.Blocked | Where-Object { if ($lastTime -gt $done[$_]) { $still.ContainsKey($blocks["off:$_"]) } else { -not $wrong.ContainsKey($_) } })
+    $job.Unfixed += @($job.Blocked | Where-Object { $holds -notcontains $_ -and ($still.ContainsKey($_) -or $wrong.ContainsKey($_)) } | ForEach-Object { "$($blocks[$_] -replace ' / .*$') is not blocked" })
     $job.Blocked = @($holds | ForEach-Object { $blocks[$_] } | Sort-Object -Unique)
     $job.Scanner = Get-ScannerSummary -Results $all -Now ([datetime]$all[-1].Time)
     if ($done.Count) {

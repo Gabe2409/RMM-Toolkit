@@ -36,6 +36,12 @@ function Get-OneClickJob {
     } catch { Write-Verbose "No one-click job: $($_.Exception.Message)" }
 }
 
+function Get-KeptKeys {
+    # Pure. What a later scan must leave unticked: only what this one had ticked and the technician unticked. Something harmless today can turn up as High next time.
+    param([hashtable]$Picked, [string[]]$Unticked = @())
+    return @($Unticked | Where-Object { $_ -and $Picked[$_] } | Select-Object -Unique)
+}
+
 function Get-OwnConnection($Scan) {
     # Pure. Remote tools the technician may be working through right now: trusted ones, and LogMeIn Rescue. Taking the PC offline would cut them off.
     $in = @(Get-Prop $Scan 'Connections' | Where-Object { $_ -and $_.State -eq 'Established' } | ForEach-Object { [string](Get-Prop $_ 'Tool') })
