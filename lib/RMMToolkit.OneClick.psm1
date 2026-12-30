@@ -22,19 +22,17 @@ function New-OneClickJob {
 
 function Save-OneClickJob {
     param([Parameter(Mandatory)][string]$OutputRoot, [Parameter(Mandatory)]$Job)
-    if (-not (Test-Path -LiteralPath $OutputRoot)) { [void](New-Item -ItemType Directory -Path $OutputRoot -Force) }
-    $f = Join-Path $OutputRoot 'one-click.json'
-    [IO.File]::WriteAllText("$f.tmp", ($Job | ConvertTo-Json), (New-Object Text.UTF8Encoding $true)); Move-Item -LiteralPath "$f.tmp" -Destination $f -Force
+    Save-AdminFile -Path (Join-Path $OutputRoot 'one-click.json') -Text ($Job | ConvertTo-Json)
 }
 
 function Get-OneClickJob {
-    # The last one of this PC, $null when there is none, it is a week old or its file is damaged
+    # The last one of this PC, $null when there is none, it is a week old, or its file is damaged or was written by somebody else
     param([Parameter(Mandatory)][string]$OutputRoot, [datetime]$Now = (Get-Date))
+    $j = Read-AdminFile (Join-Path $OutputRoot 'one-click.json'); if (-not $j) { return }
     try {
-        $j = [IO.File]::ReadAllText((Join-Path $OutputRoot 'one-click.json')) | ConvertFrom-Json
-        $new = New-OneClickJob -Keys @($j.Keys | ForEach-Object { [string]$_ }) -Kept @($j.Kept | ForEach-Object { [string]$_ }) -Now ([datetime]$j.Time)
+        $new = New-OneClickJob -Keys @($j.Keys | Where-Object { Test-ItemKey $_ } | ForEach-Object { [string]$_ }) -Kept @($j.Kept | ForEach-Object { [string]$_ }) -Now ([datetime]$j.Time)
         foreach ($n in 'Tries', 'Cuts', 'Checks') { $new.$n = [int]$j.$n }; foreach ($n in 'NoRestart', 'Done') { $new.$n = [bool]$j.$n }
-        if ($j.Computer -eq $env:COMPUTERNAME -and ($Now - [datetime]$j.Time).TotalDays -lt 7) { return $new }
+        if (($Now - [datetime]$j.Time).TotalDays -lt 7) { return $new }
     } catch { Write-Verbose "No one-click job: $($_.Exception.Message)" }
 }
 
@@ -96,10 +94,8 @@ function Clear-OpenAgain {
 function Get-NetworkOff {
     # What the toolkit switched off on this PC and has to switch on again, from network-off.json: Radios, Adapters (Id, Name). $null = nothing
     param([Parameter(Mandatory)][string]$OutputRoot)
-    try {
-        $x = [IO.File]::ReadAllText((Join-Path $OutputRoot 'network-off.json')) | ConvertFrom-Json
-        if ($x.Computer -eq $env:COMPUTERNAME) { return [pscustomobject]@{ Computer = $x.Computer; Radios = @($x.Radios | Where-Object { $_ }); Adapters = @($x.Adapters | Where-Object { $_ -and $_.Id }) } }
-    } catch { Write-Verbose "Nothing switched off: $($_.Exception.Message)" }
+    $x = Read-AdminFile (Join-Path $OutputRoot 'network-off.json')
+    if ($x) { return [pscustomobject]@{ Computer = $x.Computer; Radios = @(Get-Prop $x 'Radios' | Where-Object { $_ }); Adapters = @(Get-Prop $x 'Adapters' | Where-Object { $_ -and (Get-Prop $_ 'Id') }) } }
 }
 
 function Get-OnlineInterfaces {
@@ -138,9 +134,8 @@ function Disable-Internet {
         whatever happens. Returns the names that are still online.
     #>
     param([Parameter(Mandatory)][string]$OutputRoot, [scriptblock]$Say = { })
-    if (-not (Test-Path -LiteralPath $OutputRoot)) { [void](New-Item -ItemType Directory -Path $OutputRoot -Force) }
     $off = Get-NetworkOff -OutputRoot $OutputRoot; if (-not $off) { $off = [pscustomobject]@{ Computer = $env:COMPUTERNAME; Radios = @(); Adapters = @() } }
-    $note = { [IO.File]::WriteAllText((Join-Path $OutputRoot 'network-off.json'), ($off | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $true)) }
+    $note = { Save-AdminFile -Path (Join-Path $OutputRoot 'network-off.json') -Text ($off | ConvertTo-Json -Depth 4) }
     if (@(Get-OnlineInterfaces | Where-Object { $_.Wireless })) {
         try {
             foreach ($r in @(Get-Radios | Where-Object { "$($_.State)" -eq 'On' })) {

@@ -5,7 +5,7 @@ invitation, a fake CAPTCHA, an installer, and someone has unattended access. It 
 and about 70 other remote tools, shows how they got in and who connected, removes the ones you pick and
 puts changed settings right.
 
-The scan is read-only. Nothing is changed unless you tick it, preview it and confirm it.
+The scan is read-only. Nothing is changed unless it is ticked and you approve it. Then one click does the whole job.
 
 ![The window after a scan (example data)](docs/window.png)
 
@@ -21,37 +21,52 @@ holds the next step:
 1. **Scan.** Changes nothing. **Remote tools** lists each tool with the reason for its rating, where it
    connects to and when it arrived. **Findings** has everything else, **What happened** puts it in order,
    **Who connected** shows the recorded visits and what the visitors sent and ran.
-2. **Review and preview.** Tools that were hidden, renamed or arrived in a bunch start ticked, and so do
-   findings nobody wants, such as a back door on the sign-in screen. Everything else starts unticked: ask
-   the customer. The preview lists every step and changes nothing.
-3. **Disconnect.** Cable out, Wi-Fi off. Removal stays locked while an adapter still has a gateway (VPN
-   adapters such as ZeroTier count). The window notices by itself when the PC is offline. If only settings
-   are ticked, this step is skipped.
-4. **Remove.** Asks once, saves evidence and a restore point, then removes and fixes the ticked items. With
-   **Also block the ticked tools**, Windows refuses to start them if somebody installs them again.
-5. **Restart while still offline, then verify.** Open `Launch.bat` again; it remembers where you were.
-   Scan once more before the PC goes back online.
-6. **Second opinion**, if you like: Microsoft's virus scanner looks over the PC as well.
-7. **Report.** The whole job on one page, in the browser, ready to print or save as PDF: which tools were
-   there and what became of them, what happened, who connected, what you did and what is still to do, with
-   boxes to tick.
-8. **Save job file.** One zip for your records: the report, logs and saved registry entries, with a
-   checksum for each file. Removed programs stay on the PC. It holds private details of the customer.
-9. **Improvement file.** What worked and what didn't, without anything about the customer. Send it in to make
-   the toolkit better; see [below](#improvement-file).
+2. **Look over the ticks.** Tools that scammers often use, that were hidden or renamed, or that arrived in a bunch
+   start ticked, and so do findings nobody wants, such as a back door on the sign-in screen. Everything else
+   starts unticked: ask the customer. **Preview first** lists every step and changes nothing.
+3. **Clean this PC.** Asks once, then does the rest by itself: takes the PC offline, saves evidence and a restore
+   point, removes, puts settings right and keeps the worst tools from being installed again.
+4. **Restart.** The toolkit asks first. After the sign-in it opens again by itself and goes on: checks that
+   everything is gone, scans once more, goes back online and opens the report. Leave the stick in.
+   **Go on without a restart** skips it.
+5. **Report.** One short sheet for the paperwork: what was removed and put right, what is blocked, what is
+   still open and what the customer has to do. Print it or save it as PDF.
+
+A step that fails doesn't stop the job: the rest is finished, a second try follows, and the report says what is
+left. While an unwanted tool is still there, the PC stays offline.
+
+If you want more: **Second opinion** lets Microsoft's virus scanner look over the PC as well. **Save job file** makes
+one zip for your records with the report, logs and saved registry entries, and a checksum for each file; it holds
+private details of the customer. The **[improvement file](#improvement-file)** says what worked and what didn't,
+without anything about the customer.
 
 The state lives in the output folder, so closing the window or restarting keeps your place. A second scan
 marks what is new since the one before, and what is gone stays in the list, marked green. Findings without a
 tick box need a person: click one and choose **Dealt with** or **False alarm**, and the report no longer lists
 it as open.
 
+### Off the internet and back
+
+Removal waits until the PC is offline, so nobody can step in. The toolkit switches Wi-Fi off the way the button in
+Windows does it, and switches off the adapter of a cable or a VPN that is still connected. If it can't, it asks you
+to pull the cable and goes on by itself once the PC is offline. If only settings are ticked, the PC stays online.
+
+It writes down what it switched off, and only that is switched on again: at the end of the job, with **Go back online**, or
+when you close the window. By hand: `.\Switch-Network.ps1 -On`, or in Windows' network settings. Over Remote Desktop it
+switches nothing off, because that would cut you off.
+
 ## How tools are rated
 
 | Rating | Meaning |
 |---|---|
 | **High** | Something shows it was meant to go unnoticed: hidden from the installed-programs list or the service list, renamed, several new tools at once, a new tool running from Downloads, a known-bad address, or a ScreenConnect client for an address you don't trust. Starts ticked. |
-| **Medium** | A remote tool that is installed or running. May well be the customer's own, so ask. |
+| **Medium** | A remote tool that is installed or running. |
 | **Low / Info** | Leftovers of a removed tool, one of the less common tools, or on your trusted list. |
+
+**Ticked from the start** are High ones and tools that scammers often use, such as ScreenConnect, AnyDesk, RustDesk, UltraViewer,
+Zoho Assist, LogMeIn Rescue, Atera and MeshAgent (`abused` in `config\rmm-signatures.json`). TeamViewer, Splashtop, LogMeIn,
+GoToMyPC, Chrome Remote Desktop, VNC and the like may well be the customer's own and start unticked unless they are High: ask. On a PC that belongs to a company
+network, the tools of support companies start unticked as well.
 
 **Programs that ran and are gone.** Windows remembers which programs were started, also after they were
 deleted. The scan reads those records, so a remote tool that was used once and removed, or a program that
@@ -115,13 +130,14 @@ that is switched off stays off; the summary says so. `-NoRestorePoint` skips it.
 
 ## Blocking removed tools
 
-A scammer who phones again can have the same tool installed again. With the box below the list of remote
-tools ticked, Windows refuses to start them. This uses App Control, which is part of Windows. Nothing of the
+A scammer who phones again can have the same tool installed again. So Windows refuses to start the tools that
+scammers often use, once they are removed. The box below the list of remote tools names them; untick it if the customer needs one. This uses App Control, which is part of Windows. Nothing of the
 toolkit stays on the PC except the rules.
 
 - A tool is recognised by its product name and original file name, and by who signed it, so renaming the
   installer doesn't help. A copy without any of these is not recognised.
 - Needs Windows 10 2004 or later with its updates, Windows 11, or Server 2022 or later. Otherwise the box isn't shown.
+- LogMeIn Rescue and mostly honest tools such as TeamViewer are not blocked.
 - Tools on your trusted list are never blocked. If you use ScreenConnect yourself, it can't be blocked either:
   Windows can't tell your client from an attacker's.
 - To allow a tool again: scan, tick **X is blocked** under **Findings**, or click **Undo fixes**.
@@ -195,6 +211,7 @@ RMM-Toolkit\
 |-- ScreenConnect-Cleanup.ps1   Removes ScreenConnect clients.
 |-- RMM-Cleanup.ps1             Removes the other tools you name.
 |-- RMM-Fix.ps1                 Puts ticked findings right, and undoes it.
+|-- Switch-Network.ps1          Takes the PC off the internet and puts it back.
 |-- Second-Opinion.ps1          Starts Microsoft's virus scanner and reads its answer.
 |-- Update-Toolkit.ps1          Looks for a new version and installs it.
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
@@ -204,6 +221,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.Hidden.psm1  Hidden startup places, device management, known attacks. Read-only.
 |-- lib\RMMToolkit.Drivers.psm1 Drivers that attackers bring along. Read-only.
 |-- lib\RMMToolkit.Block.psm1   Writes and reads the rules that keep removed tools from starting.
+|-- lib\RMMToolkit.OneClick.psm1 The one-click job: what comes next, across a restart, and the network.
 |-- lib\RMMToolkit.Scanner.psm1 Finds and runs Microsoft's scanners.
 |-- lib\RMMToolkit.Browser.psm1 Extensions and notifications of all common browsers. Read-only.
 |-- lib\RMMToolkit.History.psm1 Programs that ran and are gone, what is new since the last scan. Read-only.
@@ -211,7 +229,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.JobFile.psm1 Packs the job file.
 |-- lib\RMMToolkit.Improve.psm1 Writes the improvement file.
 |-- lib\RMMToolkit.Update.psm1  Downloads a new version, checks it and puts it in place.
-|-- lib\RMMToolkit.Report.psm1  The story, the one-page report, the abuse report. Reads nothing.
+|-- lib\RMMToolkit.Report.psm1  The story, the short report, the abuse report. Reads nothing.
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 Every change to the PC goes through this one.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
@@ -274,6 +292,7 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 
 .\RMM-Fix.ps1 -Undo                                      # put the last fixes back as they were
 
+.\Switch-Network.ps1 -Off                                # offline; -On puts back what it switched off
 .\Second-Opinion.ps1                                     # Microsoft's scanner; -Scan Full for every file, -MaxMinutes 30 to stop earlier
 .\Update-Toolkit.ps1                                     # is there a new version? -Install puts it in place
 ```
@@ -294,6 +313,7 @@ powershell -ExecutionPolicy Bypass -File .\RMM-Triage.ps1 -IncludeBrowser    # s
 | 16 | | stopped by an unexpected error |
 
 `Second-Opinion.ps1`: 0 = nothing found, 2 = something found, 1 = didn't finish, 17 = no scanner can be used here.
+`Switch-Network.ps1`: 0 = done, 1 = something is still online or stayed off, 10 = not administrator, 16 = used through Remote Desktop.
 `Update-Toolkit.ps1`: 0 = newest version, or it is now, 2 = there is a newer one, 1 = didn't work.
 
 `-ExecutionPolicy Bypass` affects that one process only; machine policy is not changed. `Launch.bat` does
@@ -346,8 +366,7 @@ A ScreenConnect **server** on the PC is reported and never touched.
 
 ## Output (`C:\Users\Public\RMM-Triage\<PC>_<mode>_<timestamp>\`)
 
-- `report.html`: the whole job on one printed page. The **Report** button writes it new with everything done so
-  far. Lists that are too long for the page are cut and name the file that has the rest
+- `report.html`: the short sheet for the paperwork. The **Report** button writes it new with everything done so far
 - `abuse-report.txt`: the attacker's servers, client IDs and installer hashes, ready to paste into the report
   form of the tool's maker, who can close the account. Names no customer
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
@@ -360,7 +379,8 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail
 - removals and fixes add `actions.csv`, `cleanup-summary.txt` and `evidence\`; fixes keep the way back in `evidence\undo\`
-- `result.json`: what the window reads. Next to the folders, `marks.json` holds what you said about findings
+- `result.json`: what the window reads. Next to the folders, `marks.json` holds what you said about findings,
+  `one-click.json` how far the job is, and `network-off.json` what has to be switched on again
 
 ## Extending
 
@@ -393,7 +413,8 @@ virtual machine that can restart. Only the first test is safe on your own PC.
 | `tests\Block.ps1` | Blocks a harmless program, checks that Windows refuses it and nothing else, and lifts it again. The rules must equal those of Microsoft's own command. |
 | `tests\Opinion.ps1` | Asks both scanners of Microsoft, with the harmless EICAR test file. |
 | `tests\Update.ps1` | Builds two versions and installs one over the other, by script and by clicking: damaged download, file in use, stopped halfway, somebody reading along. Also asks the real GitHub. |
-| `tests\Window.ps1` | The whole job by clicking through the window, with the PC taken offline in between. |
+| `tests\Window.ps1` | The whole job with one click in the window, which takes the PC offline and back. |
+| `tests\OneClick.ps1` | The same with a real restart in the middle, in a virtual machine: the window opens again by itself and finishes the job. |
 | `tests\Restart.ps1` | Real restarts, in a virtual machine (`tests\vm`): files in use are gone afterwards, and a tool that puts itself back is noticed and removed for good. |
 | `tests\RealTool.ps1` | Installs one real remote tool (18 of them on GitHub), removes it and compares the PC with how it was before. Takes an installer of your own too: `-Source file:C:\x.msi -Key screenconnect`. |
 | `tests\FalseAlarms.ps1` | Installs everyday software and checks that none of it is reported or would be removed. |

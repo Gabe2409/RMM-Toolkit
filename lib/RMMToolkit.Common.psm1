@@ -1633,6 +1633,53 @@ function Update-ImprovementFile {
     } catch { Write-TriageLog "The improvement file could not be written: $($_.Exception.Message)" -Level WARN }
 }
 
+# ---------------------------------------------------------------------------
+# Notes that only an administrator may write: what is in them is acted on later, and the results folder is open to everybody
+# ---------------------------------------------------------------------------
+
+function Test-AdminOnly([string]$Path) {
+    # Was this written by an administrator, and can nobody else change it?
+    $admins = 'S-1-5-32-544', 'S-1-5-18'
+    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $false }
+    if ($admins -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
+    $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
+    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($r.AccessControlType -eq 'Allow' -and $admins -notcontains $r.IdentityReference.Value -and ($r.FileSystemRights -band $write)) { return $false }
+    }
+    return $true
+}
+
+function Save-AdminFile {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Text)
+    $d = Split-Path -Parent $Path; if (-not (Test-Path -LiteralPath $d)) { [void](New-Item -ItemType Directory -Path $d -Force) }
+    $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    # Nobody else can open it between its creation and the permissions
+    $fs = [IO.File]::Open($tmp, 'CreateNew', 'Write', 'None')
+    try {
+        if ($env:OS -eq 'Windows_NT' -and (Test-IsAdmin)) {
+            $acl = New-Object Security.AccessControl.FileSecurity; $acl.SetAccessRuleProtection($true, $false)
+            foreach ($x in @('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'Read')) { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $x[0]), $x[1], 'Allow'))) }
+            $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+            Set-Acl -LiteralPath $tmp -AclObject $acl -ErrorAction Stop
+        }
+        $b = (New-Object Text.UTF8Encoding $true).GetBytes($Text); $fs.Write($b, 0, $b.Length)
+    } catch { $fs.Close(); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw } finally { $fs.Close() }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+}
+
+function Read-AdminFile([string]$Path) {
+    # Its content as an object. Nothing when it isn't there, is damaged, belongs to another PC or somebody else could have touched it
+    if (-not [IO.File]::Exists($Path)) { return }
+    if ($env:OS -eq 'Windows_NT' -and (Test-IsAdmin) -and -not (Test-AdminOnly $Path)) { Write-Verbose "Not used, others can change it: $Path"; return }
+    try { $x = [IO.File]::ReadAllText($Path) | ConvertFrom-Json } catch { return }
+    if ((Get-Prop $x 'Computer') -eq $env:COMPUTERNAME) { return $x }
+}
+
+function Test-ItemKey([string]$Key) {
+    # Names of items become part of a command line
+    return $Key -match '^[\w.:*-]+$'
+}
+
 function Get-ToolkitResults {
     # All earlier results for this PC, from the output folder
     param([Parameter(Mandatory)][string]$OutputRoot)
@@ -1669,7 +1716,7 @@ function Get-ToolkitGuide {
     $all = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun })
     # Undone since? Then it counts as never fixed.
     $undone = @{}; foreach ($u in $Results) { if ($u.Tool -eq 'Undo') { foreach ($k in $u.Targets) { if (-not $undone[$k] -or $undone[$k] -lt [datetime]$u.Time) { $undone[$k] = [datetime]$u.Time } } } }
-    $live = @{}; foreach ($r in $all) { $live[$r] = @(Get-Prop $r 'Targets' | Where-Object { -not $undone[$_] -or $undone[$_] -lt [datetime]$r.Time }) }
+    $live = @{}; foreach ($r in $all) { $live[$r] = @(Get-Prop $r 'Targets' | Where-Object { (Test-ItemKey $_) -and (-not $undone[$_] -or $undone[$_] -lt [datetime]$r.Time) }) }
     $removals = @($all | Where-Object { $live[$_].Count -and [datetime]$_.Time -gt $since })
     $cleaned = @($removals | ForEach-Object { $live[$_] } | Select-Object -Unique)
     # A scan after the fix must not take away the way back

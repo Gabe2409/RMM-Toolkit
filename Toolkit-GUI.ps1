@@ -138,7 +138,7 @@ function Show-Scan($r) {
     $rows = [Collections.Generic.List[object]]::new()
     $row = {
         param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted, $address)
-        if ($key -notmatch '^[\w.:*-]+$') { $can = $on = $false }      # a ticked key becomes part of a command line
+        if (-not (Test-ItemKey $key)) { $can = $on = $false }
         if ($script:kept -contains $key) { $on = $false }
         if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
         if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }

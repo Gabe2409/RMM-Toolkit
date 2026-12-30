@@ -146,6 +146,12 @@ Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11 -Now (Get-Date).AddDays(8)
 $one11 = New-OneClickJob -Keys 'anydesk'; Save-OneClickJob -OutputRoot $o11 -Job $one11; Assert-Equal "$(@((Get-OneClickJob -OutputRoot $o11).Keys).Count) $(@((Get-OneClickJob -OutputRoot $o11).Kept).Count)" '1 0' 'job: a single item stays a list, none stays none'
 '{ "Computer": "ELSEWHERE", "Time": "2026-01-01", "Keys": [ "x" ] }' | Set-Content "$o11/one-click.json"; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11 -Now ([datetime]'2026-01-02'))) $false 'job: not the one of another PC'
 'half a fi' | Set-Content "$o11/one-click.json"; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: a damaged file is no job'
+Save-OneClickJob -OutputRoot $o11 -Job (New-OneClickJob -Keys 'anydesk', 'x -OutputRoot C:\', 'fix:1'); Assert-Equal "$((Get-OneClickJob -OutputRoot $o11).Keys)" 'anydesk fix:1' 'job: a name that would change the command is left out'
+if ($env:OS -eq 'Windows_NT' -and (Test-IsAdmin)) {
+    Assert-Equal "$(Test-AdminOnly "$o11/one-click.json")" 'True' 'job: only administrators can write its file'
+    & icacls.exe "$o11\one-click.json" /grant '*S-1-5-32-545:M' | Out-Null; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: not used when others can change it'
+    Save-OneClickJob -OutputRoot $o11 -Job $one11; & icacls.exe "$o11\one-click.json" /setowner '*S-1-5-19' | Out-Null; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: not used when somebody else wrote it'
+}
 Remove-Item -LiteralPath $o11 -Recurse -Force
 $move = { param($action, $job = @{}, $online = $null, $keys = @('anydesk'), $scan = -5) $j = New-OneClickJob -Keys $keys; foreach ($k in $job.Keys) { $j.$k = $job[$k] }; Get-JobMove -Job $j -Guide ([pscustomobject]@{ Action = $action }) -LastScan (Get-Date).AddMinutes($scan) -Online $online }
 Assert-Equal "$(& $move 'Network') $(& $move 'Network' @{ Cuts = 2 }) $(& $move 'Cleanup')" 'Offline Wait Cleanup' 'job: goes offline by itself, and waits for a hand when that did not work'
