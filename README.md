@@ -13,6 +13,10 @@ The scan is read-only. Nothing is changed unless it is ticked and you approve it
 
 ![What happened, in order (example data)](docs/story.png)
 
+**The report** is one short sheet for the paperwork: what is gone, what is left, what the customer has to do.
+
+![The report (example data)](docs/report.png)
+
 ## Field workflow
 
 Plug in the USB stick, double-click **`Launch.bat`** and accept the UAC prompt. The big button always
@@ -53,7 +57,7 @@ to pull the cable and goes on by itself once the PC is offline. If only settings
 
 It writes down what it switched off, and only that is switched on again: at the end of the job, with **Go back online**, or
 when you close the window. By hand: `.\Switch-Network.ps1 -On`, or in Windows' network settings. Over Remote Desktop it
-switches nothing off, because that would cut you off.
+switches nothing off, because that would cut you off. If your own remote tool is connected, it warns before it starts.
 
 ## How tools are rated
 

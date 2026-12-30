@@ -15,7 +15,7 @@
 - **Blocking is on by default** for the tools that are often misused, ScreenConnect first of all. LogMeIn Rescue is removed, but not blocked.
 - **A short report.** One sheet for the paperwork, readable at a glance: what was removed, what was put right, what is
   blocked, what is still open and what the customer has to do. The details stay in the files. It only says "blocked"
-  or "put right" when the check agrees.
+  or "fixed" when the check agrees.
 - **Fixes can still be undone after a new scan**, for a week.
 
 ## 2.9.0

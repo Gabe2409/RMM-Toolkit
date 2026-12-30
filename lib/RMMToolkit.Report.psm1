@@ -311,7 +311,7 @@ function New-JobReport {
     }
     $named = { param($states) $j.Tools | Where-Object { $_.State -in $states } | ForEach-Object { $_.Name } }
     & $list 'Removed' 'yes' (& $named @('Removed', 'Removed, not checked yet'))
-    & $list 'Put right' 'yes' $j.Fixed 8
+    & $list 'Problems fixed' 'yes' $j.Fixed 8
     & $list 'Blocked from being installed again' 'yes' ($j.Blocked -replace ' / .*$')
     $open = @(@(& $named 'Came back' | ForEach-Object { "$_ came back" }) + @(& $named 'Not fully gone' | ForEach-Object { "$_ is not fully gone" }) + @($j.Tools | Where-Object { $_.State -eq 'Still there' -and $_.Severity -eq 'High' } | ForEach-Object { $_.Name }) + @($j.Left) + $others | Where-Object { $_ })
     & $list 'Still open' 'no' $open 6
