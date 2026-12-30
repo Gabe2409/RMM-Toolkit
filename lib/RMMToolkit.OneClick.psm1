@@ -36,6 +36,14 @@ function Get-OneClickJob {
     } catch { Write-Verbose "No one-click job: $($_.Exception.Message)" }
 }
 
+function Get-OwnConnection($Scan) {
+    # Pure. Remote tools the technician may be working through right now: trusted ones, and LogMeIn Rescue. Taking the PC offline would cut them off.
+    $in = @(Get-Prop $Scan 'Connections' | Where-Object { $_ -and $_.State -eq 'Established' } | ForEach-Object { [string](Get-Prop $_ 'Tool') })
+    foreach ($t in @(Get-Prop $Scan 'Tools' | Where-Object { $_ -and ($_.Trusted -or $_.Key -eq 'logmeinrescue') })) { if ($in -contains $t.Name) { [string]$t.Name } }
+    # A connection of ScreenConnect carries the maker's full name, not the client it belongs to
+    if (@(Get-Prop $Scan 'Instances' | Where-Object { $_ -and $_.Trusted }) -and @($in -like 'ScreenConnect*')) { 'ScreenConnect' }
+}
+
 function Get-JobMove {
     <#
         What the job does next by itself. Pure. Guide = the answer of Get-ToolkitGuide for this job.

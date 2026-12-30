@@ -153,6 +153,11 @@ if ($env:OS -eq 'Windows_NT' -and (Test-IsAdmin)) {
     Save-OneClickJob -OutputRoot $o11 -Job $one11; & icacls.exe "$o11\one-click.json" /setowner '*S-1-5-19' | Out-Null; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: not used when somebody else wrote it'
 }
 Remove-Item -LiteralPath $o11 -Recurse -Force
+$own11 = { param($trusted, $state, $tool) (Get-OwnConnection ([pscustomobject]@{ Instances = @([pscustomobject]@{ Id = 'a'; Trusted = $trusted })
+    Tools = @([pscustomobject]@{ Key = 'logmeinrescue'; Name = 'LogMeIn Rescue'; Trusted = $false }, [pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Trusted = $false })
+    Connections = @([pscustomobject]@{ Tool = $tool; State = $state }) })) -join ',' }
+$sc11 = @((Get-Content -Raw -Encoding UTF8 (Join-Path $root 'config/rmm-signatures.json') | ConvertFrom-Json).vendors | Where-Object { $_.key -eq 'screenconnect' })[0].name
+Assert-Equal "$(& $own11 $true 'Established' $sc11)|$(& $own11 $false 'Established' $sc11)|$(& $own11 $true 'Listen' $sc11)|$(& $own11 $true 'Established' 'LogMeIn Rescue')|$(& $own11 $true 'Established' 'AnyDesk')" 'ScreenConnect|||LogMeIn Rescue|' 'job: knows when going offline would cut off the technician'
 $move = { param($action, $job = @{}, $online = $null, $keys = @('anydesk'), $scan = -5) $j = New-OneClickJob -Keys $keys; foreach ($k in $job.Keys) { $j.$k = $job[$k] }; Get-JobMove -Job $j -Guide ([pscustomobject]@{ Action = $action }) -LastScan (Get-Date).AddMinutes($scan) -Online $online }
 Assert-Equal "$(& $move 'Network') $(& $move 'Network' @{ Cuts = 2 }) $(& $move 'Cleanup')" 'Offline Wait Cleanup' 'job: goes offline by itself, and waits for a hand when that did not work'
 Assert-Equal "$(& $move 'Restart') $(& $move 'Restart' @{ NoRestart = $true }) $(& $move 'Restart' @{ Tries = 2 })" 'Wait Verify Verify' 'job: the restart is the technician''s decision, and asked for once'

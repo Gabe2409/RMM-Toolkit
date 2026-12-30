@@ -434,8 +434,7 @@ function Invoke-Step([string]$Action) {
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
             $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit takes the PC offline, removes these, checks it and opens the report. It asks before a restart.`n`nRemoving tools can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
             # Working on this PC from afar? Then going offline would leave it without anybody
-            $in = @($script:scan.Connections | Where-Object { $_.State -eq 'Established' } | ForEach-Object { [string](Get-Prop $_ 'Tool') })
-            $mine = @(@($script:scan.Tools | Where-Object { $_.Trusted -or $_.Key -eq 'logmeinrescue' } | ForEach-Object { $_.Name }) + @(if (@($script:scan.Instances | Where-Object { $_.Trusted })) { 'ScreenConnect' }) | Where-Object { $in -contains $_ })
+            $mine = @(Get-OwnConnection $script:scan)
             if ($tools -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
             # Only what the scan had ticked: something harmless today can turn up as High next time
