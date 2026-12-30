@@ -18,9 +18,10 @@ Copy-Item $ping "$wave\wavebrowser.exe"; Copy-Item $ping "$app\SWUpdater.exe"; C
 & $put "$cu\$un\WaveBrowser" @{ DisplayName = 'Wave Browser'; Publisher = 'Wavesor Software'; InstallLocation = $wave; UninstallString = "`"$wave\gone.exe`" --uninstall" }
 & $put "HKEY_LOCAL_MACHINE\SOFTWARE\$un\PC Cleaner_is1" @{ DisplayName = 'PC Cleaner v9'; Publisher = 'PC Cleaner'; InstallLocation = "$env:ProgramFiles\PC Cleaner" }
 & $put "$cu\WaveBrowser" @{ x = '1' }; & $put "$cu\Something Else" @{ x = '1' }
+foreach ($k in "$cu\Microsoft\Windows\CurrentVersion\Run", "$cu\RegisteredApplications") { if (-not (Test-Path "Registry::$k")) { [void](New-Item "Registry::$k") } }      # a new user has neither
 New-ItemProperty "Registry::$cu\Microsoft\Windows\CurrentVersion\Run" -Name 'Wavesor SWUpdater' -Value "`"$app\SWUpdater.exe`" /c" -Force | Out-Null
 & $put "$cu\Clients\StartMenuInternet\WaveBrowser.ABC" @{ '' = 'WaveBrowser' }; & $put "$cu\Clients\StartMenuInternet\WaveBrowser.ABC\shell\open\command" @{ '' = "`"$wave\wavebrowser.exe`"" }
-[void](New-Item "Registry::$cu\RegisteredApplications" -Force); New-ItemProperty "Registry::$cu\RegisteredApplications" -Name 'WaveBrowser.ABC' -Value 'Software\Clients\StartMenuInternet\WaveBrowser.ABC\Capabilities' -Force | Out-Null
+New-ItemProperty "Registry::$cu\RegisteredApplications" -Name 'WaveBrowser.ABC' -Value 'Software\Clients\StartMenuInternet\WaveBrowser.ABC\Capabilities' -Force | Out-Null
 Register-ScheduledTask -TaskName 'Wavesor SWUpdater Core' -Action (New-ScheduledTaskAction -Execute "$app\SWUpdater.exe" -Argument '/c') -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) | Out-Null
 $desk = [Environment]::GetFolderPath('Desktop'); [void](New-Item -ItemType Directory $desk -Force); $l = (New-Object -ComObject WScript.Shell).CreateShortcut("$desk\WaveBrowser.lnk"); $l.TargetPath = "$wave\wavebrowser.exe"; $l.Save()
 $run = Start-Process "$wave\wavebrowser.exe" '-t 127.0.0.1' -WindowStyle Hidden -PassThru
