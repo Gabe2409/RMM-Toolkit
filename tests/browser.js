@@ -1,4 +1,4 @@
-// Drives a real Chrome or Edge over its debugging port. node browser.js <browser.exe> <user data dir> <set|show> [address of the fake search] [extension id]
+// Drives a real Chrome or Edge over its debugging port. node browser.js <browser.exe> <user data dir> <set|show> [address of the fake search] [extension ids, with commas]
 const { spawn } = require('child_process'); const fs = require('fs'); const path = require('path');
 const [exe, dir, what, bad, ext] = process.argv.slice(2); const stay = 1000 * (process.env.STAY || 0);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -33,7 +33,7 @@ setTimeout(() => { console.log('GAVE UP'); process.exit(2) }, 90000 + stay).unre
     out.notify = await page(`(async()=>{ const cr=await import('chrome://resources/js/cr.js'); return (await cr.sendWithPromise('getDefaultValueForContentType','notifications')).setting })()`);
     out.passwords = await pass(`chrome.passwordsPrivate.getSavedPasswordList().then(l=>l.map(x=>x.username).join())`);
   }
-  if (ext) { const e = await open(own + '://extensions/'); out.extension = await e(`chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}).then(l=>l.some(x=>x.id==='${ext}'))`) }
+  if (ext) { const e = await open(own + '://extensions/'); out.extensions = await e(`chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}).then(l=>l.filter(x=>'${ext}'.includes(x.id)&&x.state==='ENABLED').map(x=>x.id).join())`) }
   out.newtab = await (await open(own + '://newtab'))('location.href');
   console.log(JSON.stringify(out));
   cmd('Browser.close'); await new Promise(r => { p.on('exit', r); setTimeout(r, 15000) }); process.exit(0);
