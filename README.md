@@ -178,6 +178,7 @@ name, path or address was filled in: `Folder: *`. Besides that, it holds
 - the version of the toolkit and of Windows, what was done, how long it took and how it ended
 - which known remote tools were found, how they were rated and whether they were removed
 - which steps failed, with the kind of error, and what was still there afterwards
+- which findings the newest scan still has, and which version of the toolkit found them
 - which findings you marked as dealt with or as a false alarm
 - checksums of programs that were rated High
 

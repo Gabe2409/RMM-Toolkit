@@ -821,6 +821,13 @@ Assert-Equal "$($j44.ScreenConnectClients[0].Server) $($j44.ScreenConnectClients
 Assert-Equal (@($j44.Findings | ForEach-Object { "$($_.Category)/$($_.Text)/$($_.Marked)" } | Sort-Object { $_.Length }) -join ' ') '*/*/ Files/New program or archive directly in *: */false alarm Hiding/Tool that hides programs from the uninstall list: */' 'improvement: findings, with the ones marked as a false alarm'
 Assert-Equal (@($j44.NotDone | ForEach-Object { "$($_.Step)/$($_.Result)/$($_.Codes -join ',')" } | Sort-Object { $_.Length }) -join ' ') '*/*/ Folder/FAILED: */UnauthorizedAccessException 0x80070005' 'improvement: what failed, with the kind of error'
 Assert-Equal "$(@($j44.StillThereAfterRemoval)[0].Text) | $($j44.ProgramChecksums -join ',')" "Folder: * | $sum44" 'improvement: what was left, and the checksum of the rated program only'
+# A second scan with a newer version: which findings are still there?
+$logged44 = & $f44 'Low' 'Script' 'PowerShell ran something it fetched from the internet, 2026-01-02: zebra'; $logged44 | Add-Member Past $true
+$two44 = @([pscustomobject]@{ Result = (Get-Content "$a44/result.json" -Raw | ConvertFrom-Json); Steps = @(); Warnings = @(); Seconds = 1 }, [pscustomobject]@{ Result = (Get-Content "$a44/result.json" -Raw | ConvertFrom-Json); Steps = @(); Warnings = @(); Seconds = 1 })
+$two44[1].Result.Version = '2.9.0'; $two44[1].Result | Add-Member Days 30; $two44[1].Result.Findings = @($find44[1], $logged44)
+$n44 = New-ImprovementData -Runs $two44 -Own $own44 -Known @('anydesk')
+Assert-Equal (@($n44.Findings | Where-Object { $_.Category -ne '*' } | Sort-Object Category | ForEach-Object { "$($_.Category)/$($_.InLastScan)/$($_.Toolkit)/$($_.FromLog)" }) -join ' ') 'Files/True/2.9.0/False Hiding/False/2.8.0/False Script/True/2.9.0/True' 'improvement: which findings the newest scan still has, and which version found them'
+Assert-Equal "$($n44.Steps[0].Days) $($n44.Steps[1].Days)" '0 30' 'improvement: how far a scan looked back'
 Assert-Equal ((Save-ImprovementFile -OutputRoot $o44 -ToolkitRoot $kit44) -eq $p44) $true 'improvement: one file per job'
 Set-FindingMark -OutputRoot $o44 -Finding "Files|$($find44[1].Title)"; Assert-Equal (Get-FindingMarks -OutputRoot $o44).Count 0 'improvement: a mark can be taken back'
 Assert-Equal @(Save-ImprovementFile -OutputRoot (Join-Path $d44 'none') -ToolkitRoot $kit44).Count 0 'improvement: no job, no file'

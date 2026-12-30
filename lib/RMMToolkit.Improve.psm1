@@ -134,7 +134,7 @@ function New-ImprovementData {
         $kind = switch ($r.Tool) { 'Triage' { 'Scan' } 'Cleanup' { if ($r.DryRun) { 'Preview' } else { 'Remove' } } 'Verify' { 'Verify' } 'Undo' { 'Undo' } 'Scanner' { 'Second opinion' } default { '*' } }
         $what = @(@($r.Targets) | Where-Object { $_ } | ForEach-Object { Get-ResultGroup $_ } | Select-Object -Unique)
         $said = @(Group-Rows @($x.Warnings | ForEach-Object { [pscustomobject][ordered]@{ Text = (& $text $_); Codes = @(Get-ErrorCodes $_) } }))
-        [pscustomobject][ordered]@{ Step = $kind; Toolkit = (& $version $r); What = $what; Result = (& $word $r.Verdict); ExitCode = [int]$r.ExitCode; Seconds = $x.Seconds; Warnings = $said }
+        [pscustomobject][ordered]@{ Step = $kind; Toolkit = (& $version $r); What = $what; Result = (& $word $r.Verdict); ExitCode = [int]$r.ExitCode; Days = [int](Get-Prop $r 'Days'); Seconds = $x.Seconds; Warnings = $said }
     }
     # Each tool as the first scan saw it
     $seen = @{}
@@ -146,23 +146,24 @@ function New-ImprovementData {
         if ($seen["sc:$($i.Id)"]) { continue }; $seen["sc:$($i.Id)"] = $true
         [pscustomobject][ordered]@{ Server = $(if ("$($i.CallbackHost)" -like '*.screenconnect.com') { 'rented from ScreenConnect' } else { 'own address' }); Type = $(if ("$($i.SessionType)" -in 'Access', 'Support', 'Meeting') { [string]$i.SessionType } else { '*' }); Expected = [bool]$i.Trusted; Removed = $chosen -contains "sc:$($i.Id)" }
     } }
-    # Findings of all scans, the same one only once
-    $all = @{}; foreach ($x in $scans) { foreach ($f in @($x.Result.Findings)) { if ($f) { $all["$($f.Severity)|$($f.Category)|$($f.Title)"] = $f } } }
-    $findings = foreach ($f in ($all.Keys | Sort-Object | ForEach-Object { $all[$_] })) {
-        $fix = Get-Prop $f 'Fix'
-        [pscustomobject][ordered]@{ Rating = (& $word $f.Severity); Category = (& $word $f.Category); Text = (& $text $f.Title); CanBeFixed = [bool]$fix; Fixed = [bool]($fix -and $chosen -contains [string]$fix.Id); Marked = $(switch ($Marks["$($f.Category)|$($f.Title)"]) { 'wrong' { 'false alarm' } 'done' { 'dealt with' } default { '' } }) }
+    # Findings of all scans, the same one only once. Toolkit = the last version that found it, InLastScan = still found by the newest scan
+    $all = @{}; $by = @{}; $now = @{}
+    foreach ($x in $scans) { $now = @{}; foreach ($f in @($x.Result.Findings)) { if ($f) { $k = "$($f.Severity)|$($f.Category)|$($f.Title)"; $all[$k] = $f; $by[$k] = & $version $x.Result; $now[$k] = $true } } }
+    $findings = foreach ($k in ($all.Keys | Sort-Object)) {
+        $f = $all[$k]; $fix = Get-Prop $f 'Fix'
+        [pscustomobject][ordered]@{ Rating = (& $word $f.Severity); Category = (& $word $f.Category); Text = (& $text $f.Title); InLastScan = $now.ContainsKey($k); Toolkit = $by[$k]; FromLog = [bool](Get-Prop $f 'Past'); CanBeFixed = [bool]$fix; Fixed = [bool]($fix -and $chosen -contains [string]$fix.Id); Marked = $(switch ($Marks["$($f.Category)|$($f.Title)"]) { 'wrong' { 'false alarm' } 'done' { 'dealt with' } default { '' } }) }
     }
     # Steps that didn't end with a plain "done"
     $odd = foreach ($x in $did) { foreach ($s in $x.Steps) {
         if ($s.Result -match '^(OK|Done|Saved|Removed|Stopped|Disabled|Uninstalled|Moved|already)') { continue }
         [pscustomobject][ordered]@{ Step = (& $word $s.Step); On = (& $text $s.Target); Result = (& $text $s.Result); Codes = @(@(Get-ErrorCodes $s.Result) + @(Get-Prop $s 'Code' | Where-Object { $_ -match '^[A-Za-z]{3,60} 0x[0-9a-f]{8}$' }) | Select-Object -Unique) }
     } }
-    $still = foreach ($x in $checks) { foreach ($f in @($x.Result.Findings)) { if ($f) { [pscustomobject][ordered]@{ Text = (& $text $f.Title) } } } }
+    $still = foreach ($x in $checks) { foreach ($f in @($x.Result.Findings)) { if ($f) { [pscustomobject][ordered]@{ Toolkit = (& $version $x.Result); Text = (& $text $f.Title) } } } }
     $sums = foreach ($f in $all.Values) { if ($f.Severity -eq 'High' -and $f.Title -match '\.(exe|dll|msi|scr|com|bat|cmd|ps1|vbs|js|hta)$' -and "$(Get-Prop $f 'Detail')" -match 'SHA256 ([0-9A-Fa-f]{64})\b') { $Matches[1].ToUpperInvariant() } }
 
     [pscustomobject][ordered]@{
         About       = 'Improvement file of the RMM Toolkit. Shows what worked and what did not, for making the toolkit better. It holds nothing about the customer: a * stands for a name, path or address that was left out. It is not sent anywhere by itself.'
-        Format      = 1
+        Format      = 2
         Toolkit     = Get-ToolkitVersion
         Lists       = $(if ($Lists -match '^[\d.]{1,20}$') { $Lists } else { '*' })
         Windows     = $Windows
