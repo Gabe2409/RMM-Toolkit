@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Continue'
 if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Set RMMTK_THROWAWAY_PC=yes to run it.' }
 $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-real'
-$script:fail = 0; $script:owner = @{}
+$script:fail = 0; $script:owner = @{}; $script:pointer = @{}
 function Check($Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 
 function Get-PcState {
@@ -37,10 +37,17 @@ function Get-PcState {
         foreach ($n in $k.GetSubKeyNames()) {
             $line = "COMPONE $key\$n"; if ($script:owner.ContainsKey($line)) { continue }
             $x = try { $k.OpenSubKey($n) } catch { }; if (-not $x) { continue }
-            $script:owner[$line] = @(@($x.GetValue('')) + @(foreach ($y in 'InprocServer32', 'LocalServer32', 'TreatAs', 'AppID') { $z = try { $x.OpenSubKey($y) } catch { }; if ($z) { "$y $($z.GetValue(''))"; $z.Close() } }) + @("holds $($x.GetSubKeyNames() -join ' ')") | Where-Object { $_ }) -join ' | '
+            $script:owner[$line] = @(@($x.GetValue('')) + @(foreach ($y in 'InprocServer32', 'LocalServer32', 'TreatAs') { $z = try { $x.OpenSubKey($y) } catch { }; if ($z) { "$y $($z.GetValue(''))"; $z.Close() } }) + @("holds $($x.GetSubKeyNames() -join ' ')") | Where-Object { $_ }) -join ' | '
+            # Windows gives some of its own classes a new number whenever it likes. Those hold nothing but the AppID they belong to, so they count by that.
+            if ($app = [string]$x.GetValue('AppID')) {
+                $a = Get-Item -LiteralPath "Registry::HKLM\SOFTWARE\Classes\AppID\$app" -ErrorAction SilentlyContinue
+                $script:owner[$line] += " | AppID $app$(if ($a) { " '$($a.GetValue(''))' $(foreach ($v in 'LocalService', 'DllSurrogate', 'RunAs') { if ($null -ne $a.GetValue($v)) { "$v=$($a.GetValue($v))" } })" } else { ', which is not there' })"
+                if (-not $x.SubKeyCount -and $x.ValueCount -eq 1) { $script:pointer[$line] = "COMPONE $key, only a pointer to AppID $app"; $script:owner[$script:pointer[$line]] = $script:owner[$line]; Write-Host "  $line$($script:owner[$line])" }
+            }
             $x.Close()
         }
     }
+    foreach ($line in $script:pointer.Keys) { if ($s.Remove($line)) { [void]$s.Add($script:pointer[$line]) } }
     & $sub 'CREDPRV' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers'
     foreach ($l in 'Application', 'System') { & $sub 'EVTSRC ' "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\$l" }
     & $val 'FIREWAL' 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'
@@ -90,7 +97,7 @@ function Compare-WithBefore($Clean) {
     $waits = @($left | Where-Object { $x = $_; ($x -match '^(FOLDER|SYSFILE|LINK)\s+(.+)$' -and $queue -contains $Matches[2]) -or ($x -match '^(SERVICE|DRIVER)\s+(.+)$' -and $gone -contains $Matches[2]) })
     $left = @($left | Where-Object { $waits -notcontains $_ })
     Write-Host "`n--- What is left on the PC ($($left.Count)), and what goes at the restart ($($waits.Count)) ---"
-    $left | Select-Object -First 60 | ForEach-Object { Write-Host "  LEFT $_" }
+    $left | Select-Object -First 60 | ForEach-Object { Write-Host "  LEFT $_ $($script:owner[$_])" }
     $waits | ForEach-Object { Write-Host "  WAIT $_" }
     foreach ($d in (@($left) + @($waits) | Where-Object { $_ -match '^FOLDER\s+(.+)$' } | ForEach-Object { $Matches[1] })) {
         Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { Write-Host "    $($_.FullName) [$($_.Attributes)]" }

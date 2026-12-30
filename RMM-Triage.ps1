@@ -226,8 +226,8 @@ foreach ($i in $scInstances) {
         "Client $(Get-InstanceKey $i); $(if ($i.ServiceName) { "service '$($i.ServiceName)' [$($i.State)]" } else { "no service, $($i.State)" }); type $($i.SessionType)$(if ($arrived) { "; installed $($arrived.ToString('yyyy-MM-dd HH:mm'))" })" 'ScreenConnect'
     if ($trusted -and $i.ServiceName -and $i.StartMode -in 'Manual', 'Disabled') { Add-Finding 'Low' 'ScreenConnect' "Your own ScreenConnect client no longer starts by itself: $($i.ServiceName) [$($i.StartMode)]" 'Attackers do this to lock the support company out. Once the PC is clean, set it back to Automatic in services.msc.' }
     if ($trusted -and $i.Executable -and [IO.File]::Exists($i.Executable)) {
-        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($i.Executable); $safe = [string](Get-Prop (Get-Prop $wl 'safeVersions') 'screenconnect')
-        if ("$($v.CompanyName) $($v.ProductName)" -match 'ScreenConnect|ConnectWise' -and (Test-OldVersion $v.FileVersion $safe)) { Add-Finding 'Medium' 'ScreenConnect' "Your own ScreenConnect client is version $($v.FileVersion): it has a known hole that attackers use" "Safe from version $safe (CVE-2026-84869). Update it here, at your other customers and on the computers you work from: the SCKit worm goes through this hole." }
+        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($i.Executable); $fixedIn = [string](Get-Prop (Get-Prop $wl 'safeVersions') 'screenconnect')
+        if ("$($v.CompanyName) $($v.ProductName)" -match 'ScreenConnect|ConnectWise' -and (Test-OldVersion $v.FileVersion $fixedIn)) { Add-Finding 'Medium' 'ScreenConnect' "Your own ScreenConnect client is version $($v.FileVersion): it has a known hole that attackers use" "Safe from version $fixedIn (CVE-2026-84869). Update it here, at your other customers and on the computers you work from: the SCKit worm goes through this hole." }
     }
 }
 foreach ($f in $scFolders) {
@@ -328,8 +328,8 @@ if ($theirs) {
 # One entry a day: a managed PC can have many of these
 foreach ($g in ($scripts | Where-Object { -not $_.Visitor } | Group-Object { "$($_.Severity)|$($_.Time.Date)" })) {
     $first = $g.Group[0]; $times = ($g.Group | Measure-Object Count -Sum).Sum; $hosts = @($g.Group | ForEach-Object { $_.Hosts } | Select-Object -Unique)
-    $who = @($g.Group | ForEach-Object { $_.User } | Where-Object { $_ } | Select-Object -Unique); $files = @($g.Group | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -Unique)
-    Add-Finding $first.Severity 'Script' "PowerShell ran something it fetched from the internet, $($first.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($times -gt 1) { " and $($times - 1) more time$(if ($times -gt 2) { 's' })" }): $(Format-Few ($g.Group | ForEach-Object { $_.Headline }) 2)" "$(if ($who) { "Account: $(Format-Few $who 3). " })$(if ($files) { "Script: $(Format-Few $files 3). " })$(if ($hosts) { "It talks to: $(Format-Few $hosts 6). " })Installers do this too. The whole text is in commands.txt." -Past
+    $who = @($g.Group | ForEach-Object { $_.User } | Where-Object { $_ } | Select-Object -Unique); $paths = @($g.Group | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -Unique)
+    Add-Finding $first.Severity 'Script' "PowerShell ran something it fetched from the internet, $($first.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($times -gt 1) { " and $($times - 1) more time$(if ($times -gt 2) { 's' })" }): $(Format-Few ($g.Group | ForEach-Object { $_.Headline }) 2)" "$(if ($who) { "Account: $(Format-Few $who 3). " })$(if ($paths) { "Script: $(Format-Few $paths 3). " })$(if ($hosts) { "It talks to: $(Format-Few $hosts 6). " })Installers do this too. The whole text is in commands.txt." -Past
 }
 foreach ($g in ($d['Events'] | Where-Object { $_ -and $_.Source -eq 'Log emptied' } | Sort-Object Time | Group-Object { "$($_.User)|$($_.Time.Date)" })) {
     $logs = @($g.Group | ForEach-Object { $_.Message } | Select-Object -Unique | Sort-Object { $_ -notin 'Security', 'System', 'Application' }, { $_ })
@@ -422,8 +422,8 @@ $wmi = @($d['Wmi'])[0]
 foreach ($c in @(if ($wmi) { $wmi.Consumers })) {
     if ($c.Name -eq 'SCM Event Log Consumer') { continue }   # Windows default
     # Only these two classes can run something; the others just write to a log
-    $runs = $c.Class -match '^(CommandLine|ActiveScript)EventConsumer$'
-    Add-Finding $(if ($runs) { 'High' } else { 'Low' }) 'Startup' "Hidden WMI startup: $($c.Name) ($($c.Class))" ([string]$c.Command) -Fix $(if ($runs) { New-WmiFix $c -On:(Test-SuspiciousCommand ([string]$c.Command)) })
+    $isCode = $c.Class -match '^(CommandLine|ActiveScript)EventConsumer$'
+    Add-Finding $(if ($isCode) { 'High' } else { 'Low' }) 'Startup' "Hidden WMI startup: $($c.Name) ($($c.Class))" ([string]$c.Command) -Fix $(if ($isCode) { New-WmiFix $c -On:(Test-SuspiciousCommand ([string]$c.Command)) })
 }
 foreach ($p in ($processes | Where-Object { $_.CommandLine -and (Test-PatternMatch -Text $_.CommandLine -Patterns @($wl.screenBlockerPatterns)) })) {
     Add-Finding 'Medium' 'Screen blocker' "Running now: $($p.Name) (PID $($p.ProcessId)) as a full-screen or remote-controlled browser" $p.CommandLine

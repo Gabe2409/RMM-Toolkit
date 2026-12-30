@@ -1167,6 +1167,14 @@ Assert-Equal "$([IO.File]::ReadAllText("$dir45/lib/RMMToolkit.Common.psm1") -mat
 Remove-Item $dir45 -Recurse -Force
 Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1') -Force -DisableNameChecking
 
+# The scan is one long script: a name used for what was read must not be used again for something else
+$ast46 = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'RMM-Triage.ps1'), [ref]$null, [ref]$null)
+$set46 = @($ast46.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Operator -eq 'Equals' -and $n.Left -is [Management.Automation.Language.VariableExpressionAst] }, $true) | Where-Object {
+    $up = $_.Parent; while ($up -and $up -isnot [Management.Automation.Language.FunctionDefinitionAst] -and $up -isnot [Management.Automation.Language.ScriptBlockExpressionAst]) { $up = $up.Parent }; -not $up })
+$read46 = @($set46 | Where-Object { $_.Right.Extent.Text -match '\$d\[' } | ForEach-Object { $_.Left.VariablePath.UserPath } | Select-Object -Unique)
+$twice46 = @($set46 | Where-Object { $n = $_.Left.VariablePath.UserPath; $read46 -contains $n -and $_.Right.Extent.Text -notmatch "\`$(d\[|$n\b)" } | ForEach-Object { "$($_.Left.VariablePath.UserPath) in line $($_.Extent.StartLineNumber)" })
+Assert-Equal "$($read46.Count -gt 5) $($twice46 -join '; ')" 'True ' 'scan: names of what was read are not used twice'
+
 # ---------------------------------------------------------------------------
 # 46. What the visitors ran
 # ---------------------------------------------------------------------------
