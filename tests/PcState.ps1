@@ -38,16 +38,18 @@ function Get-PcState {
             $line = "COMPONE $key\$n"; if ($script:owner.ContainsKey($line)) { continue }
             $x = try { $k.OpenSubKey($n) } catch { }; if (-not $x) { continue }
             $script:owner[$line] = @(@($x.GetValue('')) + @(foreach ($y in 'InprocServer32', 'LocalServer32', 'TreatAs') { $z = try { $x.OpenSubKey($y) } catch { }; if ($z) { "$y $($z.GetValue(''))"; $z.Close() } }) + @("holds $($x.GetSubKeyNames() -join ' ')") | Where-Object { $_ }) -join ' | '
-            # Windows gives some of its own classes a new number whenever it likes. Those hold nothing but the AppID they belong to, so they count by that.
             if ($app = [string]$x.GetValue('AppID')) {
                 $a = Get-Item -LiteralPath "Registry::HKLM\SOFTWARE\Classes\AppID\$app" -ErrorAction SilentlyContinue
                 $script:owner[$line] += " | AppID $app$(if ($a) { " '$($a.GetValue(''))' $(foreach ($v in 'LocalService', 'DllSurrogate', 'RunAs') { if ($null -ne $a.GetValue($v)) { "$v=$($a.GetValue($v))" } })" } else { ', which is not there' })"
-                if (-not $x.SubKeyCount -and $x.ValueCount -eq 1) { $script:pointer[$line] = "COMPONE $key, only a pointer to AppID $app"; $script:owner[$script:pointer[$line]] = $script:owner[$line]; Write-Host "  $line$($script:owner[$line])" }
+                if (-not $a -and -not $x.SubKeyCount -and $x.ValueCount -eq 1) { $script:pointer[$line] = $key; Write-Host "  $line $($script:owner[$line])" }
             }
             $x.Close()
         }
     }
-    foreach ($line in $script:pointer.Keys) { if ($s.Remove($line)) { [void]$s.Add($script:pointer[$line]) } }
+    # Every Windows has two classes with random numbers that hold nothing but a pointer to an AppID that isn't there, and swaps
+    # them for new ones whenever it likes, also while nothing but a scan runs. So those count by how many there are.
+    $count = @{}
+    foreach ($line in $script:pointer.Keys) { if ($s.Remove($line)) { $key = $script:pointer[$line]; $count[$key] = 1 + [int]$count[$key]; [void]$s.Add("COMPONE $key, a pointer to nothing, number $($count[$key])") } }
     & $sub 'CREDPRV' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers'
     foreach ($l in 'Application', 'System') { & $sub 'EVTSRC ' "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\$l" }
     & $val 'FIREWAL' 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'
