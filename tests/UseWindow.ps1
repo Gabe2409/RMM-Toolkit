@@ -135,7 +135,8 @@ function Use-Window([string]$OutputRoot, [scriptblock]$Steps, [string]$More = ''
         $win = if ($script:fromInside) { New-Object Rmmtk.Far $talk } else { $frame }
         # One element by its name in the layout, or by what is written on it
         $part  = { param($value, $how = 'id') $e = $null; for ($k = 0; $k -lt 10 -and -not $e; $k++) { if ($k) { Start-Sleep -Milliseconds 500 }; $e = $win.Find($how, $value) }; if (-not $e) { & $show; throw "the window has no $value" }; $e }
-        $text  = { param($name) $e = $win.Find('id', $name); if ($e) { $e.Name } else { '' } }
+        # While the window redraws, Windows says for about a tenth of a second that something in it does not exist: look again
+        $text  = { param($name) $t = ''; for ($k = 0; $k -lt 4 -and -not $t; $k++) { if ($k) { Start-Sleep -Milliseconds 150 }; $e = $win.Find('id', $name); if ($e) { $t = $e.Name } }; $t }
         $click = { param($name) (& $part $name).Press() }
         $wait  = { param($pattern, $seconds) $t = ''; for ($i = 0; $i -lt $seconds * 2; $i++) { $t = & $text 'TxtTitle'; if ($t -match $pattern) { break }; Start-Sleep -Milliseconds 500 }; $t }
         # A question of the window: 1 = OK, 2 = Cancel, 6 = Yes, 7 = No
