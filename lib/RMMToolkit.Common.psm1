@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.10.0' }
+function Get-ToolkitVersion { '2.11.0' }
 
 function New-Fix {
     <#
@@ -133,7 +133,7 @@ function Test-LookedFor {
     #>
     param($Finding, $Seen, $Scan)
     $looked = { param($s, $part) $p = if ($s) { $s.PSObject.Properties['Parts'] }; -not $p -or @($p.Value) -contains $part }
-    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
+    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = 'Browser', 'Last resort' }
     foreach ($part in $of.Keys) { if ($of[$part] -contains $Finding.Category -and (& $looked $Seen $part) -and -not (& $looked $Scan $part)) { return $false } }
     $days = [int](Get-Prop $Scan 'Days')
     if (-not $days -or -not ($Finding.Category -in 'Files', 'Download', 'New files' -or $Finding.Title -like '*, in a zip file: *')) { return $true }

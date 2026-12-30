@@ -194,10 +194,10 @@ foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      #
 foreach ($t in $todo) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
 
 # The customer's bookmarks out of a rogue browser. Without them it stays.
-$keep = @{}
+$keep = @{}; $saved = @{}
 foreach ($t in $todo) {
     if ($t.Kind -ne 'adware' -or -not @(Get-ProfileFiles $t.Folders 'Bookmarks').Count -or -not (Approve-Step $t.Name "Save its bookmarks to the customer's desktop")) { continue }
-    try { foreach ($f in @(Export-Bookmarks -Folders $t.Folders -Name $t.Name)) { Add-Action 'Bookmarks' $f 'Saved' } }
+    try { foreach ($f in @(Export-Bookmarks -Folders $t.Folders -Name $t.Name)) { Add-Action 'Bookmarks' $f 'Saved'; $saved[$t.Name] = $true } }
     catch { $keep[$t.Key] = $true; Add-Action 'Bookmarks' $t.Name "FAILED: $($_.Exception.Message). Its folders stay, so that nothing is lost: save them by hand." }
 }
 
@@ -273,7 +273,7 @@ $sum | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding UTF8
 Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
-        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
+        else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) + @($saved.Keys | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Bookmarks'; Title = $_ } }) }
 $next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names.$(if ($wayIn) { ' Disconnect the network, then remove.' })", 'Cleanup' }
         elseif ($rem) { "Not removed: $(Format-Few $rem). Restart$off, then verify.", 'Verify' }
         elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot$off, then verify.", 'Verify' }

@@ -1353,4 +1353,13 @@ $reg = @{ 'HKLM\SOFTWARE\Policies\Google\Chrome' = @{ DefaultSearchProviderSearc
 $p48 = @(Get-BrowserPolicyFindings -Read $read -Keys { param($h, $p) if ($p -like '*Chrome\ExtensionSettings') { 'b' * 32 } } -Hive HKLM)
 Assert-Equal (@($p48 | ForEach-Object { "$($_.Title -replace ' \(all users\)'): $($_.Fix.Data.Changes.Count)" }) -join '; ') "Chrome is forced to keep an extension: $('b' * 32): 2; Chrome always opens these pages: http://y.test: 2; Chrome has a fixed search engine: http://x.test: 3" 'policies: everything that belongs to it goes, so that the browser is not "managed" any more'
 
+# 49. The sheet for a PC with adware only
+$ad49 = @{ Tools = @([pscustomobject]@{ Key = 'ad-wavebrowser'; Name = 'Wave Browser'; Severity = 'Medium'; Trusted = $false; Pick = $true; Why = 'running now'; InstalledOn = ''; Controller = '' }, [pscustomobject]@{ Key = 'ad-pccleaner'; Name = 'PC Cleaner'; Severity = 'Medium'; Trusted = $false; Pick = $false; Why = ''; InstalledOn = ''; Controller = '' }) }
+$l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49)) -Computer 'PC1'
+Assert-Equal "$($l -match '<h1>Unwanted software removal</h1>') $($l -match 'To be removed: Wave Browser\.') $($l -match 'Remove Wave Browser\.') $($l -match 'Ask whether PC Cleaner is wanted') $($l -match 'offline')" 'True True True True False' 'sheet: adware found, nothing about remote access'
+$c49 = & $whole 'Cleanup' 50 'Green' $false @('ad-wavebrowser'); $c49.Findings = @([pscustomobject]@{ Severity = 'Info'; Category = 'Bookmarks'; Title = 'Wave Browser' })
+$l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49), $c49) -Computer 'PC1'
+Assert-Equal "$($l -match 'Verify to be sure\.') $($l -match 'Verify the removal\.') $($l -match 'Bookmarks of Wave Browser are on the desktop') $($l -match 'offline|estart')" 'True True True False' 'sheet: adware removed, no restart, where the bookmarks are'
+Assert-Equal ((Format-FixedList @('Chrome lets this site send notifications: https://a.test (pat)', 'Chrome lets this site send notifications: https://b.test (pat)', 'Chrome lets every site ask to send notifications (pat)', 'Chrome extension sends every search to q.test: Quick: Find (pat)', 'Edge searches with Quick (q.test) (pat)', 'Proxy set')) -join ' / ') 'Chrome extension removed: Quick: Find (pat) / Hijacked search in Edge removed: Quick (q.test) (pat) / Proxy set / 2 pop-up sites removed / Website notifications turned off in Chrome' 'sheet: one line per extension, only a number for the sites'
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

@@ -241,7 +241,7 @@ $rows = if ($DryRun) { @($actions | ForEach-Object { [pscustomobject]@{ Severity
                @($actions | Where-Object { $_.Step -eq 'Fix' } | ForEach-Object { $ok = $_.Result -like 'Done*'; [pscustomobject]@{ Severity = $(if ($ok) { 'Info' } else { 'Medium' }); Category = $(if ($ok) { 'Put right' } else { 'Not done' }); Title = "$($_.Target)$(if (-not $ok) { ": $($_.Result)" })"; Detail = $_.Result } }) + $note }
 $next = if ($DryRun) { "Preview ready: $($todo.Count) fix$(if ($todo.Count -ne 1) { 'es' }).", 'Cleanup' }
         elseif ($rem) { 'Some items could not be put right (see Findings).', 'Verify' }
-        else { "Put right: $($todo.Count). Restart, then verify.", 'Verify' }
+        else { "Put right: $($todo.Count). $(if (@($todo | Where-Object { $_.Kind -notin 'Notify', 'Browser' }).Count) { 'Restart, then verify.' } else { 'Verify it.' })", 'Verify' }
 $code = [int]($rem.Count -gt 0)
 Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($DryRun) { 'Amber' } elseif ($rem) { 'Red' } elseif ($wait) { 'Amber' } else { 'Green' }) -DryRun $DryRun -Targets $wanted `
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')

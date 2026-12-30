@@ -1,5 +1,21 @@
 # Changes
 
+## 2.11.0
+
+- **Adware goes by name.** Wave Browser, OneLaunch, OneStart, WebDiscover, fake cleaners and about 30 others are removed
+  whole. Rogue browsers and clear fakes start ticked. Cleaners the customer may have paid for start unticked: ask.
+- **Bookmarks first.** Before a rogue browser is removed, its bookmarks are saved on the customer's desktop for Chrome or
+  Edge to import. If passwords are saved in it, the window warns; the toolkit doesn't copy them.
+- **Hijacked search and new tab in Chrome and Edge.** Finds the kind that sits in the browser profile, where no setting and
+  no policy shows it, and takes out only that.
+- **Bad extensions** are recognised by a public list of about 8,000 (updated weekly), or because they take over the
+  search. They are removed, and so is the order that would install them again.
+- **Pop-up notifications.** Sites that spam the desktop are blocked, and website notifications can be turned off
+  altogether, without the message "managed by your organization". Gmail, Teams, Facebook and other well-known sites stay.
+- **Last resort: a fresh browser profile** with the old bookmarks, saved passwords and history. Never ticked by itself, can be undone.
+- **The browser check always runs**, and the toolkit closes open browsers itself after you said yes once.
+- **Only adware? Then the PC stays online**, and restarts only if a file is in use. The report doesn't talk about remote access either.
+
 ## 2.10.0
 
 - **One click for the whole job.** After the scan, **Clean this PC** asks once and does the rest: it takes the PC
