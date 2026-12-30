@@ -558,6 +558,137 @@ function Get-RemoteSessions {
 }
 
 # ---------------------------------------------------------------------------
+# What the visitors ran. ScreenConnect's own log only says how long a command was.
+# The script it came in may still lie in its temp folder, and Windows itself keeps
+# a copy of every PowerShell script that has something odd in it.
+# ---------------------------------------------------------------------------
+$script:VisitorFolder = '\\(SystemTemp|Temp)\\ScreenConnect\\\d+(\.\d+){1,3}\\'
+$script:OwnScript = '\\(RMMToolkit\.\w+\.psm1|RMM-(Triage|Cleanup|Fix)\.ps1|ScreenConnect-Cleanup\.ps1|Toolkit-GUI\.ps1|Update-Toolkit\.ps1|Second-Opinion\.ps1|Get-InstalledPrograms\.ps1)$'
+
+function Join-ScriptPart {
+    # Pure. Windows logs a long script in numbered parts (Time, User, Part, Of, Id, Path, Text): one entry per script, Missing = parts that are no longer there
+    param($Parts = @())
+    foreach ($g in (@($Parts | Where-Object { $_ }) | Group-Object Id)) {
+        $p = @($g.Group | Sort-Object { [int]$_.Part } -Unique)
+        [pscustomobject]@{ Time = $p[0].Time; User = [string]$p[0].User; Path = [string]$p[0].Path; Text = -join @($p | ForEach-Object { $_.Text }); Missing = [Math]::Max(0, [int]$p[0].Of - $p.Count); From = 'Windows'' PowerShell log' }
+    }
+}
+
+function Get-LoggedScripts {
+    # Windows marks scripts with something odd in them as a warning and always keeps those. The rest only where a company switched that on.
+    param([Parameter(Mandatory)][datetime]$Since)
+    $log = 'Microsoft-Windows-PowerShell/Operational'; $names = @{}
+    $read = { param($level) try { Get-WinEvent -FilterHashtable @{ LogName = $log; Id = 4104; Level = $level; StartTime = $Since } -MaxEvents 3000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatching(Events|Logs)Found') { throw } } }
+    $policy = Get-RegValues HKLM 'SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
+    $events = @(& $read 3) + @(if ($policy -and $policy['EnableScriptBlockLogging'] -eq 1) { & $read 5 | Where-Object { "$($_.Properties[4].Value)" -match $script:VisitorFolder } })
+    Join-ScriptPart @(foreach ($e in $events) {
+        if (@($e.Properties).Count -lt 4) { continue }
+        $path = if (@($e.Properties).Count -gt 4) { [string]$e.Properties[4].Value } else { '' }
+        if ($path -match $script:OwnScript) { continue }
+        $sid = [string]$e.UserId; if (-not $names.ContainsKey($sid)) { $names[$sid] = $(try { $e.UserId.Translate([Security.Principal.NTAccount]).Value -replace '^.*\\' } catch { $sid }) }
+        [pscustomobject]@{ Time = $e.TimeCreated; User = $names[$sid]; Part = [int]$e.Properties[0].Value; Of = [int]$e.Properties[1].Value; Text = [string]$e.Properties[2].Value; Id = [string]$e.Properties[3].Value; Path = $path }
+    })
+}
+
+function Get-LeftScripts {
+    # Scripts that still lie in ScreenConnect's temp folders
+    param([string[]]$Folders = @(Get-ScreenConnectFolders | Where-Object { $_ -match '\\(SystemTemp|Temp)\\ScreenConnect$' }))
+    foreach ($d in $Folders) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(ps1|psm1|cmd|bat|vbs|vbe|js|jse|wsf|hta)$' } | Select-Object -First 200)) {
+            [pscustomobject]@{ Time = $f.CreationTime; User = ''; Path = $f.FullName; Text = $(try { Read-LogText $f.FullName 1MB } catch { '' }); Missing = 0; From = 'file' }
+        }
+    }
+}
+
+function Expand-HiddenCommand([string]$Text) {
+    # Pure. What stands behind "powershell -enc ..." in readable form, or nothing
+    foreach ($m in [regex]::Matches($Text, '(?i)\s-e(?:nc?|ncodedcommand)?\s+["'']?([A-Za-z0-9+/]{16,}={0,2})')) {
+        try { $t = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($m.Groups[1].Value)); if ($t -match '^[\x09\x0A\x0D\x20-\x7E]+$') { $t } } catch { }
+    }
+}
+
+function Get-ScriptHeadline([string]$Text, [int]$Most = 120) {
+    # Pure. The first line that does something
+    foreach ($l in ($Text -split '\r?\n')) {
+        $l = ($l -replace '[\x00-\x20]+', ' ').Trim()
+        if (-not $l -or $l -match '^(#|::|@?rem\b|@?echo off\b|@?chcp\b|@?setlocal\b|<#|\$ErrorActionPreference|\$ProgressPreference|param\s*\()') { continue }
+        return $(if ($l.Length -gt $Most) { $l.Substring(0, $Most) + '...' } else { $l })
+    }
+    return ''
+}
+
+function Get-ScriptHosts([string]$Text) {
+    # Pure. The addresses a script talks to
+    @([regex]::Matches($Text, '(?i)\bhttps?://([a-z0-9][a-z0-9.-]*[a-z0-9])') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } | Select-Object -Unique)
+}
+
+function Get-ScriptRating {
+    <#
+        Pure. High, Medium, Low or nothing. What a visitor ran is always worth telling,
+        and an alarm when it fetched or hid something. Of all other scripts only those
+        count that ran what they fetched, and only as a hint: installers do that too.
+    #>
+    param([string]$Text, [bool]$Visitor, [string[]]$Patterns, [string[]]$RunPatterns, [string[]]$LurePatterns, [string[]]$BadHosts)
+    if (@(Get-ScriptHosts $Text | Where-Object { Test-HostListed $_ $BadHosts }).Count) { return 'High' }
+    if ($Visitor) { if (Test-PatternMatch -Text $Text -Patterns $Patterns) { return 'High' }; return 'Medium' }
+    if (Test-PatternMatch -Text $Text -Patterns $RunPatterns) { if (Test-PatternMatch -Text $Text -Patterns $LurePatterns) { return 'High' }; return 'Low' }
+    return ''
+}
+
+function Select-ScriptRuns {
+    # Pure. The scripts worth telling, each once: the file and Windows' copy of it are the same script
+    param($Scripts = @(), [string[]]$Patterns, [string[]]$RunPatterns, [string[]]$LurePatterns, [string[]]$BadHosts)
+    $seen = @{}
+    foreach ($s in (@($Scripts | Where-Object { $_ -and "$($_.Text)".Trim() }) | Sort-Object Time)) {
+        $visitor = $s.Path -match $script:VisitorFolder
+        $key = if ($visitor) { $s.Path.ToLowerInvariant() } else { ($s.Text -replace '\s+', ' ').Trim() }
+        if ($seen[$key]) { $seen[$key].Count += [int](-not $visitor); if (-not $seen[$key].User) { $seen[$key].User = $s.User }; continue }
+        $plain = @(Expand-HiddenCommand $s.Text) -join "`r`n"; $all = "$($s.Text)`r`n$plain"
+        $sev = Get-ScriptRating -Text $all -Visitor $visitor -Patterns $Patterns -RunPatterns $RunPatterns -LurePatterns $LurePatterns -BadHosts $BadHosts
+        if (-not $sev) { continue }
+        $x = [pscustomobject][ordered]@{ Time = $s.Time; Severity = $sev; Visitor = $visitor; Who = ''; Own = $false; User = $s.User; Path = $s.Path; From = $s.From; Missing = $s.Missing; Count = 1
+            Headline = Get-ScriptHeadline $(if ($plain) { $plain } else { $s.Text }); Hosts = @(Get-ScriptHosts $all); Text = $s.Text; Plain = $plain }
+        $seen[$key] = $x; $x
+    }
+}
+
+function Get-ScriptRuns {
+    param([Parameter(Mandatory)][datetime]$Since, [Parameter(Mandatory)]$Watchlist)
+    Select-ScriptRuns -Scripts (@(Get-LeftScripts | Where-Object { $_.Time -ge $Since }) + @(Get-LoggedScripts -Since $Since)) -Patterns @($Watchlist.suspiciousCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) -BadHosts @($Watchlist.knownBadHosts)
+}
+
+function Join-VisitorScript {
+    <#
+        Pure apart from what it notes in both lists: who ran each script. A file by its
+        name, a command by the time in ScreenConnect's log, 2 minutes apart at most. The
+        log's entry gets the first line. Without a match it is your own support only
+        where no other client was ever here (-OwnOnly).
+    #>
+    param($Scripts = @(), $Sessions = @(), [bool]$OwnOnly)
+    $used = @{}; $log = @($Sessions | Where-Object { $_ -and $_.Tool -eq 'ScreenConnect' -and $_.Kind -in 'Command', 'File' })
+    foreach ($x in @($Scripts | Where-Object { $_ -and $_.Visitor })) {
+        $name = ($x.Path -split '\\')[-1]
+        $near = @($log | Where-Object { $_.Kind -eq 'File' -and $_.Item -eq $name })[0]
+        if (-not $near) {
+            $near = @($log | Where-Object { $_.Kind -eq 'Command' -and -not $used[$_] -and [Math]::Abs(($_.Start - $x.Time).TotalSeconds) -le 120 } | Sort-Object { [Math]::Abs(($_.Start - $x.Time).TotalSeconds) })[0]
+            if ($near) { $used[$near] = $true; if ($x.Headline) { $near.How += ": $($x.Headline)" } }
+        }
+        if ($near) { $x.Who = [string]$near.Who; $x.Own = [bool]$near.Own; $x | Add-Member -NotePropertyName Told -NotePropertyValue $true -Force } else { $x.Own = $OwnOnly; $x | Add-Member -NotePropertyName Told -NotePropertyValue $false -Force }
+    }
+}
+
+function ConvertTo-ScriptText {
+    # Pure. All scripts in one file to read
+    param($Scripts = @())
+    $line = '=' * 78
+    @(foreach ($x in @($Scripts | Where-Object { $_ })) {
+        $line; "$($x.Time.ToString('yyyy-MM-dd HH:mm:ss'))  $(if ($x.Visitor) { "ScreenConnect visitor$(if ($x.Who) { ": $($x.Who)" })$(if ($x.Own) { ' (yours)' })" } else { "account: $($x.User)" })"
+        "$(if ($x.Path) { $x.Path } else { 'typed or passed on, no file' })  (from: $($x.From)$(if ($x.Missing) { ", $($x.Missing) part$(if ($x.Missing -ne 1) { 's' }) missing" })$(if ($x.Count -gt 1) { ", $($x.Count) times" }))"
+        $line; $x.Text.TrimEnd(); if ($x.Plain) { ''; '--- the hidden part, readable:'; $x.Plain.TrimEnd() }; ''
+    }) -join "`r`n"
+}
+
+# ---------------------------------------------------------------------------
 # Ways in that need no extra software
 # ---------------------------------------------------------------------------
 

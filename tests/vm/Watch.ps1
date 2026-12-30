@@ -1,11 +1,16 @@
 <#
-    Runs as SYSTEM at every start of the virtual machine, signed in or not, and says
-    after 4 and after 14 minutes what the PC is doing. For when a restart leads nowhere.
+    Runs as SYSTEM at every start of the virtual machine, signed in or not. Tells run.sh
+    twice a minute that Windows is still alive, and says after 4 and after 14 minutes
+    what the PC is doing. For when a restart leads nowhere.
 #>
 $ProgressPreference = 'SilentlyContinue'
 $logon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-foreach ($wait in 240, 600) {
-    Start-Sleep $wait
+$since = [Diagnostics.Stopwatch]::StartNew(); $told = 0; '' | Set-Content C:\alive.txt
+while ($true) {
+    try { Invoke-WebRequest 'http://10.0.2.2:8099/alive' -Method Put -InFile C:\alive.txt -UseBasicParsing -TimeoutSec 20 | Out-Null } catch { }
+    Start-Sleep 30
+    if ($told -gt 1 -or $since.Elapsed.TotalSeconds -lt (240, 840)[$told]) { continue }
+    $told++
     $l = Get-ItemProperty $logon
     $say = @(
         "$(Get-Date -Format 'HH:mm:ss'), running for $([int]([Environment]::TickCount / 60000)) min"

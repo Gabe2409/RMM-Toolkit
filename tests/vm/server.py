@@ -8,7 +8,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = pathlib.PurePosixPath(self.path).name
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         (folder / name).write_bytes(body)
-        print(f"\n##### {name}\n" + body.decode("utf-8-sig", "replace").strip(), flush=True)
+        if name != "alive":  # the heartbeat: only its time counts, see run.sh
+            print(f"\n##### {name}\n" + body.decode("utf-8-sig", "replace").strip(), flush=True)
         self.send_response(204)
         self.end_headers()
 

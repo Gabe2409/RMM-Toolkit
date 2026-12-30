@@ -109,6 +109,7 @@ $work['Rules']       = { param($Watchlist, $Since) [pscustomobject]@{ State = Ge
 $work['Drivers']     = { Get-DriverFindings }
 $work['Typed']       = { param($Watchlist) Get-SuspiciousTypedCommands -Patterns @($Watchlist.typedCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) }
 $work['Ran']         = { Get-ProgramRuns }
+$work['Scripts']     = { param($Watchlist, $HistorySince) Get-ScriptRuns -Since $HistorySince -Watchlist $Watchlist }
 $work['Events']      = {
     param($Since)
     $get = { param($f) try { Get-WinEvent -FilterHashtable $f -MaxEvents 2000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound') { throw } } }
@@ -118,6 +119,11 @@ $work['Events']      = {
         [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Service added'; Id = 7045; User = ''; Message = ("$($_.Properties[0].Value) -> $($_.Properties[1].Value)"); Values = @($_.Properties | ForEach-Object { [string]$_.Value }) } }
     try { & $get @{ LogName = 'Security'; Id = 4720; StartTime = $Since } | ForEach-Object {
         [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Account created'; Id = 4720; User = [string]$_.Properties[4].Value; Message = [string]$_.Properties[0].Value; Values = @($_.Properties | ForEach-Object { [string]$_.Value }) } } } catch { }   # needs administrator
+    # Somebody emptied a log: 104 says which one, 1102 is the security log
+    & $get @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 104; StartTime = $Since } | ForEach-Object {
+        $v = @($_.Properties | ForEach-Object { [string]$_.Value }); [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Log emptied'; Id = 104; User = [string]$v[0]; Message = $(if ($v.Count -gt 2) { $v[2] } else { 'a log' }); Values = $v } }
+    try { & $get @{ LogName = 'Security'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 1102; StartTime = $Since } | ForEach-Object {
+        $v = @($_.Properties | ForEach-Object { [string]$_.Value }); [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Log emptied'; Id = 1102; User = $(if ($v.Count -gt 1) { $v[1] } else { '' }); Message = 'Security'; Values = $v } } } catch { }
 }
 if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems } }
 if (-not $SkipFileSweep) {
@@ -129,7 +135,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Scripts = 'scripts that ran'; Browser = 'browsers' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -309,6 +315,23 @@ $more = Get-InstallerNote $sessions
 if ($more) { Add-Finding $more.Severity 'Sessions' $more.Title $more.Detail 'ScreenConnect' -Past }
 $other = @($sent | Where-Object { -not $_.Kind -and -not $_.Client })
 if ($other) { Add-Finding 'Medium' 'Sessions' "Visitors sent $(if ($other.Count -eq 1) { 'a file' } else { "$($other.Count) files" }): $(Format-Few ($other | ForEach-Object { $_.Name }) 4)" "$((($other | Select-Object -First 20) | ForEach-Object { "$($_.Name) $($_.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($_.Ran) { ', run' })" }) -join '; '). Ask the customer what they were told then." 'ScreenConnect' -Past }
+
+# What they ran, not only that they did
+$scripts = @($d['Scripts'] | Where-Object { $_ })
+Join-VisitorScript -Scripts $scripts -Sessions $sessions -OwnOnly ([bool]$scInstances -and -not @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) }).Count -and -not @($sessions | Where-Object { $_.Tool -eq 'ScreenConnect' -and -not $_.Own }).Count)
+if ($scripts) { ConvertTo-ScriptText $scripts | Set-Content (Join-Path $out 'commands.txt') -Encoding UTF8; Save-Csv 'sessions' $sessions }
+$theirs = @($scripts | Where-Object { $_.Visitor -and -not $_.Own })
+if ($theirs) {
+    $hosts = @($theirs | ForEach-Object { $_.Hosts } | Select-Object -Unique)
+    Add-Finding $(if (@($theirs | Where-Object { $_.Severity -eq 'High' })) { 'High' } else { 'Medium' }) 'Sessions' "Visitors ran $(if ($theirs.Count -eq 1) { 'a script' } else { "$($theirs.Count) scripts" }) through ScreenConnect: $(Format-Few ($theirs | ForEach-Object { $_.Headline }) 2)" "$((($theirs | Select-Object -First 10) | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($_.Who) { " by $($_.Who)" })" }) -join '; ').$(if ($hosts) { " It talks to: $(Format-Few $hosts 6)." }) The whole text is in commands.txt: check what it changed." 'ScreenConnect' -Past
+}
+foreach ($x in ($scripts | Where-Object { -not $_.Visitor })) {
+    Add-Finding $x.Severity 'Script' "PowerShell ran something it fetched from the internet, $($x.Time.ToString('yyyy-MM-dd HH:mm')) on $($x.User)'s account: $($x.Headline)" "$(if ($x.Path) { "Script: $($x.Path). " })$(if ($x.Hosts) { "It talks to: $(Format-Few $x.Hosts 6). " })Installers do this too. The whole text is in commands.txt." -Past
+}
+foreach ($g in ($d['Events'] | Where-Object { $_ -and $_.Source -eq 'Log emptied' } | Sort-Object Time | Group-Object { "$($_.User)|$($_.Time.Date)" })) {
+    $logs = @($g.Group | ForEach-Object { $_.Message } | Select-Object -Unique | Sort-Object { $_ -notin 'Security', 'System', 'Application' }, { $_ })
+    Add-Finding 'Medium' 'Hiding' "Windows' own logs were emptied $($g.Group[0].Time.ToString('yyyy-MM-dd HH:mm')): $(Format-Few $logs 3)" "By $(if ($g.Group[0].User) { $g.Group[0].User } else { 'an unknown account' }). What they said about the time before is gone, so this result may miss things. Cleaning programs can do this too; ask the customer." -Past
+}
 
 # ---------------------------------------------------------------------------
 # 4. Installed programs, new services
@@ -550,11 +573,13 @@ $arrivals = @(foreach ($i in $scInstances) {
 })
 $ownServices = @($found | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
 $timeline = @(
-    foreach ($e in $d['Events']) { if ($e) { New-TimelineEntry -Time $e.Time -Source $e.Source -User $e.User -Message $e.Message -Key:($e.Id -eq 4720 -or ($e.Id -eq 7045 -and $ownServices -contains $e.Values[0])) } }
+    foreach ($g in ($d['Events'] | Where-Object { $_ -and $_.Source -eq 'Log emptied' } | Group-Object { "$($_.User)|$($_.Time.ToString('yyyyMMddHHmm'))" })) { New-TimelineEntry -Time $g.Group[0].Time -Source 'Log emptied' -User $g.Group[0].User -Message (Format-Few ($g.Group | ForEach-Object { $_.Message }) 3) -Key }
+    foreach ($e in $d['Events']) { if ($e -and $e.Source -ne 'Log emptied') { New-TimelineEntry -Time $e.Time -Source $e.Source -User $e.User -Message $e.Message -Key:($e.Id -eq 4720 -or ($e.Id -eq 7045 -and $ownServices -contains $e.Values[0])) } }
     foreach ($x in $sessions) {
         $kind = if ($x.Kind -eq 'File') { Get-HelperKind $x.Item $wl }
         New-TimelineEntry -Time $x.Start -Source $(if ($kind -and $x.How -match '^sent and ran') { 'Helper program run' } elseif ($x.Kind -eq 'File') { "$($x.Tool) file" } elseif ($x.Kind -eq 'Command') { "$($x.Tool) command" } else { "$($x.Tool) session" }) -User $x.Who -Message $x.How -Item $x.Item -Key:(-not $x.Own)
     }
+    foreach ($x in $scripts) { if ($x.Visitor -and -not $x.Told) { New-TimelineEntry -Time $x.Time -Source 'ScreenConnect command' -User $x.Who -Message "ran a script: $($x.Headline)" -Item (($x.Path -split '\\')[-1]) -Key:(-not $x.Own) } elseif (-not $x.Visitor) { New-TimelineEntry -Time $x.Time -Source 'Script' -User $x.User -Message $x.Headline -Item 'PowerShell' -Key:($x.Severity -eq 'High') } }
     foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source 'Remote tool arrived' -Message $x.Name -Key:$x.Bad } }
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
     foreach ($x in $d['Management']) { if ($x -and $x.Added) { New-TimelineEntry -Time $x.Added -Source 'Device management set up' -Message $x.Server -Key:($x.Severity -in 'High', 'Medium') } }

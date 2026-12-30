@@ -1,5 +1,16 @@
 # Changes
 
+## 2.9.0
+
+- **What the visitors ran.** ScreenConnect's log only says that a command ran and how long it was. The scan now also
+  reads the scripts that still lie in ScreenConnect's temp folder, and the copies Windows keeps of PowerShell scripts
+  with something odd in them. It says who ran what and which addresses it talks to; a hidden (encoded) command is
+  made readable. The whole text is in `commands.txt`. The removal keeps these scripts before it deletes their folder.
+- **PowerShell that fetched something from the internet and ran it** is listed as a hint, because installers do that
+  too. With a known-bad address or typical bait in it, it is High.
+- **Emptied logs.** Says when somebody emptied Windows' own logs, and who.
+- **HeartbeatRM and JumpCloud** can be removed. Until now they were only named.
+
 ## 2.8.0
 
 - **The report shows the newest scan.** "What happened" and "Who connected" always came from the first scan of a

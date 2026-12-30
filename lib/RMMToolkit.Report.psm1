@@ -73,6 +73,8 @@ function Get-IncidentStory {
     if ($visits) { & $note $visits[0].Time "$(& $on $visits[0].Time): first recorded remote session$(if ($visits[0].User) { " ($($visits[0].User))" })$(if ($visits.Count -gt 1) { "; $($visits.Count) sessions in total, the last on $(& $on $visits[-1].Time)" })." }
     $help = @($after | Where-Object { $_.Source -eq 'Helper program run' } | Sort-Object Time); $names = @($help | ForEach-Object { $_.Item } | Where-Object { $_ } | Select-Object -Unique)
     if ($names) { & $note $help[0].Time "$(& $on $help[0].Time): $(if ($names.Count -eq 1) { "$($names[0]) was run$(if ($help[0].User) { " by $($help[0].User)" })." } else { "from here on, $($names.Count) helper programs were run: $(($names | Select-Object -First 4) -join ', ')$(if ($names.Count -gt 4) { " and $($names.Count - 4) more" })." })" }
+    $gone = @($after | Where-Object { $_.Source -eq 'Log emptied' } | Sort-Object Time)
+    if ($gone) { & $note $gone[0].Time "$(& $on $gone[0].Time): Windows' own logs were emptied, so not everything from before that is known." }
     foreach ($x in ($dated | Sort-Object Time)) { $say.Add($x.Text) }
     if ($lines.Count -gt 4) { $say.Add("$($lines.Count - 4) more remote tools followed.") }
     $more = @(foreach ($x in @('ScreenConnect command', 'command', 'run'), @('Account created', 'user account', 'was created'), @('Private file opened', 'private-looking file', 'opened'), @('Protection', 'protection setting', 'changed')) {
