@@ -155,7 +155,7 @@ function Show-Scan($r) {
         $can = [bool]$t.Removable
         # The scan says which ones to tick (Test-ToolPick); versions before 2.10 left it to the window
         $pick = Get-Prop $t 'Pick'; $on = $can -and -not $t.Trusted -and $(if ($null -ne $pick) { [bool]$pick } else { $t.Severity -eq 'High' -or $t.Key -like 'sc:*' })
-        $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
+        $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } elseif ($t.Key -like 'ad-*') { '-' } else { 'not recorded' }
         & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted) $(if ($t.Controller) { Get-OwnRelay $t.Controller })
     }
     # Worst first; ScreenConnect before others of the same weight; removed ones last
@@ -218,7 +218,9 @@ function Show-Findings($list) {
     $isScan = $script:shown.Count -and $script:shown[0].Tool -eq 'Triage'
     # A preview's steps are "Info": show them, they are the point of the preview
     $ui.TglGone.IsChecked = $true; $ui.TglGone.Visibility = if (@($tblFind.Rows | Where-Object { $_.Severity -eq 'Gone' }).Count) { 'Visible' } else { 'Collapsed' }
-    $ui.TglInfo.IsChecked = -not $isScan; $ui.TglLow.IsChecked = -not $isScan; $ui.TglHigh.IsChecked = $true; $ui.TglMedium.IsChecked = $true
+    # What starts ticked, such as pop-up sites, must be in sight
+    foreach ($s in 'Low', 'Info') { $ui["Tgl$s"].IsChecked = -not $isScan -or [bool]@($tblFind.Rows | Where-Object { $_.Severity -eq $s -and $_.On }).Count }
+    $ui.TglHigh.IsChecked = $true; $ui.TglMedium.IsChecked = $true
     if ($script:shown.Count) {
         $r = $script:shown[0]
         $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.Tool -eq 'Scanner') { 'Second opinion' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
@@ -430,7 +432,7 @@ function Invoke-Step([string]$Action) {
         'Confirm' { if ((Show-Message "Windows can't tell whether this PC is online.`n`nIs the cable out and Wi-Fi off?" 'YesNo' 'Question') -eq 'Yes') { $script:offline = $true; Update-Window } }
         'Job' {
             $keys = Get-ToRemove
-            $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
+            $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)$(if ($row.Connects -ne '-') { "  ($($row.Connects))" })$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools; $wayIn = [bool]@($keys | Where-Object { Test-WayIn $_ }).Count
             $shut = [bool]@($script:scan.Findings | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and $keys -contains $_.Id -and (Get-Prop $_ 'Kind') -in 'Notify', 'Browser' }).Count
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }

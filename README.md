@@ -22,9 +22,9 @@ The scan is read-only. Nothing is changed unless it is ticked and you approve it
 Plug in the USB stick, double-click **`Launch.bat`** and accept the UAC prompt. The big button always
 holds the next step:
 
-1. **Scan.** Changes nothing. **Remote tools** lists each tool with the reason for its rating, where it
-   connects to and when it arrived. **Findings** has everything else, **What happened** puts it in order,
-   **Who connected** shows the recorded visits and what the visitors sent and ran.
+1. **Scan.** Changes nothing. **Programs** lists each remote tool and unwanted program with the reason for its
+   rating, where it connects to and when it arrived. **Findings** has everything else, **What happened** puts it in
+   order, **Who connected** shows the recorded visits and what the visitors sent and ran.
 2. **Look over the ticks.** Tools that scammers often use, that were hidden or renamed, or that arrived in a bunch
    start ticked, and so do findings nobody wants, such as a back door on the sign-in screen. Everything else
    starts unticked: ask the customer. **Preview first** lists every step and changes nothing.
