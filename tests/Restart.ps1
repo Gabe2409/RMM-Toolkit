@@ -16,7 +16,7 @@ $outRoot = 'C:\rmmtk-restart'
 $vnc = "$env:ProgramFiles\TightVNC"; $mesh = "$env:ProgramFiles\Mesh Agent"; $back = "$env:ProgramData\SysHelper"
 $uac = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services'
-function Show-Bad($Run) { $Run.Text | Where-Object { $_ -match '\[(ERROR|WARN) *\]|FAILED|RESTART|REMAINING|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
+function Show-Bad($Run) { $Run.Text | Where-Object { $_ -match '\[(ERROR|WARN|HIGH) *\]|FAILED|RESTART|REMAINING|FullyQ' } | ForEach-Object { Write-Host "  $_" } }
 function Get-Title { $script:title = ''; [void](Use-Window $outRoot { [void](& $wait 'Restart|Check that|still there|is gone|Scan this' 30); Start-Sleep 1; $script:title = & $text 'TxtTitle' }); $script:title }
 
 # Can Windows block here, and does it? The copy has another name, as attackers do it.

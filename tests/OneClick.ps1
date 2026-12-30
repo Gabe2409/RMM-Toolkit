@@ -50,6 +50,7 @@ if ($Step -eq 2) {
     Check (-not (Test-Path $dir) -and -not (Get-Service $name -ErrorAction SilentlyContinue)) 'the tool is gone, the file that was in use too'
     Check (-not (Get-Once)) 'Windows will not open it again next time'
     $r = @(Get-ToolkitResults -OutputRoot $out | Sort-Object { [datetime]$_.Time }); Write-Host "  $(@($r | ForEach-Object { "$($_.Tool) $($_.Verdict)" }) -join ', ')"
+    foreach ($f in @($r[-1].Findings | Where-Object { $_.Severity -eq 'High' })) { Write-Host "  [High] $($f.Category): $($f.Title) | $($f.Detail) (past: $([bool](Get-Prop $f 'Past')), known: $([bool](Get-Prop $f 'Told')))" }
     Check ($r[-1].Tool -eq 'Triage' -and @($r | Where-Object { $_.Tool -eq 'Verify' })[-1].Verdict -eq 'Green') 'checked, and scanned once more'
     for ($i = 0; $i -lt 20 -and -not ($page = @(Get-ChildItem $out -Recurse -Filter report.html | ForEach-Object { Get-Content -Raw -Encoding UTF8 $_.FullName })[-1]); $i++) { Start-Sleep 1 }
     # What earlier tests left on this PC may still be open, and then the report has to say so
