@@ -304,7 +304,7 @@ Use-Window $outRoot {
     $block = [bool]$win.Find('id', 'ChkBlock'); $n = 5 + $ticked.Count + $(if ($block) { @($t.Result.Blockable | Where-Object { $_.Here -and $_.Auto }).Count } else { 0 })
     Check ((& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnAlso'
-    for ($i = 0; $i -lt 360 -and -not ((& $text 'TxtShown') -match 'Preview'); $i++) { Start-Sleep -Milliseconds 500 }
+    for ($i = 0; $i -lt 360 -and -not ((& $text 'TxtShown') -match 'Preview' -and (& $text 'BtnMain') -match 'Clean'); $i++) { Start-Sleep -Milliseconds 500 }
     Check ((& $text 'TxtShown') -match 'Preview' -and (& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: preview of everything ticked ($(& $text 'TxtShown'))"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
