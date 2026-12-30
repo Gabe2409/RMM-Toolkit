@@ -227,7 +227,7 @@ Check ((& $get $logon Userinit) -match '^[A-Z]:\\Windows\\system32\\userinit\.ex
 Check ([IO.File]::ReadAllText($hosts) -match 'ads\.tracker\.example\.com') 'fix: other lines of the hosts file stay'
 Check ((Get-LocalUser rmmtk-hidden -ErrorAction SilentlyContinue) -and (Get-Service RmmtkHelper -ErrorAction SilentlyContinue)) 'fix: account and service are only switched off'
 $now = [IO.File]::ReadAllText($prefs)
-Check ($now -match '"geolocation":\{"https://pop\.example\.test:443,\*":\{"setting":1\}' -and $now -match 'mail\.example\.test:443,\*":\{"last_modified":"5","setting":1' -and $now -match 'pop\.example\.test:443,\*":\{"last_modified":"13442693423014008","setting":2' -and $now -match '"zoom":1\.50') 'fix: the site is blocked, the rest of the browser''s settings is untouched'
+Check ($now -match '"geolocation":\{"https://pop\.example\.test:443,\*":\{"setting":1\}' -and $now -match 'mail\.google\.com:443,\*":\{"last_modified":"5","setting":1' -and $now -match 'pop\.example\.test:443,\*":\{"last_modified":"13442693423014008","setting":2' -and $now -match '"zoom":1\.50') 'fix: the site is blocked, the rest of the browser''s settings is untouched'
 Check ([bool](Resolve-DnsName github.com -ErrorAction SilentlyContinue)) 'fix: names still resolve'
 $undoDir = "$($c.Dir)\evidence\undo"
 $rights = @((Get-Acl $undoDir).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Select-Object -Unique)
