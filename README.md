@@ -352,8 +352,9 @@ A ScreenConnect **server** on the PC is reported and never touched.
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
 - `installed-programs.csv`, `recent-programs.csv` (new programs and scripts in user folders)
 - `commands.txt`: the scripts that visitors ran through ScreenConnect, and PowerShell that ran something it fetched
-  from the internet, in full. Can hold passwords. Windows keeps only PowerShell scripts with something odd in
-  them, and ScreenConnect deletes most of its own afterwards, so a command may still be known by its length only
+  from the internet, in full. Can hold passwords. Windows keeps the command line of every PowerShell start, but the
+  text of a script only when something in it is odd, and ScreenConnect deletes most of its own afterwards, so a
+  command may still be known by its length only
 - `recent-opened.csv`: files Windows recorded as opened, names only; the files are not read
 - `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail

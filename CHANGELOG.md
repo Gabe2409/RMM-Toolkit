@@ -3,8 +3,8 @@
 ## 2.9.0
 
 - **What the visitors ran.** ScreenConnect's log only says that a command ran and how long it was. The scan now also
-  reads the scripts that still lie in ScreenConnect's temp folder, and the copies Windows keeps of PowerShell scripts
-  with something odd in them. It says who ran what and which addresses it talks to; a hidden (encoded) command is
+  reads the scripts that still lie in ScreenConnect's temp folder, the copies Windows keeps of PowerShell scripts with
+  something odd in them, and the command lines PowerShell was started with. It says who ran what and which addresses it talks to; a hidden (encoded) command is
   made readable. The whole text is in `commands.txt`. The removal keeps these scripts before it deletes their folder.
 - **PowerShell that fetched something from the internet and ran it** is listed as a hint, because installers do that
   too. With a known-bad address or typical bait in it, it is High.

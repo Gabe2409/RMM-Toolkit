@@ -590,6 +590,22 @@ function Get-LoggedScripts {
     })
 }
 
+function Get-StartedCommand([string]$Detail) {
+    # Pure. The command line out of what Windows notes at every start of PowerShell, or nothing
+    if ($Detail -match '(?s)HostApplication=(.*?)\r?\n\s*EngineVersion=') { return $Matches[1].Trim() }
+    return ''
+}
+
+function Get-StartedCommands {
+    # Command lines PowerShell was started with. This log is always on, but doesn't say by whom.
+    param([Parameter(Mandatory)][datetime]$Since)
+    $events = try { Get-WinEvent -FilterHashtable @{ LogName = 'Windows PowerShell'; Id = 400; StartTime = $Since } -MaxEvents 5000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatching(Events|Logs)Found') { throw } }
+    foreach ($e in $events) {
+        $p = @($e.Properties); $line = if ($p.Count -gt 2) { Get-StartedCommand ([string]$p[2].Value) } else { '' }
+        if ($line) { [pscustomobject]@{ Time = $e.TimeCreated; User = ''; Path = ''; Text = $line; Missing = 0; From = 'command line in Windows'' PowerShell log' } }
+    }
+}
+
 function Get-LeftScripts {
     # Scripts that still lie in ScreenConnect's temp folders
     param([string[]]$Folders = @(Get-ScreenConnectFolders | Where-Object { $_ -match '\\(SystemTemp|Temp)\\ScreenConnect$' }))
@@ -607,14 +623,16 @@ function Expand-HiddenCommand([string]$Text) {
     }
 }
 
-function Get-ScriptHeadline([string]$Text, [int]$Most = 120) {
-    # Pure. The first line that does something
+function Get-ScriptHeadline([string]$Text, [int]$Most = 120, [string[]]$Patterns = @()) {
+    # Pure. The line that says most: the first that fetches or hides something, else the first that does anything
+    $first = ''
     foreach ($l in ($Text -split '\r?\n')) {
         $l = ($l -replace '[\x00-\x20]+', ' ').Trim()
         if (-not $l -or $l -match '^(#|::|@?rem\b|@?echo off\b|@?chcp\b|@?setlocal\b|<#|\$ErrorActionPreference|\$ProgressPreference|param\s*\()') { continue }
-        return $(if ($l.Length -gt $Most) { $l.Substring(0, $Most) + '...' } else { $l })
+        if (-not $first) { $first = $l; if (-not $Patterns) { break } }
+        if (Test-PatternMatch -Text $l -Patterns $Patterns) { $first = $l; break }
     }
-    return ''
+    return $(if ($first.Length -gt $Most) { $first.Substring(0, $Most) + '...' } else { $first })
 }
 
 function Get-ScriptHosts([string]$Text) {
@@ -644,17 +662,18 @@ function Select-ScriptRuns {
         $key = if ($visitor) { $s.Path.ToLowerInvariant() } else { ($s.Text -replace '\s+', ' ').Trim() }
         if ($seen[$key]) { $seen[$key].Count += [int](-not $visitor); if (-not $seen[$key].User) { $seen[$key].User = $s.User }; continue }
         $plain = @(Expand-HiddenCommand $s.Text) -join "`r`n"; $all = "$($s.Text)`r`n$plain"
-        $sev = Get-ScriptRating -Text $all -Visitor $visitor -Patterns $Patterns -RunPatterns $RunPatterns -LurePatterns $LurePatterns -BadHosts $BadHosts
+        # An encoded command line is judged by what it says; companies' own tools use them too
+        $sev = Get-ScriptRating -Text $(if ($plain -and -not $visitor) { $plain } else { $all }) -Visitor $visitor -Patterns $Patterns -RunPatterns $RunPatterns -LurePatterns $LurePatterns -BadHosts $BadHosts
         if (-not $sev) { continue }
         $x = [pscustomobject][ordered]@{ Time = $s.Time; Severity = $sev; Visitor = $visitor; Who = ''; Own = $false; User = $s.User; Path = $s.Path; From = $s.From; Missing = $s.Missing; Count = 1
-            Headline = Get-ScriptHeadline $(if ($plain) { $plain } else { $s.Text }); Hosts = @(Get-ScriptHosts $all); Text = $s.Text; Plain = $plain }
+            Headline = Get-ScriptHeadline $(if ($plain) { $plain } else { $s.Text }) -Patterns (@($Patterns) + @($RunPatterns)); Hosts = @(Get-ScriptHosts $all); Text = $s.Text; Plain = $plain }
         $seen[$key] = $x; $x
     }
 }
 
 function Get-ScriptRuns {
     param([Parameter(Mandatory)][datetime]$Since, [Parameter(Mandatory)]$Watchlist)
-    Select-ScriptRuns -Scripts (@(Get-LeftScripts | Where-Object { $_.Time -ge $Since }) + @(Get-LoggedScripts -Since $Since)) -Patterns @($Watchlist.suspiciousCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) -BadHosts @($Watchlist.knownBadHosts)
+    Select-ScriptRuns -Scripts (@(Get-LeftScripts | Where-Object { $_.Time -ge $Since }) + @(Get-LoggedScripts -Since $Since) + @(Get-StartedCommands -Since $Since)) -Patterns @($Watchlist.suspiciousCommandPatterns) -RunPatterns @($Watchlist.typedRunPatterns) -LurePatterns @($Watchlist.typedLurePatterns) -BadHosts @($Watchlist.knownBadHosts)
 }
 
 function Join-VisitorScript {
@@ -682,7 +701,7 @@ function ConvertTo-ScriptText {
     param($Scripts = @())
     $line = '=' * 78
     @(foreach ($x in @($Scripts | Where-Object { $_ })) {
-        $line; "$($x.Time.ToString('yyyy-MM-dd HH:mm:ss'))  $(if ($x.Visitor) { "ScreenConnect visitor$(if ($x.Who) { ": $($x.Who)" })$(if ($x.Own) { ' (yours)' })" } else { "account: $($x.User)" })"
+        $line; "$($x.Time.ToString('yyyy-MM-dd HH:mm:ss'))  $(if ($x.Visitor) { "ScreenConnect visitor$(if ($x.Who) { ": $($x.Who)" })$(if ($x.Own) { ' (yours)' })" } else { "account: $(if ($x.User) { $x.User } else { 'not recorded' })" })"
         "$(if ($x.Path) { $x.Path } else { 'typed or passed on, no file' })  (from: $($x.From)$(if ($x.Missing) { ", $($x.Missing) part$(if ($x.Missing -ne 1) { 's' }) missing" })$(if ($x.Count -gt 1) { ", $($x.Count) times" }))"
         $line; $x.Text.TrimEnd(); if ($x.Plain) { ''; '--- the hidden part, readable:'; $x.Plain.TrimEnd() }; ''
     }) -join "`r`n"
