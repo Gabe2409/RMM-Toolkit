@@ -1763,7 +1763,7 @@ function Get-ToolkitGuide {
             if ($tries -ge 2) { return & $say 4 'Red' 'It is still there after the second try' "$names Scan again: the new list shows what is there now and what may put it back." 'Scan' 'Scan again' }
             $off = [bool]@($again | Where-Object { $_ -notlike 'fix:*' })
             if ($updated) { $names += ' The last try was made with another version of the toolkit; this one may be able to do it.' }
-return & $say 4 'Red' 'Something is still there' "$names $(if ($Approved) { 'Trying once more.' } else { 'Remove it once more.' })" $(if (-not $Approved) { 'Job' } elseif ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Approved -and $Online -and $off) { 'Open network settings' } else { 'Remove it once more' })
+            return & $say 4 'Red' 'Something is still there' "$names $(if ($Approved) { 'Trying once more.' } else { 'Remove it once more.' })" $(if (-not $Approved) { 'Job' } elseif ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Approved -and $Online -and $off) { 'Open network settings' } else { 'Remove it once more' })
         }
         return & $say 5 'Green' $(if ($toolsGone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
     }

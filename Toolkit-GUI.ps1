@@ -76,6 +76,7 @@ $script:ticks = @{}                                          # findings to put r
 $script:blocks = @{}                                         # tools that can be kept from starting again: key -> fix id
 $script:job = $null                                          # the one-click job, from the approval to the scan at its end
 $script:kept = @()                                           # what the technician unticked for it: stays unticked
+$script:picked = @{}                                         # what the scan wants ticked
 $script:restarting = $false
 $exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 17 = 'no scanner of Microsoft can be used here. If another virus protection is in charge, scan with that one, or put msert.exe (Microsoft Safety Scanner) next to Launch.bat'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
@@ -126,8 +127,8 @@ function Show-Scan($r) {
     if (-not $script:scan -or $script:scan.Time -ne $r.Time) {
         # What was undone since the scan stays unticked: somebody wanted it back
         $undone = @($script:results | Where-Object { $_.Tool -eq 'Undo' -and [datetime]$_.Time -gt [datetime]$r.Time } | ForEach-Object { $_.Targets })
-        $script:ticks = @{}
-        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x) { $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id -and $script:kept -notcontains $x.Id } }
+        $script:ticks = @{}; $script:picked = @{}
+        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x) { $script:picked[[string]$x.Id] = [bool]$x.On; $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id -and $script:kept -notcontains $x.Id } }
         $ui.ChkBlock.IsChecked = $true
     }
     $script:scan = $r
@@ -139,6 +140,7 @@ function Show-Scan($r) {
     $row = {
         param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted, $address)
         if (-not (Test-ItemKey $key)) { $can = $on = $false }
+        $script:picked[[string]$key] = [bool]$on
         if ($script:kept -contains $key) { $on = $false }
         if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
         if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }
@@ -364,7 +366,7 @@ function Complete-Run {
     if ($j.Kind -eq 'Update') { Complete-Update $j $code; return }
     if ($j.Kind -in 'Offline', 'Online') {
         $script:online = @(Get-OnlineAdapters); $script:offline = $false; Update-Window
-        if ($code -and $j.Kind -eq 'Online') { [void](Show-Message "The network could not be switched on again.`n`n$(if ($j.Contains('Said')) { $j.Said } else { "Exit code $code." })" 'OK' 'Warning') }
+        if ($code -and ($j.Kind -eq 'Online' -or $j.Contains('Said'))) { [void](Show-Message "$(if ($j.Kind -eq 'Online') { 'The network could not be switched on again.' } else { 'This PC was not taken offline.' })`n`n$(if ($j.Contains('Said')) { $j.Said } else { "Exit code $code." })" 'OK' 'Warning') }
         return
     }
     $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify'; Undo = 'Undo'; Scanner = 'Scanner' }[$j.Kind]
@@ -431,8 +433,13 @@ function Invoke-Step([string]$Action) {
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
             $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit takes the PC offline, removes these, checks it and opens the report. It asks before a restart.`n`nRemoving tools can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
+            # Working on this PC from afar? Then going offline would leave it without anybody
+            $in = @($script:scan.Connections | Where-Object { $_.State -eq 'Established' } | ForEach-Object { [string](Get-Prop $_ 'Tool') })
+            $mine = @(@($script:scan.Tools | Where-Object { $_.Trusted -or $_.Key -eq 'logmeinrescue' } | ForEach-Object { $_.Name }) + @(if (@($script:scan.Instances | Where-Object { $_.Trusted })) { 'ScreenConnect' }) | Where-Object { $in -contains $_ })
+            if ($tools -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
-            $script:kept = @(@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] }))
+            # Only what the scan had ticked: something harmless today can turn up as High next time
+            $script:kept = @(@(@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] })) | Where-Object { $script:picked[$_] })
             $script:job = New-OneClickJob -Keys $keys -Kept $script:kept
             Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job
             Update-Window; Step-OneClick
@@ -720,7 +727,13 @@ $last = Get-OneClickJob -OutputRoot $OutputRoot
 if ($last) { $script:kept = $last.Kept; if (-not $last.Done) { $script:job = $last } }
 Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors).Count) tools in depth$(if ($cfg.Catalog) { ", $(@($cfg.Catalog.Tools).Count) more by name" }). Results are kept in $OutputRoot"
 Update-All
-if ($script:job) { if ($script:scan) { Add-LogLine 'Going on with the one-click job.' } else { Stop-OneClick } }
+$script:old = $null
+if ($script:job) {
+    if (-not $script:scan) { Stop-OneClick }
+    # After a restart it just goes on. The day after, that would be a surprise: ask once the window is there
+    elseif (((Get-Date) - [datetime]$script:job.Time).TotalHours -gt 12) { $script:old = $script:job; $script:job = $null; Update-Window }
+    else { Add-LogLine 'Going on with the one-click job.' }
+}
 if (-not $UpdateSource) { $UpdateSource = Get-ReleasePage }
 $broken = @()
 try { $script:files = Get-FileList $PSScriptRoot; $broken = @(Test-ToolkitFiles $PSScriptRoot) } catch { $broken = @([pscustomobject]@{ Path = "checksums.txt ($($_.Exception.Message))"; State = 'damaged'; Yours = $false }) }
@@ -739,6 +752,11 @@ $timer.Start()
 Limit-ToScreen $win
 Start-UpdateCheck
 $win.Add_ContentRendered({ Invoke-Safely {
+    if ($script:old) {
+        $go = Show-Message "The job from $(([datetime]$script:old.Time).ToString('dddd, h:mm tt', [Globalization.CultureInfo]::GetCultureInfo('en-US'))) is not finished. Go on with it now?`n`nNo: nothing more is removed, and you can scan again." 'YesNo' 'Question'
+        $script:job = $script:old; $script:old = $null
+        if ($go -eq 'Yes') { Add-LogLine 'Going on with the one-click job.'; Update-Window } else { Stop-OneClick }
+    }
     if ($broken) { [void](Show-Message "$(if ($broken.Count -eq 1) { 'This file of the toolkit is' } else { 'These files of the toolkit are' }) not as published:`n`n$(@($broken | Select-Object -First 8 | ForEach-Object { "$($_.Path): $($_.State)" }) -join "`n")`n`nThe stick may be damaged, or something changed them. Copy the whole toolkit folder again before you rely on its results." 'OK' 'Warning') }
     elseif ($UpdatedFrom) {
         Add-LogLine "Updated from version $UpdatedFrom to $(Get-ToolkitVersion)."

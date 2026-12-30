@@ -75,6 +75,12 @@ try {
         Check (@(Get-OnlineAdapters) -and -not (Get-NetworkOff -OutputRoot $ui)) 'window: the PC is online again'
         Check ((Get-OneClickJob -OutputRoot $ui).Done -and (& $text 'BtnMain') -eq 'Open the report') "window: the job is over ($(& $text 'BtnMain'))"
     }
+    # A job left unfinished yesterday: nothing goes on before somebody says so
+    Save-OneClickJob -OutputRoot $ui -Job (New-OneClickJob -Keys 'tightvnc' -Now (Get-Date).AddHours(-30))
+    Use-Window $ui {
+        Start-Sleep 3; $asked = -not (Get-OneClickJob -OutputRoot $ui).Done -and @(Get-OnlineAdapters); $no = & $answer 7; Start-Sleep 3
+        Check ($asked -and $no -and (Get-OneClickJob -OutputRoot $ui).Done -and @(Get-OnlineAdapters) -and -not $keep.HasExited) 'window: asks before it goes on with an old job, and No ends it'
+    }
     $page = @(Get-ChildItem $ui -Recurse -Filter report.html | Sort-Object LastWriteTime)[-1]; $page = if ($page) { Get-Content -Raw -Encoding UTF8 $page.FullName } else { '' }
     Check ($page -match 'Cleaned up and checked' -and $page -match '(?s)<h2>Removed</h2>.*ScreenConnect.*<h2>' -and $page -match '(?s)<h2>Left on this PC</h2>.*TightVNC') 'window: the report was made, with what is gone and what was left'
 } catch {

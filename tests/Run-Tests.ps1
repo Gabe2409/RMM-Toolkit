@@ -591,6 +591,12 @@ Assert-Equal "$($s.Removed -join ',')|$($s.Fixed -join ',')|$($s.Open -join ',')
 Assert-Equal (@($s.Tools | ForEach-Object { "$($_.Name) $($_.To): $($_.State)" }) -join '|') 'ScreenConnect bad.example: Removed|TeamViewer : Still there' 'job: what became of each tool'
 Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title): $($_.State)" }) -join '|') 'Task Manager is blocked: Put right' 'job: what became of each finding'
 Assert-Equal "$((Get-JobSummary -Results $job[0..2]).Tools[0].State)|$((Get-JobSummary -Results ($job[0..2] + (& $whole 'Verify' 20 'Red' $false @('sc:*')))).Tools[0].State)" 'Removed, not checked yet|Not fully gone' 'job: nothing is called gone before it was checked'
+# A setting that did not go right is not Medium enough to forget, and the sheet must not claim success
+$bad31 = @{ Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Protection'; Title = 'Defender skips a folder'; Fix = [pscustomobject]@{ Id = $fx } }) }
+$l = New-JobReport -Results @((& $whole 'Triage' 60 'Red' $false @() (@{ Instances = $inc.Instances } + $bad31)), $job[1], $job[2], $job[3], (& $whole 'Verify' 19 'Red' $false @($fx)), (& $whole 'Triage' 5 'Amber' $false @() $bad31))
+Assert-Equal "$($l -match 'Remote access removed, other findings open') $($l -match 'Put right</h2>') $($l -match 'Still open</h2><ul class=''no''>\s*<li><span>Defender skips a folder</span></li>\s*</ul>')" 'True False True' 'report: a setting that is still wrong is open, not put right'
+$l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $bad31), $job[2], (& $whole 'Verify' 19 'Red' $false @($fx)), (& $whole 'Triage' 5 'Amber' $false @() $bad31))
+Assert-Equal ($l -match 'Not everything could be put right') $true 'report: only settings, and one is still wrong'
 $s = Get-JobSummary -Results ($job + (& $whole 'Undo' 10 'Amber' $false @($fx)))
 Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Findings[0].State)" '1 0 Open' 'job: an undone fix is not claimed'
 $s = Get-JobSummary -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))
@@ -1019,6 +1025,10 @@ Remove-Item -LiteralPath $pol -Recurse -Force
 $job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:00:00'; Verdict = 'Red'; Instances = @(); Tools = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Severity = 'High'; Trusted = $false }); Findings = @(); Sessions = @(); Blockable = $old41.Blockable }
     [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:10:00'; DryRun = $false; Verdict = 'Green'; Targets = @('anydesk') }, [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:11:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })
 Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-JobReport -Results $job41) -match 'Blocked from being installed again</h2><ul class=''yes''>\s*<li><span>AnyDesk<')" 'AnyDesk True' 'block: in the report'
+$scan41 = { param($title, $id) [pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:30:00'; Verdict = 'Green'; Instances = @(); Tools = @(); Sessions = @(); Blockable = $old41.Blockable; Findings = @([pscustomobject]@{ Severity = 'Info'; Category = 'Keep out'; Title = $title; Fix = [pscustomobject]@{ Id = $id } }) } }
+$yes41 = $job41 + (& $scan41 'AnyDesk is blocked' (Get-FixId 'Unblock' 'anydesk')); $no41 = $job41 + (& $scan41 'AnyDesk is gone, but can simply be installed again' (Get-FixId 'Block' 'anydesk'))
+Assert-Equal "$((Get-JobSummary -Results $yes41).Blocked)|$((Get-JobSummary -Results $no41).Blocked)|$((New-JobReport -Results $no41) -match 'Still open</h2><ul class=''no''>\s*<li><span>AnyDesk is not blocked<')" 'AnyDesk||True' 'block: the report only claims one that holds'
+Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Verify'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Red'; Targets = @((Get-FixId 'Block' 'anydesk')); Findings = @() })).Blocked)" '' 'block: the check says no, so not told'
 Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
 
 # ---------------------------------------------------------------------------

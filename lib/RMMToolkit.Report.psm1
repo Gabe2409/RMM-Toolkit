@@ -106,7 +106,7 @@ function Get-JobSummary {
     #>
     param($Results = @(), [int]$Days = 7, $Marks = @{})
     $all = @($Results | Where-Object { $_ } | Sort-Object { [datetime]$_.Time })
-    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Removed = @(); Fixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Story = @(); Sessions = @() }
+    $job = [pscustomobject]@{ Scan = $null; Last = $null; Tools = @(); Findings = @(); Unread = @(); Removed = @(); Fixed = @(); Unfixed = @(); Blocked = @(); Scanner = $null; Open = @(); Checked = $false; CleanAfter = $false; SomeoneIn = $false; Since = ''; Left = @(); Sessions = @() }
     if (-not $all) { return $job }
     $from = ([datetime]$all[-1].Time).AddDays(-$Days)
     $all = @($all | Where-Object { [datetime]$_.Time -ge $from })
@@ -126,7 +126,8 @@ function Get-JobSummary {
         $end = @($done.Keys | Where-Object { (Get-ResultGroup $_) -eq $g } | ForEach-Object { $done[$_] } | Sort-Object)[-1]
         $v = @($all | Where-Object { $_.Tool -eq 'Verify' -and [datetime]$_.Time -gt $end -and (Get-ResultGroup @($_.Targets)[0]) -eq $g })
         $check[$g] = if ($v) { [string]$v[-1].Verdict } else { '' }
-        if ($check[$g] -eq 'Red') { $job.Left += @(Get-Prop $v[-1] 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title }) }
+        # A newer scan knows better which settings are still wrong
+        if ($check[$g] -eq 'Red' -and -not ($g -eq 'fix' -and $lastTime -gt [datetime]$v[-1].Time)) { $job.Left += @(Get-Prop $v[-1] 'Findings' | Where-Object { $_ -and $_.Category -eq 'Remaining' } | ForEach-Object { [string]$_.Title }) }
     }
     # $now = its rating in the last scan, if it is still there. Something done before that scan and still in it came back, or never went; harmless leftovers of a tool don't count.
     $state = {
@@ -190,11 +191,17 @@ function Get-JobSummary {
     }
     # What still needs somebody comes first
     $job.Findings = @($found.Values | Sort-Object { if ($_.State -in 'Open', 'Came back', 'Not fully gone') { 0 } elseif ($_.State -eq 'Gone') { 2 } else { 1 } }, { $rank[$_.Severity] }, { $_.Category -ne 'Snooping' })
-    $job.Fixed = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) -and (& $state $_ $still[$_] $false) -ne 'Came back' } | Sort-Object | ForEach-Object { $text[$_] })
+    $known = @($done.Keys | Where-Object { $_ -like 'fix:*' -and $text.ContainsKey($_) } | Sort-Object)
+    $job.Fixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -ne 'Came back' } | ForEach-Object { $text[$_] })
+    $job.Unfixed = @($known | Where-Object { (& $state $_ $still[$_] $false) -eq 'Came back' } | ForEach-Object { $text[$_] })
     $job.Unread = @($job.Last.Findings | Where-Object { $_ -and $_.Category -eq 'Not checked' } | ForEach-Object { [string]$_.Title })
 
     $blocks = @{}; foreach ($b in @($scans | ForEach-Object { Get-Prop $_ 'Blockable' } | Where-Object { $_ })) { $blocks[(Get-FixId 'Block' ([string]$b.Key))] = [string]$b.Name; $blocks["off:$(Get-FixId 'Block' ([string]$b.Key))"] = Get-FixId 'Unblock' ([string]$b.Key) }
-    $job.Blocked = @($blocks.Keys | Where-Object { $done.ContainsKey($_) } | Where-Object { $off = $blocks["off:$_"]; -not ($done.ContainsKey($off) -and $done[$off] -gt $done[$_]) } | ForEach-Object { $blocks[$_] } | Sort-Object -Unique)
+    $job.Blocked = @($blocks.Keys | Where-Object { $done.ContainsKey($_) } | Where-Object { $off = $blocks["off:$_"]; -not ($done.ContainsKey($off) -and $done[$off] -gt $done[$_]) })
+    # Only what is known to hold goes on the sheet: the scan after it says "is blocked", or, before that scan, no check said otherwise
+    $holds = @($job.Blocked | Where-Object { if ($lastTime -gt $done[$_]) { $still.ContainsKey($blocks["off:$_"]) } else { $check['fix'] -ne 'Red' } })
+    $job.Unfixed += @($job.Blocked | Where-Object { $holds -notcontains $_ -and $still.ContainsKey($_) } | ForEach-Object { "$($blocks[$_] -replace ' / .*$') is not blocked" })
+    $job.Blocked = @($holds | ForEach-Object { $blocks[$_] } | Sort-Object -Unique)
     $job.Scanner = Get-ScannerSummary -Results $all -Now ([datetime]$all[-1].Time)
     if ($done.Count) {
         $end = @($done.Values | Sort-Object)[-1]
@@ -232,7 +239,7 @@ function Get-JobTodo {
     $bad = & $of @('Still there', 'Came back', 'Not fully gone') 'High'; $ask = @(& $of @('Still there', 'Came back', 'Not fully gone') 'Medium' | Where-Object { $bad -notcontains $_ })
     if ($bad) { $us.Add("Take the PC offline and remove $(& $some $bad).") }
     if ($ask -and -not $Job.Removed) { $us.Add("Ask whether $(& $some $ask) $(if ($ask.Count -eq 1) { 'is' } else { 'are' }) wanted. Remove what nobody knows.") }
-    if (($Job.Removed -or $Job.Fixed) -and -not $Job.Checked) { $us.Add('Restart while still offline, then verify.') }
+    if (($Job.Removed -or $Job.Fixed) -and -not $Job.Checked) { $us.Add($(if ($Job.Removed) { 'Restart while still offline, then verify.' } else { 'Restart, then verify.' })) }
     elseif (($Job.Removed -or $Job.Fixed) -and -not $Job.CleanAfter) { $us.Add('Scan once more before the PC goes back online.') }
     $all = @($Job.Last.Findings | Where-Object { $_ -and $_.Severity -eq 'High' })
     foreach ($x in ($all | Where-Object { $_.Category -eq 'Known attack' -and $_.Title -like 'Traces of*' } | Select-Object -First 1)) { $us.Add(([string](Get-Prop $x 'Detail') -replace ' Found: .*$', '')) }
@@ -271,17 +278,19 @@ function New-JobReport {
     # The answer first
     $bad = 'Open', 'Came back', 'Not fully gone'
     $serious = @($j.Findings | Where-Object { $_.Severity -eq 'High' -and $_.State -in $bad }); $openHigh = $serious.Count
+    $others = @(@($serious | ForEach-Object { $_.Title }) + @($j.Unfixed) | Select-Object -Unique)
     $in = @($j.Tools | Where-Object { -not $_.Trusted -and $_.Severity -eq 'High' } | ForEach-Object { $_.Name } | Select-Object -Unique)
     $left = @($j.Tools | Where-Object { $_.State -eq 'Came back' -or ($_.State -eq 'Still there' -and $_.Severity -eq 'High') } | ForEach-Object { $_.Name } | Select-Object -Unique)
     $color, $head, $lead = if (-not $j.Scan) { 'grey', 'Not checked yet', 'No scan has been done on this PC.' }
         elseif ($j.Removed -and $left) { 'red', 'Partly cleaned up', "Still there: $(& $some $left)." }
         elseif ($j.Removed -and @($j.Tools | Where-Object { $_.State -eq 'Not fully gone' })) { 'amber', 'Removed, but something is left', "The check afterwards still found $(if ($j.Left) { Format-Few $j.Left 1 } else { 'something' })." }
         elseif ($j.Removed -and -not $j.Checked) { 'amber', 'Removed, final check still to come', 'Restart and verify to be sure.' }
-        elseif ($j.Removed -and $openHigh) { 'amber', 'Remote access removed, other findings open', "$openHigh serious finding$(if ($openHigh -ne 1) { 's' }) still open." }
+        elseif ($j.Removed -and $others) { 'amber', 'Remote access removed, other findings open', "$($others.Count) finding$(if ($others.Count -ne 1) { 's' }) still open." }
         elseif ($j.Removed) { 'green', 'Cleaned up and checked', 'The check afterwards found nothing left.' }
         elseif ($j.SomeoneIn -and ($j.Open -or $openHigh)) { 'red', 'Unwanted remote access found', $(if ($in) { "Someone else can see and control this PC through $(& $some $in)." } else { 'Settings on this PC let someone else in, or hide that they were there.' }) }
         elseif ($openHigh) { 'red', 'Serious findings', "No unwanted remote tool, but $openHigh serious finding$(if ($openHigh -ne 1) { 's' }) to deal with." }
         elseif ($j.Open) { 'amber', 'Check with the customer', "Does the customer use $(& $some $j.Open)?" }
+        elseif ($j.Unfixed) { 'amber', 'Not everything could be put right', "Still open: $(& $some $j.Unfixed)." }
         elseif ($j.Fixed) { 'green', 'Settings put right', 'No unwanted remote access was found. Some settings had been changed and are back to normal.' }
         elseif ($j.Last.Verdict -eq 'Green') { 'green', 'No unwanted remote access found', 'Nothing to do on this PC.' }
         else { 'amber', 'Some things to go over', 'No unwanted remote access was found, but a few things are worth a look.' }
@@ -304,7 +313,7 @@ function New-JobReport {
     & $list 'Removed' 'yes' (& $named @('Removed', 'Removed, not checked yet'))
     & $list 'Put right' 'yes' $j.Fixed 8
     & $list 'Blocked from being installed again' 'yes' ($j.Blocked -replace ' / .*$')
-    $open = @(@(& $named 'Came back' | ForEach-Object { "$_ came back" }) + @(& $named 'Not fully gone' | ForEach-Object { "$_ is not fully gone" }) + @($j.Tools | Where-Object { $_.State -eq 'Still there' -and $_.Severity -eq 'High' } | ForEach-Object { $_.Name }) + @($j.Left) + @($serious | ForEach-Object { $_.Title }) | Where-Object { $_ })
+    $open = @(@(& $named 'Came back' | ForEach-Object { "$_ came back" }) + @(& $named 'Not fully gone' | ForEach-Object { "$_ is not fully gone" }) + @($j.Tools | Where-Object { $_.State -eq 'Still there' -and $_.Severity -eq 'High' } | ForEach-Object { $_.Name }) + @($j.Left) + $others | Where-Object { $_ })
     & $list 'Still open' 'no' $open 6
     & $list 'Left on this PC' 'dash' ($j.Tools | Where-Object { $_.State -eq 'Yours' -or ($_.State -eq 'Still there' -and $_.Severity -ne 'High') } | ForEach-Object { $_.Name }) 6
     if ($j.Scanner -and $j.Scanner.Finished) { & $list 'Virus scan' 'dash' @([string]$j.Scanner.Text) }
