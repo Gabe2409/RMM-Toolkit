@@ -8,7 +8,7 @@
 param([ValidateSet('Chrome', 'Edge')][string]$Only = 'Chrome')
 . (Join-Path $PSScriptRoot 'PcState.ps1')
 $js = Join-Path $PSScriptRoot 'browser.js'; $fake = 'http://quick-search.example.test/'
-if ($Only -eq 'Chrome') { $exe = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"; $maker = 'Google\Chrome'; $ext = 'ddkjiahejlhfcafbddmgiahcphecmpfh'; $good = 'eimadpbcbfnmbkopoojfekhnkcgdobok'; $store = 'https://clients2.google.com/service/update2/crx' }
+if ($Only -eq 'Chrome') { $exe = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"; $maker = 'Google\Chrome'; $ext = 'ddkjiahejlhfcafbddmgiahcphecmpfh'; $good = 'eimadpbcbfnmbkopoojfekhnkbdbieeh'; $store = 'https://clients2.google.com/service/update2/crx' }
 else { $exe = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; $maker = 'Microsoft\Edge'; $ext = 'odfafepnkmbhccpbejgmiehpchacaeak'; $good = 'ifoakfbpdcdoeenechcleahebpibofpc'; $store = 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' }
 $proc = [IO.Path]::GetFileNameWithoutExtension($exe)
 $real = "$env:LOCALAPPDATA\$maker\User Data"; $lab = "C:\rmmtk-lab\$Only"; $prefs = "$real\Default\Preferences"
