@@ -53,8 +53,7 @@ if ($Step -eq 2) {
     foreach ($f in @($r[-1].Findings | Where-Object { $_.Severity -eq 'High' })) { Write-Host "  [High] $($f.Category): $($f.Title) | $($f.Detail) (past: $([bool](Get-Prop $f 'Past')), known: $([bool](Get-Prop $f 'Told')))" }
     Check ($r[-1].Tool -eq 'Triage' -and @($r | Where-Object { $_.Tool -eq 'Verify' })[-1].Verdict -eq 'Green') 'checked, and scanned once more'
     for ($i = 0; $i -lt 20 -and -not ($page = @(Get-ChildItem $out -Recurse -Filter report.html | ForEach-Object { Get-Content -Raw -Encoding UTF8 $_.FullName })[-1]); $i++) { Start-Sleep 1 }
-    # What earlier tests left on this PC may still be open, and then the report has to say so
-    Check ($page -match 'Cleaned up and checked|Remote access removed, other findings open' -and $page -match '(?s)<h2>Removed</h2>.*ScreenConnect') "the report was made ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
+    Check ($page -match 'Cleaned up and checked' -and $page -match '(?s)<h2>Removed</h2>.*ScreenConnect') "the report was made ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
     foreach ($p in $w) { & taskkill.exe /PID $p.ProcessId /T /F *> $null }
     # Whatever happened: whoever runs this needs the network
     [void](Enable-Internet -OutputRoot $out); if (-not @(Get-OnlineAdapters)) { Get-NetAdapter | Enable-NetAdapter -Confirm:$false; Start-Sleep 15 }

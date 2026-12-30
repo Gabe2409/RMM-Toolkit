@@ -445,6 +445,10 @@ if (Test-Path $edge) {
             Check ($n -eq 1) "report: $(Split-Path -Leaf $pdf) is one page ($n)"
         }
     }
+    # Its password files in Temp look like a stolen copy to every later scan
+    Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -match 'rmmtk-edge' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    for ($i = 0; $i -lt 20 -and (Test-Path "$env:TEMP\rmmtk-edge"); $i++) { Remove-Item "$env:TEMP\rmmtk-edge" -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+    Check (-not (Test-Path "$env:TEMP\rmmtk-edge")) 'printing: its browser profile is gone again'
 } else { Write-Host '  no Edge on this PC: not printed' }
 Import-Module (Join-Path $root 'lib\RMMToolkit.JobFile.psm1') -DisableNameChecking
 $zf = Join-Path $env:TEMP 'rmmtk-job.zip'; $j = New-JobFile -OutputRoot $outRoot -Path $zf -Report $page
