@@ -51,7 +51,7 @@ if (Test-Path -LiteralPath (Join-Path $unfinished 'checksums.txt')) {
     }
     Start-Again; exit 0
 }
-foreach ($m in 'Common', 'Report', 'JobFile', 'Improve', 'Update') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Report', 'JobFile', 'Improve', 'OneClick', 'Update') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $configDir = Join-Path $PSScriptRoot 'config'
 . (Join-Path $PSScriptRoot 'ui\SettingsWindow.ps1')
 
@@ -74,6 +74,9 @@ $script:marked = $false                                       # findings marked 
 $said = { param($mark) switch ($mark) { 'done' { 'You marked this as dealt with' } 'wrong' { 'You marked this as a false alarm' } default { '' } } }
 $script:ticks = @{}                                          # findings to put right: fix id -> ticked
 $script:blocks = @{}                                         # tools that can be kept from starting again: key -> fix id
+$script:job = $null                                          # the one-click job, from the approval to the scan at its end
+$script:kept = @()                                           # what the technician unticked for it: stays unticked
+$script:restarting = $false
 $exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 17 = 'no scanner of Microsoft can be used here. If another virus protection is in charge, scan with that one, or put msert.exe (Microsoft Safety Scanner) next to Launch.bat'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
 $tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
@@ -124,7 +127,8 @@ function Show-Scan($r) {
         # What was undone since the scan stays unticked: somebody wanted it back
         $undone = @($script:results | Where-Object { $_.Tool -eq 'Undo' -and [datetime]$_.Time -gt [datetime]$r.Time } | ForEach-Object { $_.Targets })
         $script:ticks = @{}
-        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x) { $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id } }
+        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x) { $script:ticks[[string]$x.Id] = [bool]$x.On -and $undone -notcontains $x.Id -and $script:kept -notcontains $x.Id } }
+        $ui.ChkBlock.IsChecked = $true
     }
     $script:scan = $r
     $gone = @($script:guide.Cleaned)
@@ -135,6 +139,7 @@ function Show-Scan($r) {
     $row = {
         param($key, $can, $on, $sev, $name, $why, $connects, $arrived, $items, $trusted, $address)
         if ($key -notmatch '^[\w.:*-]+$') { $can = $on = $false }      # a ticked key becomes part of a command line
+        if ($script:kept -contains $key) { $on = $false }
         if (& $isGone $key) { $on = $false; $sev = 'Gone'; $why = 'removed, not verified yet' }
         if (-not $can) { $why += "; can't be removed here, use Windows Settings > Apps" }
         $rows.Add([pscustomobject]@{ On = $on; Can = $can; Key = $key; Severity = $sev; Name = $name; Why = $why; Connects = $connects; Arrived = $arrived; Items = $items; Trusted = $trusted; Address = [string]$address })
@@ -146,8 +151,8 @@ function Show-Scan($r) {
     }
     foreach ($t in @($r.Tools)) {
         $can = [bool]$t.Removable
-        # Pre-ticked only when something shows it was meant to go unnoticed. Everything else is the customer's call.
-        $on = $can -and -not $t.Trusted -and ($t.Severity -eq 'High' -or $t.Key -like 'sc:*')
+        # The scan says which ones to tick (Test-ToolPick); versions before 2.10 left it to the window
+        $pick = Get-Prop $t 'Pick'; $on = $can -and -not $t.Trusted -and $(if ($null -ne $pick) { [bool]$pick } else { $t.Severity -eq 'High' -or $t.Key -like 'sc:*' })
         $connects = if ($t.Controller) { $t.Controller } elseif ($t.Live) { (@($r.Connections | Where-Object { $_.State -eq 'Established' -and (Get-Prop $_ 'Tool') -eq $t.Name } | ForEach-Object { $_.Remote }) | Select-Object -Unique -First 2) -join ', ' } else { 'not recorded' }
         & $row $t.Key $can $on $t.Severity $t.Name "$($t.Why)$(if ($t.Live) { '; connected right now' })" $connects $(if ($t.InstalledOn) { $t.InstalledOn } else { 'unknown' }) ((@($(if ($t.Note) { $t.Note }), $(if ($t.Signer) { "Made by $($t.Signer)" })) + @($t.Items) | Where-Object { $_ }) -join "`r`n") ([bool]$t.Trusted) $(if ($t.Controller) { Get-OwnRelay $t.Controller })
     }
@@ -168,8 +173,13 @@ function Show-Scan($r) {
     $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
     $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Who connected and what they sent or ran, as recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
     # Tools Windows can keep from starting again: tool key -> the fix that does it
-    $script:blocks = @{}; foreach ($b in @(Get-Prop $r 'Blockable')) { if ($b -and $b.Here) { $script:blocks[[string]$b.Key] = Get-FixId 'Block' ([string]$b.Key) } }
-    $ui.BlockBox.Visibility = if (@($tblTools.Rows | Where-Object { $_.CanTick -and $_.Severity -ne 'Gone' -and $script:blocks[(Get-BlockKey $_.Key)] }).Count) { 'Visible' } else { 'Collapsed' }
+    $script:blocks = @{}; $names = @(foreach ($b in @(Get-Prop $r 'Blockable')) {
+        if (-not $b -or -not $b.Here -or -not (Get-Prop $b 'Auto')) { continue }
+        $script:blocks[[string]$b.Key] = Get-FixId 'Block' ([string]$b.Key)
+        if (@($tblTools.Rows | Where-Object { $_.CanTick -and $_.Severity -ne 'Gone' -and (Get-BlockKey $_.Key) -eq $b.Key }).Count) { $b.Name -replace ' / .*$' }
+    })
+    $ui.TxtBlock.Text = "Also block $($names -join ', '): Windows then refuses to start $(if ($names.Count -eq 1) { 'it if it is' } else { 'them if they are' }) installed again (can be undone)"
+    $ui.BlockBox.Visibility = if ($names) { 'Visible' } else { 'Collapsed' }
     if ($ui.BlockBox.Visibility -ne 'Visible') { $ui.ChkBlock.IsChecked = $false }
     $script:loading = $false
 }
@@ -256,7 +266,7 @@ function Update-Steps([int]$Now, [bool]$Finished) {
 
 function Update-Window {
     # One place decides what every button and text says
-    $g = Get-ToolkitGuide -Results $script:results -Selected (Get-Ticked) -Online $(if (-not $script:offline) { $script:online }) -BootTime (Get-BootTime)
+    $g = Get-ToolkitGuide -Results $script:results -Selected (Get-Ticked) -Online $(if (-not $script:offline) { $script:online }) -BootTime (Get-BootTime) -Approved $(if ($script:job) { $script:job.Keys })
     $script:guide = $g
     $busy = [bool]$script:run
     $finished = $g.Step -eq 2 -and $g.Tone -eq 'Green' -and -not $busy
@@ -268,15 +278,16 @@ function Update-Window {
     $ui.Options.Visibility = if ($busy -or $g.Action -ne 'Scan') { 'Collapsed' } else { 'Visible' }
     $ui.BtnMain.Content = if ($busy) { 'Cancel' } else { $g.Label }
     $ui.BtnMain.Visibility = if (($busy -and $script:run.Kind -notin 'Scan', 'Scanner') -or (-not $busy -and -not $g.Action)) { 'Collapsed' } else { 'Visible' }
-    $ui.BtnMain.Background = & $brush $(if ($busy) { '#5A6478' } elseif ($g.Action -eq 'Cleanup') { '#C0262D' } else { '#1F4FCC' })
+    $ui.BtnMain.Background = & $brush $(if ($busy) { '#5A6478' } elseif ($g.Action -in 'Job', 'Cleanup') { '#C0262D' } else { '#1F4FCC' })
     $ui.BtnMain.BorderBrush = $ui.BtnMain.Background
     $ui.BtnAlso.Visibility = if (-not $busy -and $g.Also) { 'Visible' } else { 'Collapsed' }
-    $ui.BtnAlso.Content = switch ([string]$g.Also) { 'Verify' { 'Verify without restart' } 'Confirm' { 'It is offline, continue' } default { '' } }
-    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond', 'BtnUpdate') { $ui[$b].IsEnabled = -not $busy }
+    $ui.BtnAlso.Content = switch ([string]$g.Also) { 'DryRun' { 'Preview first' } 'Verify' { if ($script:job) { 'Go on without a restart' } else { 'Verify without restart' } } 'Confirm' { 'It is offline, continue' } default { '' } }
+    foreach ($b in 'BtnScan', 'BtnVerify', 'BtnSettings', 'BtnSecond', 'BtnUpdate', 'BtnNet') { $ui[$b].IsEnabled = -not $busy }
+    $ui.BtnNet.Visibility = if (Get-NetworkOff -OutputRoot $OutputRoot) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnReport', 'BtnJob', 'BtnImprove') { $ui[$b].IsEnabled = [bool]$script:scan }
-    foreach ($l in 'LstTools', 'LstFind') { $ui[$l].IsEnabled = -not $busy }
-    $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy
+    foreach ($l in 'LstTools', 'LstFind', 'BlockBox') { $ui[$l].IsEnabled = -not $busy -and -not $script:job }
+    $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy -and -not $script:job
     # Ticks on the other tab must not go unnoticed
     $n = @($script:ticks.Keys | Where-Object { $script:ticks[$_] -and @($g.Cleaned) -notcontains $_ }).Count
     $ui.TabFind.Header = "Findings ($($tblFind.Rows.Count)$(if ($n) { ", $n ticked" }))"
@@ -351,15 +362,23 @@ function Complete-Run {
     Remove-Item -LiteralPath $j.Progress -Force -ErrorAction SilentlyContinue
     $script:run = $null
     if ($j.Kind -eq 'Update') { Complete-Update $j $code; return }
+    if ($j.Kind -in 'Offline', 'Online') {
+        $script:online = @(Get-OnlineAdapters); $script:offline = $false; Update-Window
+        if ($code -and $j.Kind -eq 'Online') { [void](Show-Message "The network could not be switched on again.`n`n$(if ($j.Contains('Said')) { $j.Said } else { "Exit code $code." })" 'OK' 'Warning') }
+        return
+    }
     $tool = @{ Scan = 'Triage'; Preview = 'Cleanup'; Remove = 'Cleanup'; Verify = 'Verify'; Undo = 'Undo'; Scanner = 'Scanner' }[$j.Kind]
     $r = @(Get-ToolkitResults -OutputRoot $OutputRoot | Where-Object { $_.Tool -eq $tool -and [datetime]$_.Time -ge $j.Started.AddSeconds(-1) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
     if ($r) { $script:batch += $r; Add-LogLine "Finished: $($r.NextStep)" }
     elseif (-not $j.Cancelled) {
         $why = if ($exitText.ContainsKey($code)) { $exitText[$code] } else { "exit code $code. $(($j.ErrorText.Result -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' ')" }
         Add-LogLine "ERROR: $($j.Title) stopped without a result: $why"
-        $script:queue.Clear()
-        [void](Show-Message "$($j.Title) did not finish: $why`n`nThe Log tab has the details." 'OK' 'Warning')
-    }
+        # A one-click job finishes the rest. What is left gets its second try, and the scan at the end shows it.
+        if (-not $script:job -or $j.Kind -ne 'Remove') {
+            $script:queue.Clear(); Stop-OneClick
+            [void](Show-Message "$($j.Title) did not finish: $why`n`nThe Log tab has the details." 'OK' 'Warning')
+        }
+    } else { Stop-OneClick }
     if ($r -and $j.Kind -eq 'Undo') { foreach ($t in @($r.Targets)) { $script:ticks[[string]$t] = $false } }
     if ($script:queue.Count) { Start-Next; return }
     Update-All -Newest
@@ -394,26 +413,31 @@ function Invoke-Step([string]$Action) {
     if ($script:run) { return }
     switch ($Action) {
         'Scan' {
-            $a = "-RecentDays $($ui.CmbDays.SelectedItem.Tag)"
-            if ($ui.ChkBrowser.IsChecked) { $a += ' -IncludeBrowser' }
-            if ($ui.ChkFast.IsChecked) { $a += ' -SkipFileSweep' }
+            $days = [int]$ui.CmbDays.SelectedItem.Tag; $browser = $ui.ChkBrowser.IsChecked; $fast = $ui.ChkFast.IsChecked
+            # At the end of a job: look where the first scan looked, or the two can't be compared
+            if ($script:job) { $days = [math]::Min(365, [math]::Max($days, [int](Get-Prop $script:scan 'Days'))); $parts = @(Get-Prop $script:scan 'Parts'); $browser = $parts -contains 'Browser'; $fast = $parts -notcontains 'Files' }
+            $a = "-RecentDays $days"
+            if ($browser) { $a += ' -IncludeBrowser' }
+            if ($fast) { $a += ' -SkipFileSweep' }
             Add-Job 'Scan' 1 'Scanning' 'Reads the PC and changes nothing. You can keep working.' 'RMM-Triage.ps1' $a
             Start-Next
         }
         'DryRun' { Add-RemovalJobs (Get-Ticked) $true }
         'Network' { Start-Process 'ms-settings:network' }
         'Confirm' { if ((Show-Message "Windows can't tell whether this PC is online.`n`nIs the cable out and Wi-Fi off?" 'YesNo' 'Question') -eq 'Yes') { $script:offline = $true; Update-Window } }
-        'Cleanup' {
-            $keys = @(Get-Ticked | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Again) }
-            # '*' next to single clients only says that no other client stays; it is not something to remove by itself
-            if (@($keys | Where-Object { $_ -like 'sc:?*' -and $_ -ne 'sc:*' }).Count) { $keys = @($keys | Where-Object { $_ -ne 'sc:*' }) }
+        'Job' {
+            $keys = Get-ToRemove
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
-            $ask = if (-not $fixes) { 'Remove from this PC?', "Removing can't be undone." } elseif (-not $tools) { 'Put these right?', 'Fixes can be undone, unless the list says no undo.' } else { 'Remove and put right on this PC?', "Fixes can be undone, unless the list says no undo. Removing tools can't." }
-            if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`nEvidence is saved first. $($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
-            Add-RemovalJobs $keys $false
+            $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit takes the PC offline, removes these, checks it and opens the report. It asks before a restart.`n`nRemoving tools can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
+            if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
+            $script:kept = @(@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] }))
+            $script:job = New-OneClickJob -Keys $keys -Kept $script:kept
+            Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job
+            Update-Window; Step-OneClick
         }
+        'Cleanup' { Add-RemovalJobs (Get-ToRemove) $false }
         'Verify' {
             $keys = @($script:guide.Cleaned)
             # Clients left on purpose must not fail the check, so name the removed ones unless all had to go
@@ -437,14 +461,59 @@ function Invoke-Step([string]$Action) {
             Start-Next
         }
         'Restart' {
-            if ((Show-Message "Restart this PC now?`n`nSave open work first. $(if (@($script:guide.Cleaned | Where-Object { $_ -notlike 'fix:*' }).Count) { 'Leave the network off, then start' } else { 'Then start' }) Launch.bat again and verify." 'OKCancel' 'Warning') -eq 'OK') { Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 5' -WindowStyle Hidden }
+            $then = if ($script:job) { 'Then sign in again: the toolkit opens by itself, Windows asks for administrator rights, and the job goes on. Leave the stick in.' } elseif (@($script:guide.Cleaned | Where-Object { $_ -notlike 'fix:*' }).Count) { 'Leave the network off, then start Launch.bat again and verify.' } else { 'Then start Launch.bat again and verify.' }
+            if ((Show-Message "Restart this PC now?`n`nSave open work first. $then" 'OKCancel' 'Warning') -ne 'OK') { return }
+            if ($script:job) { try { Set-OpenAgain -Launcher (Join-Path $PSScriptRoot 'Launch.bat') } catch { Add-LogLine "Windows won't open the toolkit by itself, start Launch.bat: $($_.Exception.Message)" } }
+            $script:restarting = $true
+            Start-Process "$env:SystemRoot\System32\shutdown.exe" -ArgumentList '/r /t 5' -WindowStyle Hidden
         }
         'Summary' { Open-JobReport }
+        'Online' { Add-Job 'Online' $script:guide.Step 'Going back online' 'Switches on again what the toolkit switched off.' 'Switch-Network.ps1' '-On'; Start-Next }
     }
 }
+function Get-ToRemove {
+    # What is ticked and not done yet, otherwise what the check still found
+    $keys = @($(if ($script:job) { $script:job.Keys } else { Get-Ticked }) | Where-Object { @($script:guide.Cleaned) -notcontains $_ }); if (-not $keys) { $keys = @($script:guide.Again) }
+    # '*' next to single clients only says that no other client stays; it is not something to remove by itself
+    if (@($keys | Where-Object { $_ -like 'sc:?*' -and $_ -ne 'sc:*' }).Count) { $keys = @($keys | Where-Object { $_ -ne 'sc:*' }) }
+    return $keys
+}
+
+# ---------------------------------------------------------------------------
+# The one-click job: approved once, then it presses the buttons itself
+# ---------------------------------------------------------------------------
+function Step-OneClick {
+    # Does the next step, or waits where a person has to decide (Get-JobMove)
+    if (-not $script:job -or $script:run) { return }
+    try {
+        $move = Get-JobMove -Job $script:job -Guide $script:guide -LastScan ([datetime]$script:scan.Time) -Online $(if (-not $script:offline) { $script:online })
+        $count = @{ Offline = 'Cuts'; Cleanup = 'Tries'; Verify = 'Checks' }[$move]
+        if ($count) { $script:job.$count++; Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job }
+        switch ($move) {
+            'Offline' { Add-Job 'Offline' 3 'Taking this PC offline' 'So nobody can step in while the tools are removed.' 'Switch-Network.ps1' '-Off'; Start-Next }
+            'End' { Complete-OneClick }
+            { $_ -in 'Cleanup', 'Verify', 'Scan' } { Invoke-Step $move }
+        }
+    } catch { Stop-OneClick; throw }
+}
+function Stop-OneClick {
+    if (-not $script:job) { return }
+    $script:job.Done = $true; Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job; $script:job = $null
+    Update-Window
+}
+function Complete-OneClick {
+    # The scan at the end says how it went. Back online only when nothing is left that should go.
+    Stop-OneClick
+    $left = @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { $_.Name })
+    if ($left) { Add-LogLine "Still there after the job: $($left -join ', ')." } else { Add-LogLine 'The job is finished.' }
+    if (Get-NetworkOff -OutputRoot $OutputRoot) { if ($left) { Add-LogLine 'The PC stays offline. "Go back online" switches the network on again.' } else { Invoke-Step 'Online' } }
+    Open-JobReport
+}
 function Get-FixTitle([string]$Id) {
-    foreach ($f in @($script:scan.Findings)) { $x = Get-FindingFix $f; if ($x -and $x.Id -eq $Id) { return "$($x.Text): $($f.Title)" } }
-    foreach ($b in @(Get-Prop $script:scan 'Blockable')) { if ($b -and $script:blocks[[string]$b.Key] -eq $Id) { return "Keep it from running on this PC again: $($b.Name)" } }
+    foreach ($r in @($script:scan) + @($script:results | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time } -Descending)) {
+        foreach ($f in @($r.Findings)) { $x = Get-FindingFix $f; if ($x -and $x.Id -eq $Id) { return "$($x.Text): $($f.Title)" } }
+        foreach ($b in @(Get-Prop $r 'Blockable')) { if ($b -and (Get-FixId 'Block' ([string]$b.Key)) -eq $Id) { return "Keep it from running on this PC again: $($b.Name)" } }
+    }
     return $Id
 }
 function Open-JobReport {
@@ -567,7 +636,10 @@ function Stop-Scan {
 }
 
 $ui.BtnMain.Add_Click({ Invoke-Safely { if ($script:run) { Stop-Scan } else { Invoke-Step $script:guide.Action } } })
-$ui.BtnAlso.Add_Click({ Invoke-Safely { Invoke-Step $script:guide.Also } })
+$ui.BtnAlso.Add_Click({ Invoke-Safely {
+    if ($script:job -and $script:guide.Also -eq 'Verify') { $script:job.NoRestart = $true; Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job; Step-OneClick } else { Invoke-Step $script:guide.Also }
+} })
+$ui.BtnNet.Add_Click({ Invoke-Safely { Invoke-Step 'Online' } })
 $ui.BtnScan.Add_Click({ Invoke-Safely { Invoke-Step 'Scan' } })
 $ui.BtnVerify.Add_Click({ Invoke-Safely { Invoke-Step 'Verify' } })
 $ui.BtnSecond.Add_Click({ Invoke-Safely { Invoke-Step 'Scanner' } })
@@ -618,10 +690,17 @@ $timer.Add_Tick({ Invoke-Safely {
         if (($now -join '|') -ne ($script:online -join '|')) { $script:online = $now; $script:offline = $false; $again = $true; Start-UpdateCheck }
     }
     if ($again) { foreach ($t in $tblTools, $tblFind) { foreach ($r in $t.Rows) { $r.EndEdit() } }; Update-Window }
+    Step-OneClick
 } })
 $win.Add_Closing({
     param($s, $e)
-    if (-not $script:run) { if ($script:marked) { Update-ImprovementFile -OutputRoot $OutputRoot }; return }
+    if (-not $script:run) {
+        if ($script:marked) { Update-ImprovementFile -OutputRoot $OutputRoot }
+        if (-not $script:restarting -and (Get-NetworkOff -OutputRoot $OutputRoot) -and (Show-Message "$(if ($script:job) { 'The job is not finished yet. Open the toolkit again to go on.' } else { 'The toolkit switched the network of this PC off.' })`n`nSwitch the network on again now?" 'YesNo' 'Question') -eq 'Yes') {
+            $bad = @(Enable-Internet -OutputRoot $OutputRoot -Wait 0); if ($bad) { [void](Show-Message "Could not switch on $($bad -join ', '). Do it in Windows' network settings." 'OK' 'Warning') }
+        }
+        return
+    }
     if ($script:run.Kind -in 'Scan', 'Preview') { if ((Show-Message 'Stop what is running and close?' 'OKCancel' 'Question') -ne 'OK') { $e.Cancel = $true } else { & "$env:SystemRoot\System32\taskkill.exe" /PID $script:run.Process.Id /T /F *> $null } }
     else { [void](Show-Message 'Please wait until the removal or check is finished.'); $e.Cancel = $true }
 })
@@ -636,8 +715,12 @@ $ui.TxtAdmin.Text = if ($isAdmin) { 'Administrator' } else { 'Not administrator:
 if (-not $isAdmin) { $ui.PillAdmin.Background = & $brush '#C0262D' }
 $ui.TxtStory.Text = 'Nothing scanned yet.'; $ui.TxtWho.Text = 'Nothing scanned yet.'
 $script:online = @(Get-OnlineAdapters)
+if ($isAdmin -and -not $SavePicture) { Clear-OpenAgain }
+$last = Get-OneClickJob -OutputRoot $OutputRoot
+if ($last) { $script:kept = $last.Kept; if (-not $last.Done) { $script:job = $last } }
 Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors).Count) tools in depth$(if ($cfg.Catalog) { ", $(@($cfg.Catalog.Tools).Count) more by name" }). Results are kept in $OutputRoot"
 Update-All
+if ($script:job) { if ($script:scan) { Add-LogLine 'Going on with the one-click job.' } else { Stop-OneClick } }
 if (-not $UpdateSource) { $UpdateSource = Get-ReleasePage }
 $broken = @()
 try { $script:files = Get-FileList $PSScriptRoot; $broken = @(Test-ToolkitFiles $PSScriptRoot) } catch { $broken = @([pscustomobject]@{ Path = "checksums.txt ($($_.Exception.Message))"; State = 'damaged'; Yours = $false }) }

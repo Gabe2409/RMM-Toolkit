@@ -135,21 +135,29 @@ Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
 
-# 11. Guided gates
-$t0 = (Get-Date).AddMinutes(-10).ToString('o'); $t1 = (Get-Date).ToString('o')
-$tri = [pscustomobject]@{ Tool = 'Triage'; Time = $t0; DryRun = $false }
-$dry = [pscustomobject]@{ Tool = 'Cleanup'; Time = $t1; DryRun = $true }
-$oldDry = [pscustomobject]@{ Tool = 'Cleanup'; Time = (Get-Date).AddHours(-1).ToString('o'); DryRun = $true }
-$g = Get-ToolkitGate -Results @() -Disconnected $true
-Assert-Equal "$($g.DryRunOpen) $($g.CleanupOpen)" 'False False' 'gate: fresh PC locks dry run + cleanup'
-$g = Get-ToolkitGate -Results @($tri, $oldDry) -Disconnected $true
-Assert-Equal "$($g.DryRunOpen) $($g.CleanupOpen)" 'True False' 'gate: dry run older than triage does not count'
-$g = Get-ToolkitGate -Results @($tri, $dry) -Disconnected $true -OnlineAdapters @('Wi-Fi')
-Assert-Equal "$($g.CleanupOpen) $($g.Reason)" 'False still online via: Wi-Fi' 'gate: online adapter blocks cleanup'
-$g = Get-ToolkitGate -Results @($tri, $dry) -Disconnected $false
-Assert-Equal $g.CleanupOpen $false 'gate: box not ticked blocks cleanup'
-$g = Get-ToolkitGate -Results @($tri, $dry) -Disconnected $true
-Assert-Equal $g.CleanupOpen $true 'gate: triage + dry run + offline opens cleanup'
+# 11. The one-click job: what it remembers, and what it does next by itself
+Import-Module (Join-Path $root 'lib/RMMToolkit.OneClick.psm1') -Force -DisableNameChecking
+$o11 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-11-$([guid]::NewGuid().ToString('N'))"
+Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: none yet'
+$j11 = New-OneClickJob -Keys 'sc:a', 'anydesk', 'fix:1' -Kept 'teamviewer'; $j11.Tries = 1; Save-OneClickJob -OutputRoot $o11 -Job $j11
+$k11 = Get-OneClickJob -OutputRoot $o11
+Assert-Equal "$($k11.Keys -join ',')|$($k11.Kept -join ',')|$($k11.Tries)|$($k11.Done)|$([datetime]$k11.Time -eq [datetime]$j11.Time)" 'sc:a,anydesk,fix:1|teamviewer|1|False|True' 'job: comes back after a restart as it was'
+Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11 -Now (Get-Date).AddDays(8))) $false 'job: a week later it no longer counts'
+$one11 = New-OneClickJob -Keys 'anydesk'; Save-OneClickJob -OutputRoot $o11 -Job $one11; Assert-Equal "$(@((Get-OneClickJob -OutputRoot $o11).Keys).Count) $(@((Get-OneClickJob -OutputRoot $o11).Kept).Count)" '1 0' 'job: a single item stays a list, none stays none'
+'{ "Computer": "ELSEWHERE", "Time": "2026-01-01", "Keys": [ "x" ] }' | Set-Content "$o11/one-click.json"; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11 -Now ([datetime]'2026-01-02'))) $false 'job: not the one of another PC'
+'half a fi' | Set-Content "$o11/one-click.json"; Assert-Equal ([bool](Get-OneClickJob -OutputRoot $o11)) $false 'job: a damaged file is no job'
+Remove-Item -LiteralPath $o11 -Recurse -Force
+$move = { param($action, $job = @{}, $online = $null, $keys = @('anydesk'), $scan = -5) $j = New-OneClickJob -Keys $keys; foreach ($k in $job.Keys) { $j.$k = $job[$k] }; Get-JobMove -Job $j -Guide ([pscustomobject]@{ Action = $action }) -LastScan (Get-Date).AddMinutes($scan) -Online $online }
+Assert-Equal "$(& $move 'Network') $(& $move 'Network' @{ Cuts = 2 }) $(& $move 'Cleanup')" 'Offline Wait Cleanup' 'job: goes offline by itself, and waits for a hand when that did not work'
+Assert-Equal "$(& $move 'Restart') $(& $move 'Restart' @{ NoRestart = $true }) $(& $move 'Restart' @{ Tries = 2 })" 'Wait Verify Verify' 'job: the restart is the technician''s decision, and asked for once'
+Assert-Equal "$(& $move 'Verify') $(& $move 'Verify' @{ Cuts = 1 } 'Wi-Fi') $(& $move 'Verify' @{ Cuts = 3 } 'Wi-Fi') $(& $move 'Verify' @{} 'Wi-Fi' @('fix:1'))" 'Verify Offline Verify Verify' 'job: offline again when the restart brought Wi-Fi back, but not for settings'
+Assert-Equal "$(& $move 'Cleanup' @{ Tries = 1 }) $(& $move 'Cleanup' @{ Tries = 2 }) $(& $move 'Network' @{ Tries = 2 } 'Wi-Fi') $(& $move 'Verify' @{ Checks = 3 }) $(& $move 'Restart' @{ Tries = 2; Checks = 3 }) $(& $move 'Scan')" 'Cleanup Scan Scan Scan Scan Scan' 'job: tries twice, then the scan shows what is left'
+Assert-Equal "$(& $move 'Summary' @{} $null @('anydesk') 1) $(& $move 'Job' @{} 'Wi-Fi' @('anydesk') 1)" 'End End' 'job: a scan from after the start ends it'
+# Whatever the steps say, the job comes to an end
+$bad11 = foreach ($sees in @(@('Network'), @('Cleanup'), @('Restart', 'Verify'), @('Cleanup', 'Restart', 'Verify'), @('Network', 'Cleanup', 'Verify'))) {
+    $j = New-OneClickJob -Keys 'anydesk'; $j.NoRestart = $true; $n = 0; do { $m = Get-JobMove -Job $j -Guide ([pscustomobject]@{ Action = $sees[$n % $sees.Count] }) -LastScan (Get-Date).AddHours(-1) -Online 'Wi-Fi'; $c = @{ Offline = 'Cuts'; Cleanup = 'Tries'; Verify = 'Checks' }[$m]; if ($c) { $j.$c++ }; $n++ } while ($m -notin 'Scan', 'Wait' -and $n -lt 40); if ($n -ge 40) { $sees -join '+' }
+}
+Assert-Equal "$bad11" '' 'job: never goes round in circles'
 
 # 12. What a startup entry really runs
 Assert-Equal (Get-CommandTargetPath '"C:\Users\bob\AppData\Roaming\x y\a.exe" --min') 'C:\Users\bob\AppData\Roaming\x y\a.exe' 'target: quoted path with spaces'
@@ -413,36 +421,46 @@ $res = { param($tool, $min, $verdict, $dry, $targets) [pscustomobject]@{ Tool = 
 $scan = & $res 'Triage' 60 'Red' $false @(); $pSc = & $res 'Cleanup' 50 'Amber' $true @('sc:a'); $pAd = & $res 'Cleanup' 49 'Amber' $true @('anydesk')
 $rSc = & $res 'Cleanup' 40 'Green' $false @('sc:a'); $rAd = & $res 'Cleanup' 39 'Green' $false @('anydesk')
 $vSc = & $res 'Verify' 10 'Green' $false @('sc:*'); $vAd = & $res 'Verify' 9 'Green' $false @('anydesk'); $vBad = & $res 'Verify' 9 'Red' $false @('anydesk')
-$go = { param($results, $selected, $online, $boot = [datetime]::MinValue) $g = Get-ToolkitGuide -Results $results -Selected $selected -Online $online -BootTime $boot; "$($g.Step) $($g.Action)" }
+$go = { param($results, $selected, $online, $boot = [datetime]::MinValue, $yes = @()) $g = Get-ToolkitGuide -Results $results -Selected $selected -Online $online -BootTime $boot -Approved $yes; "$($g.Step) $($g.Action)$(if ($g.Also) { "+$($g.Also)" })" }
 $both = 'sc:a', 'anydesk'
 Assert-Equal (& $go @() $null 'Wi-Fi') '1 Scan' 'guide: fresh PC'
 Assert-Equal (& $go @($scan) $null 'Wi-Fi') '2 Summary' 'guide: nothing ticked'
-Assert-Equal (& $go @($scan) $both 'Wi-Fi') '2 DryRun' 'guide: preview first'
-Assert-Equal (& $go @($scan, $pSc) $both $null) '2 DryRun' 'guide: a newly ticked item needs a new preview'
-Assert-Equal (& $go @($scan, $pSc, $pAd) $both 'Wi-Fi') '3 Network' 'guide: online blocks the removal'
-Assert-Equal (& $go @($scan, $pSc, $pAd) $both $null) '4 Cleanup' 'guide: previewed and offline'
-Assert-Equal (Get-ToolkitGuide -Results @($scan, $pSc, $pAd) -Selected $both -Online 'unknown (x)').Also 'Confirm' 'guide: network unknown, the technician decides'
-Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null) '5 Restart' 'guide: restart after the removal'
+Assert-Equal (& $go @($scan) $both 'Wi-Fi') '2 Job+DryRun' 'guide: one click for the whole job, a look at the steps before it'
+Assert-Equal "$(& $go @($scan, $pSc) $both $null) $(& $go @($scan, $pSc, $pAd) $both $null)" '2 Job+DryRun 2 Job' 'guide: a newly ticked item can be previewed, too'
+Assert-Equal (& $go @((& $res 'Cleanup' 70 'Amber' $true $both), $scan) $both $null) '2 Job+DryRun' 'guide: a preview from before the scan does not count'
+$none = [datetime]::MinValue
+Assert-Equal (& $go @($scan) $null 'Wi-Fi' $none $both) '3 Network' 'guide: nothing is removed while online'
+Assert-Equal (& $go @($scan) $null $null $none $both) '4 Cleanup' 'guide: approved and offline'
+Assert-Equal (& $go @($scan) $null 'Wi-Fi' $none 'fix:1') '4 Cleanup' 'guide: settings can be put right online'
+Assert-Equal (& $go @($scan, $rSc) $null $null $none $both) '4 Cleanup' 'guide: a removal that gave no result is still to do'
+Assert-Equal (Get-ToolkitGuide -Results @($scan) -Approved $both -Online 'unknown (x)').Also 'Confirm' 'guide: network unknown, the technician decides'
+Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null) '5 Restart+Verify' 'guide: restart after the removal'
 Assert-Equal (& $go @($scan, $pSc, $pAd, $rSc, $rAd) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: verify after the restart'
 Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide: both parts need their check'
 Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vAd) $null $null) '5 Scan' 'guide: all clean, scan once more'
-Assert-Equal (& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null) '4 Cleanup' 'guide: something came back'
+Assert-Equal "$(& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null) $(& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null $null $none $both) $(& $go @($scan, $rSc, $rAd, $vSc, $vBad) $null 'Wi-Fi' $none $both)" '4 Job 4 Cleanup 4 Network' 'guide: something came back'
 # Once more only what the check found, named; after a second try the way out is a new scan
 $left = & $res 'Verify' 8 'Red' $false @('sc:a'); $left | Add-Member Findings @([pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = 'Folder: C:\x' })
 $rFix = & $res 'Cleanup' 38 'Green' $false @('fix:1'); $vFix = & $res 'Verify' 7 'Green' $false @('fix:1')
 $g = Get-ToolkitGuide -Results @($scan, $rSc, $rFix, $left, $vFix)
-Assert-Equal "$($g.Action) $($g.Again -join ',') $($g.Text -match 'Folder: C:\\x')" 'Cleanup sc:a True' 'guide: does again only what is left, and names it'
+Assert-Equal "$($g.Action) $($g.Again -join ',') $($g.Text -match 'Folder: C:\\x')" 'Job sc:a True' 'guide: does again only what is left, and names it'
 $rFix.Targets = @('fix:1'); $vBadFix = & $res 'Verify' 6 'Red' $false @('fix:1')
-Assert-Equal (& $go @($scan, $rSc, $rFix, $vSc, $vBadFix) $null 'Wi-Fi') '4 Cleanup' 'guide: a fix can be done again while online'
+Assert-Equal (& $go @($scan, $rSc, $rFix, $vSc, $vBadFix) $null 'Wi-Fi' $none 'sc:a', 'fix:1') '4 Cleanup' 'guide: a fix can be done again while online'
 $again = & $res 'Cleanup' 9 'Red' $false @('sc:a')
 # Tries of an older version don't count: after an update the same step can work
-Assert-Equal (& $go @($scan, $rSc, $again, $left) $null $null) '4 Cleanup' 'guide: after an update of the toolkit, once more with the new version'
+Assert-Equal (& $go @($scan, $rSc, $again, $left) $null $null) '4 Job' 'guide: after an update of the toolkit, once more with the new version'
 Assert-Equal ((Get-ToolkitGuide -Results @($scan, $rSc, $again, $left)).Text -match 'another version of the toolkit') $true 'guide: says why'
 foreach ($x in $rSc, $again) { $x | Add-Member Version (Get-ToolkitVersion) -Force }
 Assert-Equal ((Get-ToolkitGuide -Results @($scan, $rSc, $left)).Text -match 'another version') $false 'guide: the same version is not called another one'
 Assert-Equal (& $go @($scan, $rSc, $again, $left) $null 'Wi-Fi') '4 Scan' 'guide: no third try, scan instead'
 $newScan = & $res 'Triage' 1 'Green' $false @()
 Assert-Equal (& $go @($scan, $rSc, $vSc, $newScan) $null 'Wi-Fi') '2 Summary' 'guide: a new scan starts over'
+$pick = { param($key, $sev, $managed = $false, $more = @{}) $o = @{ Key = $key; Severity = $sev; Removable = $true; Trusted = $false }; foreach ($k in $more.Keys) { $o[$k] = $more[$k] }; Test-ToolPick -Tool ([pscustomobject]$o) -Vendor @($cfg.Signatures.vendors | Where-Object { $_.key -eq $key })[0] -Managed $managed }
+Assert-Equal "$(& $pick 'logmeinrescue' 'Low') $(& $pick 'anydesk' 'Medium') $(& $pick 'atera' 'Medium') $(& $pick 'teamviewer' 'Medium') $(& $pick 'teamviewer' 'High') $(& $pick 'sc:*' 'Medium')" 'True True True False True True' 'ticks: what scammers use a lot goes without further signs, the rest needs one'
+Assert-Equal "$(& $pick 'atera' 'Medium' $true) $(& $pick 'atera' 'High' $true) $(& $pick 'anydesk' 'Medium' $true) $(& $pick 'anydesk' 'Medium' $false @{ Trusted = $true }) $(& $pick 'anydesk' 'High' $false @{ Removable = $false })" 'False True True False False' 'ticks: a company''s agent, a trusted tool and one that can''t be removed'
+Import-Module (Join-Path $root 'lib/RMMToolkit.Block.psm1') -DisableNameChecking
+$auto = @(Get-Blockable -Tools @('screenconnect', 'anydesk', 'logmeinrescue', 'teamviewer' | ForEach-Object { $k = $_; $v = @($cfg.Signatures.vendors | Where-Object { $_.key -eq $k })[0]; [pscustomobject]@{ Key = $k; Name = $v.name; Trusted = $false; Removable = $true; Files = @(); Processes = @(); Services = @(); Folders = @() } }) -Config $cfg)
+Assert-Equal (@($auto | ForEach-Object { "$($_.Key)=$($_.Auto)" }) -join ' ') 'screenconnect=True anydesk=True teamviewer=False' 'block: by itself only what scammers use, never LogMeIn Rescue'
 
 # 25. Commands somebody was told to paste
 $w = $cfg.Watchlist
@@ -516,14 +534,20 @@ Assert-Equal (New-RunValueFix ([pscustomobject]@{ Location = 'HKU\S-1-5-21-1\SOF
 # 29. The guided steps with fixes
 $fx = 'fix:aaaaaaaaaaaa'; $mix = 'sc:a', $fx
 $pFx = & $res 'Cleanup' 48 'Amber' $true @($fx); $rFx = & $res 'Cleanup' 38 'Green' $false @($fx); $vFx = & $res 'Verify' 8 'Green' $false @($fx); $uFx = & $res 'Undo' 5 'Amber' $false @($fx)
-Assert-Equal (& $go @($scan) @($fx) 'Wi-Fi') '2 DryRun' 'guide, fixes: preview first'
-Assert-Equal (& $go @($scan, $pFx) @($fx) 'Wi-Fi') '4 Cleanup' 'guide, fixes: no need to go offline'
-Assert-Equal (& $go @($scan, $pSc, $pFx) $mix 'Wi-Fi') '3 Network' 'guide, both: a remote tool among them needs the PC offline'
-Assert-Equal (& $go @($scan, $pSc, $pFx) $mix $null) '4 Cleanup' 'guide, both: previewed and offline'
+Assert-Equal (& $go @($scan) @($fx) 'Wi-Fi') '2 Job+DryRun' 'guide, fixes: approve first'
+Assert-Equal (& $go @($scan, $pFx) $null 'Wi-Fi' $none @($fx)) '4 Cleanup' 'guide, fixes: no need to go offline'
+Assert-Equal (& $go @($scan, $pSc, $pFx) $null 'Wi-Fi' $none $mix) '3 Network' 'guide, both: a remote tool among them needs the PC offline'
+Assert-Equal (& $go @($scan, $pSc, $pFx) $null $null $none $mix) '4 Cleanup' 'guide, both: approved and offline'
 Assert-Equal (& $go @($scan, $pSc, $pFx, $rSc, $rFx, $vSc) $null $null (Get-Date).AddMinutes(-20)) '5 Verify' 'guide, both: the fixes need their check too'
 Assert-Equal (& $go @($scan, $pSc, $pFx, $rSc, $rFx, $vSc, $vFx) $null $null) '5 Scan' 'guide, both: all clean'
 $g = Get-ToolkitGuide -Results @($scan, $pFx, $rFx) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
 Assert-Equal "$($g.Fixed)" $fx 'guide: knows what can be undone'
+$new = & $res 'Triage' 1 'Amber' $false @()
+$g = Get-ToolkitGuide -Results @($scan, $rFx, $vFx, $new) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
+Assert-Equal "$($g.Fixed)" $fx 'guide: a new scan does not take away the way back'
+$new = & $res 'Triage' 1 'Amber' $false @(); $new | Add-Member Findings @([pscustomobject]@{ Fix = [pscustomobject]@{ Id = $fx } })
+$g = Get-ToolkitGuide -Results @($scan, $rFx, $vFx, $new) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
+Assert-Equal @($g.Fixed | Where-Object { $_ }).Count 0 'guide: found again, so there is nothing to undo'
 $g = Get-ToolkitGuide -Results @($scan, $pFx, $rFx, $uFx) -Selected $null -Online 'Wi-Fi' -BootTime ([datetime]::MinValue)
 Assert-Equal "$(@($g.Fixed | Where-Object { $_ }).Count) $(@($g.Cleaned | Where-Object { $_ }).Count)" '0 0' 'guide: undone means not cleaned'
 
@@ -554,14 +578,12 @@ $inc = @{ Instances = @([pscustomobject]@{ Id = 'a'; CallbackHost = 'bad.example
           Tools = @([pscustomobject]@{ Key = 'teamviewer'; Name = 'TeamViewer'; Severity = 'Medium'; Trusted = $false }); Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = 'Task Manager is blocked'; Fix = [pscustomobject]@{ Id = $fx } }) }
 $one = & $whole 'Triage' 60 'Red' $false @() $inc
 $l = New-JobReport -Results @($one) -Computer 'PC1' -Now $t0.AddDays(200)
-Assert-Equal ($l -match 'Unwanted remote access found' -and $l -match 'through ScreenConnect\.' -and $l -match 'Aug 12(, 2026)?, 7:41 PM') $true 'report: found, with a readable date'
-Assert-Equal ($l -notmatch '<b>Evil' -and $l -match '&lt;b&gt;Evil') $true 'report: names chosen by the attacker stay text'
+Assert-Equal ($l -match 'Unwanted remote access found' -and $l -match 'through ScreenConnect\.') $true 'report: found'
 $job = @($one, (& $whole 'Cleanup' 40 'Green' $false @('sc:a')), (& $whole 'Cleanup' 39 'Green' $false @($fx)), (& $whole 'Verify' 20 'Green' $false @('sc:*')), (& $whole 'Verify' 19 'Green' $false @($fx)))
 $s = Get-JobSummary -Results $job
 Assert-Equal "$($s.Removed -join ',')|$($s.Fixed -join ',')|$($s.Open -join ',')|$($s.Checked)" 'ScreenConnect|Task Manager is blocked|TeamViewer|True' 'job: removed, put right, still open, checked'
 Assert-Equal (@($s.Tools | ForEach-Object { "$($_.Name) $($_.To): $($_.State)" }) -join '|') 'ScreenConnect bad.example: Removed|TeamViewer : Still there' 'job: what became of each tool'
 Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title): $($_.State)" }) -join '|') 'Task Manager is blocked: Put right' 'job: what became of each finding'
-Assert-Equal (@($s.Steps | ForEach-Object { $_.Text }) -join '|') 'Scan: 2 remote tools to remove or ask about|Removed ScreenConnect. Put 1 setting or file right|Check: all of it is gone' 'job: runs right after each other are one step'
 Assert-Equal "$((Get-JobSummary -Results $job[0..2]).Tools[0].State)|$((Get-JobSummary -Results ($job[0..2] + (& $whole 'Verify' 20 'Red' $false @('sc:*')))).Tools[0].State)" 'Removed, not checked yet|Not fully gone' 'job: nothing is called gone before it was checked'
 $s = Get-JobSummary -Results ($job + (& $whole 'Undo' 10 'Amber' $false @($fx)))
 Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Findings[0].State)" '1 0 Open' 'job: an undone fix is not claimed'
@@ -570,18 +592,18 @@ Assert-Equal "$($s.Removed.Count) $($s.Fixed.Count) $($s.Tools[0].State) $($s.Fi
 $x = & $whole 'Triage' 5 'Red' $false @(); $x.Tools = @([pscustomobject]@{ Key = 'x'; Name = 'X'; Severity = 'Low'; Trusted = $false; Why = 'installed' })
 $x.Findings = @('High', 'Medium' | ForEach-Object { [pscustomobject]@{ Severity = $_; Category = 'Protection'; Title = "Still $_"; Detail = ''; Fix = $null } }); $s = Get-JobSummary -Results ($job + $x)
 Assert-Equal "$(@($s.Findings | ForEach-Object { $_.Title }) -join ', ') | $(@($s.Tools | Where-Object { $_.Name -eq 'X' })[0].State)" 'Still High, Still Medium, Task Manager is blocked | Noted' 'job: open findings first; a small tool that is there is not called gone'
-$l = New-JobReport -Results ($job + (& $whole 'Triage' 5 'Green' $false @())) -Computer 'PC1' -Company ([pscustomobject]@{ name = 'Fix & Co'; phone = '555'; reportTo = @('report.example') })
-Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match 'ScreenConnect was removed' -and $l -match 'Report it: report\.example') $true 'report: the whole job after the last scan'
+$l = New-JobReport -Results ($job + (& $whole 'Triage' 5 'Amber' $false @() @{ Tools = $inc.Tools })) -Computer 'PC1' -Company ([pscustomobject]@{ name = 'Fix & Co'; phone = '555'; reportTo = @('report.example') })
+Assert-Equal ($l -match 'Cleaned up and checked' -and $l -match 'Fix &amp; Co' -and $l -match '<h2>Removed</h2><ul class=''yes''>\s*<li><span>ScreenConnect</span></li>\s*</ul>\s*<h2>Put right</h2>' -and $l -match '<h2>Left on this PC</h2><ul class=''dash''>\s*<li><span>TeamViewer</span>' -and $l -match 'Report it: report\.example') $true 'report: what was removed, put right and left, and what the customer has to do'
 Assert-Equal "$((New-JobReport -Results ($job + (& $whole 'Triage' 5 'Red' $false @() $inc))) -match 'Unwanted remote access found')" 'True' 'report: no all-clear when it came back'
 $l = New-JobReport -Results @((& $whole 'Triage' 5 'Green' $false @()))
-Assert-Equal ($l -match 'No unwanted remote access found' -and $l -match 'Nothing\. Keep this report') $true 'report: clean PC'
+Assert-Equal "$($l -match 'No unwanted remote access found') $([regex]::Matches($l, '<h2>').Count)" 'True 0' 'report: a clean PC needs no lists'
 Assert-Equal ((New-JobReport -Results @()) -match 'Not checked yet') $true 'report: no scan yet'
 $x = & $whole 'Triage' 5 'Amber' $false @(); $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Browser'; Title = "Chrome extension from outside the store: <Helper>$([char]0x202E)exe (Pat)"; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Browser'; Title = 'something small'; Detail = ''; Fix = $null }, [pscustomobject]@{ Severity = 'Low'; Category = 'Not checked'; Title = 'Accounts could not be read'; Detail = ''; Fix = $null })
-$l = New-JobReport -Results @($x)
-Assert-Equal "$($l -match '&lt;Helper&gt; exe') $($l -match 'something small') $($l -match 'Not checked:</b> Accounts could')" 'True False True' 'report: open findings, no small ones, what could not be read; a name cannot turn the text around'
+$l = New-JobReport -Results @($x); $x.Findings[0].Severity = 'High'; $l2 = New-JobReport -Results @($x)
+Assert-Equal "$($l -match 'Helper') $($l2 -match 'Still open</h2>' -and $l2 -match '&lt;Helper&gt; exe') $($l2 -match 'something small') $($l -match 'Not checked:</b> Accounts could')" 'False True False True' 'report: only serious findings are listed, and what could not be read; a name cannot turn the text around'
 $x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Snooping'; Title = 'Program that copies saved passwords ran'; Detail = ''; Fix = $null; Past = $true })
 $todo = Get-JobTodo (Get-JobSummary -Results @($x))
-Assert-Equal "$($todo.Us[0])|$($todo.Them[2])" 'Take the PC offline and remove ScreenConnect.|Saved passwords were read or copied: change every one of them, banking first.' 'report: what is still to do, worst first'
+Assert-Equal "$($todo.Us[0])|$($todo.Them[1])" 'Take the PC offline and remove ScreenConnect.|Saved passwords were read or copied: change every one of them, banking first.' 'report: what is still to do, worst first'
 # Who connected: one line per person, the client's network errors (versions before 2.7 listed them) and files are no visitors
 $x = & $whole 'Triage' 5 'Red' $false @() $inc; $x.Instances[0] | Add-Member CallbackPort '443'
 $ses = { param($start, $who, $how, $more = @{}) $o = [ordered]@{ Tool = 'ScreenConnect'; Start = $start; Who = $who; How = $how }; foreach ($k in $more.Keys) { $o[$k] = $more[$k] }; [pscustomobject]$o }
@@ -591,15 +613,13 @@ $x.Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Snooping'; Tit
 $s = Get-JobSummary -Results @($x); $todo = (Get-JobTodo $s).Them -join '|'
 Assert-Equal "$(@($s.Sessions | ForEach-Object { "$($_.Who) $($_.Count)" }) -join ',') $($s.Since)" 'Pat Sample 2,Our Tech 1 2026-08-12' 'job: visitors once each, and since when somebody could get in'
 Assert-Equal "$($todo -match 'Change the Windows PIN and password') $($todo -match 'Saved passwords were read') $($todo -match 'statements since 2026-08-12')" 'True False True' 'report: a stolen PIN is said as such, and how far back to check the bank'
-$x.Findings += [pscustomobject]@{ Severity = 'Info'; Category = 'Defender'; Title = 'Sample Antivirus is in charge of virus protection'; Detail = ''; Fix = $null }
-Assert-Equal ((Get-JobTodo (Get-JobSummary -Results @($x))).Us -join '|' -match 'Run a full scan with Sample Antivirus\.') $true 'report: the scan is left to the virus protection in charge'
 $l = New-JobReport -Results @($x) -Computer 'PC1' -Now $t0.AddDays(200)
-Assert-Equal "$($l -match 'Aug 12[, 0-9]* . Aug 14[, 0-9]*</td><td><span>ScreenConnect: Pat Sample, 2 times<') $($l -match 'Our Tech \(yours\)') $($l -match 'SocketException') $($l -match 'statements since Aug 12[, 0-9]*\.')" 'True True False True' 'report: visitors'
+Assert-Equal "$($l -match 'Pat Sample') $($l -match 'statements since Aug 12[, 0-9]*\.')" 'False True' 'report: no names of visitors, but since when to check the bank'
 $x.Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Sign-in'; Title = 'ScreenConnect is gone, but Windows still has its sign-in add-on on the list'; Detail = ''; Fix = $null })
 Assert-Equal "$((Get-JobSummary -Results @($x)).Findings[0].State)|$((Get-JobSummary -Results @($x, (& $whole 'Cleanup' 4 'Green' $false @('sc:*')), (& $whole 'Verify' 3 'Green' $false @('sc:*')))).Findings[0].State)" 'Open|Removed' 'job: what belongs to ScreenConnect goes with it'
 $v = & $whole 'Verify' 3 'Red' $false @('sc:*') @{ Findings = @([pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = 'Windows sign-in entry: C:\x.dll' }) }
-Assert-Equal ((New-JobReport -Results @($x, (& $whole 'Cleanup' 4 'Green' $false @('sc:*')), $v)) -match 'Removed, but something is left</strong><p>ScreenConnect was removed\. The check afterwards still found Windows sign-in entry: C:\\x\.dll\.') $true 'report: a check that found something is no missing check'
-Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job)).Us -join '|')" "Ask whether TeamViewer is wanted. Remove what nobody knows.|Scan once more before the PC goes back online.|Get a second opinion from Microsoft's virus scanner.|Send the abuse report to the maker of the tool." 'report: to do after the check'
+Assert-Equal ((New-JobReport -Results @($x, (& $whole 'Cleanup' 4 'Green' $false @('sc:*')), $v)) -match 'Removed, but something is left</strong><p>The check afterwards still found Windows sign-in entry: C:\\x\.dll\.') $true 'report: a check that found something is no missing check'
+Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job)).Us -join '|')" 'Scan once more before the PC goes back online.' 'report: to do after the check, without asking again about what was left on purpose'
 Assert-Equal "$((Get-JobTodo (Get-JobSummary -Results $job[0..2])).Us -contains 'Restart while still offline, then verify.')" 'True' 'report: to do before the check'
 # The page may run its own print button and nothing else
 $js = [regex]::Match($l, '<script>(.+?)</script>').Groups[1].Value; $sha = [Security.Cryptography.SHA256]::Create()
@@ -608,8 +628,8 @@ Assert-Equal "$([regex]::Matches($l, '<script').Count) $($l.Contains("script-src
 $x = & $whole 'Triage' 60 'Red' $false @(); $many = 'a long line with many words about something that happened here ' * 3
 $x.Tools = @(1..12 | ForEach-Object { [pscustomobject]@{ Key = "t$_"; Name = "Tool $_"; Severity = 'High'; Trusted = $false; Why = $many } }); $x.Story = @(1..9 | ForEach-Object { "2026-08-12 19:4${_}: $many" })
 $x.Findings = @(1..30 | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Protection'; Title = "Finding $_ $many"; Detail = ''; Fix = $null } }); $x.Sessions = @(1..40 | ForEach-Object { [pscustomobject]@{ Tool = 'Tool 1'; Start = '2026-08-12 19:44'; Who = "$_ $many"; How = '' } })
-$l = New-JobReport -Results @($x); $zoom = [double]::Parse([regex]::Match($l, 'zoom:([\d.]+)').Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
-Assert-Equal "$($l -match 'and \d+ more tools in findings\.csv') $($l -match 'and \d+ more findings in findings\.csv') $($l -match 'and \d+ more visitors in sessions\.csv') $($zoom -ge 0.7 -and $zoom -lt 1) $([regex]::Matches($l, '<li>').Count -lt 25)" 'True True True True True' 'report: a huge job is cut to one page and says so'
+$l = New-JobReport -Results @($x)
+Assert-Equal "$($l -match '<li><span>and 36 more</span>') $([regex]::Matches($l, '<li>').Count -lt 25)" 'True True' 'report: a huge job is cut to one page and says so'
 Assert-Equal ([bool](Import-CompanyInfo -ConfigDir (Join-Path $root 'config')).reportTo) $true 'company.json: loads'
 $r = New-AbuseReport -Clients @([pscustomobject]@{ CallbackHost = 'bad.example'; CallbackPort = '8041'; ClientId = 'abc'; SessionId = 's1'; SessionType = 'Access' }) -Downloads @([pscustomobject]@{ Tool = 'screenconnect'; Name = 'Inv.exe'; Sha256 = 'FF'; From = 'https://bad.example/i' })
 Assert-Equal ($r -match 'screenconnect\.com/report-abuse' -and $r -match 'bad\.example:8041' -and $r -match 'SHA256\s+: FF' -and $r -match 'registrar') $true 'abuse report: server, client, file, own domain'
@@ -757,12 +777,11 @@ $one45 = & $at45 90 @('2026-12-10 09:00: short', 'b', 'c') @('ScreenConnect|Alph
 $two45 = & $at45 60 @('2026-12-01 08:00: longer', 'b') @('ScreenConnect|Alpha|2026-12-01 08:00', 'ScreenConnect|Alpha|2026-12-10 09:00', 'ScreenConnect|Bravo|2026-12-02 08:00') $f45[0] 30
 $three45 = & $at45 30 @('2026-12-10 09:00: later') @('ScreenConnect|Alpha|2026-12-10 09:00', 'ScreenConnect|Echo|2026-12-28 09:00') $f45[0] 7
 $s = Get-JobSummary -Results @($one45, $two45, $three45)
-Assert-Equal $s.Story[0] '2026-12-01 08:00: longer' 'report: the story comes from the scan that looked back furthest'
-Assert-Equal (@($s.Sessions | ForEach-Object { "$($_.Who) $($_.Start.Substring(5, 5)) $($_.Count)" } | Sort-Object) -join ', ') 'Alpha 12-01 2, Bravo 12-02 1, Delta 12-09 1, Echo 12-28 1' 'report: so do the visitors, plus those that came later or used another tool'
+Assert-Equal (@($s.Sessions | ForEach-Object { "$($_.Who) $($_.Start.Substring(5, 5)) $($_.Count)" } | Sort-Object) -join ', ') 'Alpha 12-01 2, Bravo 12-02 1, Delta 12-09 1, Echo 12-28 1' 'job: visitors come from the scan that looked back furthest, plus those that came later or used another tool'
 Assert-Equal (@((Get-JobSummary -Results @($one45, $three45)).Sessions | ForEach-Object { $_.Who } | Sort-Object) -join ',') 'Alpha,Delta,Echo' 'report: a new visit after the first scan is in it'
 Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title)=$($_.State)" }) -join ', ') 'Tool that hides=Open, Something else=Gone' 'report: what a later scan no longer finds is gone'
 $html = New-JobReport -Results @($one45, $two45, $three45) -Marks @{ 'Hiding|Tool that hides' = 'done' } -Computer 'PC'
-Assert-Equal "$($html -match 'Last scan: [A-Z][a-z]+ \d+, \d+:\d\d [AP]M, 7 days back')|$($html -match 'Dealt with')|$($html -match 'Go through the')" 'True|True|False' 'report: names the last scan, and a finding that was dealt with is not open'
+Assert-Equal "$($html -match 'Tool that hides')" 'False' 'report: a finding that was dealt with is not open'
 Assert-Equal (Get-JobSummary -Results @($one45) -Marks @{ 'Hiding|Something else' = 'wrong' }).Findings[-1].State 'False alarm' 'report: a false alarm is called that'
 
 # A shorter scan can't say that something older is gone
@@ -993,7 +1012,7 @@ Assert-Equal ((@(Get-PolicyFindings -Managed $true -Folder $pol) | ForEach-Objec
 Remove-Item -LiteralPath $pol -Recurse -Force
 $job41 = @([pscustomobject]@{ Tool = 'Triage'; Computer = 'PC'; Time = '2026-12-01T10:00:00'; Verdict = 'Red'; Instances = @(); Tools = @([pscustomobject]@{ Key = 'anydesk'; Name = 'AnyDesk'; Severity = 'High'; Trusted = $false }); Findings = @(); Sessions = @(); Blockable = $old41.Blockable }
     [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:10:00'; DryRun = $false; Verdict = 'Green'; Targets = @('anydesk') }, [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T10:11:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })
-Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-JobReport -Results $job41) -match 'Blocked AnyDesk')" 'AnyDesk True' 'block: in the report'
+Assert-Equal "$((Get-JobSummary -Results $job41).Blocked) $((New-JobReport -Results $job41) -match 'Blocked from being installed again</h2><ul class=''yes''>\s*<li><span>AnyDesk<')" 'AnyDesk True' 'block: in the report'
 Assert-Equal "$((Get-JobSummary -Results ($job41 + [pscustomobject]@{ Tool = 'Undo'; Time = '2026-12-01T10:20:00'; DryRun = $false; Verdict = 'Green'; Targets = @((Get-FixId 'Block' 'anydesk')) })).Blocked)" '' 'block: undone, so not told'
 
 # ---------------------------------------------------------------------------
@@ -1081,7 +1100,7 @@ $ok43 = @([pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T10:00:00'; Verd
 $s43 = Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-02'); Assert-Equal "$($s43.Name) $($s43.Finished) $($s43.Verdict)" 'Microsoft Defender True Green' 'second opinion: the latest one'
 Assert-Equal @(Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-20') | Where-Object { $_ }).Count 0 'second opinion: an old one no longer counts'
 $job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
-Assert-Equal "$((New-JobReport -Results $job43) -match 'Second opinion: Microsoft Defender found nothing')" 'True' 'second opinion: in the report'
+Assert-Equal "$((New-JobReport -Results $job43) -match 'Virus scan</h2><ul class=''dash''>\s*<li><span>Microsoft Defender found nothing')" 'True' 'second opinion: in the report'
 Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
 
 # ---------------------------------------------------------------------------

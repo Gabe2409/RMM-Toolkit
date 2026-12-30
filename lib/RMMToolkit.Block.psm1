@@ -317,20 +317,21 @@ function Get-Blockable {
         For the result file: which of the found tools could be blocked, with what is
         needed for it. Learned while the tool is still there, because afterwards its
         files are gone. Tools of earlier results are kept.
+        Auto = block it together with the removal, without being asked for each tool.
     #>
     param($Tools, $Config, $Earlier = @())
-    $all = [ordered]@{}
+    $all = [ordered]@{}; $auto = { param($vendor) [bool](Get-Prop $vendor 'abused') -and -not (Get-Prop $vendor 'neverBlock') }
     foreach ($t in $Tools) {
         $v = @($Config.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0]
         if (-not $v -or $t.Trusted -or -not ($t.Removable -or $t.Key -eq 'screenconnect') -or (Test-MayBlock $t.Key $Config.Watchlist)) { continue }
         $rules = @(Get-BlockRules -Vendor $v -Files (Get-ToolPrograms $t))
-        if ($rules) { $all[$t.Key] = [pscustomobject][ordered]@{ Key = $t.Key; Name = $v.name; Here = $true; Rules = $rules } }
+        if ($rules) { $all[$t.Key] = [pscustomobject][ordered]@{ Key = $t.Key; Name = $v.name; Here = $true; Auto = (& $auto $v); Rules = $rules } }
     }
     foreach ($b in ($Earlier | Sort-Object { [datetime]$_.Time } -Descending | ForEach-Object { Get-Prop $_ 'Blockable' })) {
         $k = [string](Get-Prop $b 'Key'); if (-not $k -or $all.Contains($k) -or (Test-MayBlock $k $Config.Watchlist)) { continue }
         $v = @($Config.Signatures.vendors | Where-Object { $_.key -eq $k })[0]; if (-not $v) { continue }
         $rules = @(Get-Prop $b 'Rules' | Where-Object { $_ -and (Get-Prop $_ 'Tool') -eq $k -and (Test-BlockRule $_ $v) })
-        if ($rules) { $all[$k] = [pscustomobject][ordered]@{ Key = $k; Name = $v.name; Here = $false; Rules = $rules } }
+        if ($rules) { $all[$k] = [pscustomobject][ordered]@{ Key = $k; Name = $v.name; Here = $false; Auto = (& $auto $v); Rules = $rules } }
     }
     return @($all.Values)
 }

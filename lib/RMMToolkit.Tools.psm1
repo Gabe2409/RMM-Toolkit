@@ -364,6 +364,18 @@ function Get-ToolRating {
     [pscustomobject]@{ Severity = $sev; Why = $why -join ', '; Recent = [bool]$recent }
 }
 
+function Test-ToolPick {
+    <#
+        Pure decision: does this tool start ticked for removal? Yes when it was meant to go
+        unnoticed, and when it is one that scammers use a lot ("abused" in the signatures).
+        On a company's PC its own IT may have installed an agent, so that stays a question.
+    #>
+    param([Parameter(Mandatory)]$Tool, $Vendor, [bool]$Managed = $false)
+    if (-not $Tool.Removable -or $Tool.Trusted) { return $false }
+    if ($Tool.Severity -eq 'High' -or $Tool.Key -like 'sc:*') { return $true }
+    return [bool](Get-Prop $Vendor 'abused') -and -not ($Managed -and $Vendor.kind -eq 'agent')
+}
+
 # ---------------------------------------------------------------------------
 # Who controls it: the address or account a tool reports to
 # ---------------------------------------------------------------------------

@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.9.0' }
+function Get-ToolkitVersion { '2.10.0' }
 
 function New-Fix {
     <#
@@ -1644,71 +1644,49 @@ function Get-ToolkitResults {
     }
 }
 
-function Get-ToolkitGate {
-    <#
-        Guided order: triage -> dry run -> (offline) cleanup.
-        Results = parsed result.json objects for this PC. Selected = what is ticked
-        for removal ('sc:<client id>', 'sc:*', a tool key or 'fix:<id>'): each item
-        must have been through a dry run since the last triage. Settings can be put
-        right online; only removing a remote tool needs the network off.
-    #>
-    param($Results = @(), [string[]]$OnlineAdapters = @(), [bool]$Disconnected, [string[]]$Selected = @())
-    $triage = $Results | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time } -Descending | Select-Object -First 1
-    $dry = @(if ($triage) { $Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt [datetime]$triage.Time } })
-    $covered = @($dry | ForEach-Object { Get-Prop $_ 'Targets' })
-    $missing = @($Selected | Where-Object { $covered -notcontains $_ })
-    $why = [System.Collections.Generic.List[string]]::new()
-    if (-not $triage) { $why.Add('run a scan first') }
-    elseif (-not $dry -or $missing) { $why.Add($(if ($dry) { 'preview again: the selection changed' } else { 'preview the removal first' })) }
-    $fixesOnly = $Selected -and -not @($Selected | Where-Object { (Get-ResultGroup $_) -ne 'fix' }).Count
-    if (-not $Disconnected -and -not $fixesOnly) { $why.Add('confirm the network is disconnected') }
-    if ($OnlineAdapters -and -not $fixesOnly) { $why.Add("still online via: $($OnlineAdapters -join ', ')") }
-    [pscustomobject]@{
-        Triage      = $triage
-        Previewed   = [bool]($dry -and -not $missing)
-        DryRunOpen  = [bool]$triage
-        CleanupOpen = $why.Count -eq 0
-        Reason      = $why -join '; '
-    }
-}
-
 function Get-ToolkitGuide {
     <#
         Where are we, and what is the one sensible next click? Pure, so every
         situation the window can be in is unit tested.
         Selected = ticked rows ('sc:<id>', 'sc:*', tool key, 'fix:<id>'). Online = adapters still connected.
-        Cleaned = already done since the scan, Fixed = those of them that can be undone.
+        Approved = what the technician agreed to: the one-click job is running, and these are its steps (Get-JobMove
+        decides which of them it takes by itself). Without it nothing is removed: the way there is 'Job', which asks.
+        Settings can be put right online; only removing a remote tool needs the network off.
+        Cleaned = already done since the scan. Fixed = what was put right in the last week, can be undone and was not found again.
         Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
         Again = what the check still found, for doing it once more. Tries of another version don't count: after an update
         the same step can work. Results from before 2.7.1 don't name their version.
-        Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, DryRun, Network, Cleanup, Restart, Verify, Summary or ''.
+        Step: 1 scan, 2 review, 3 disconnect, 4 remove, 5 verify. Action: Scan, Job, Network, Cleanup, Restart, Verify, Summary or ''.
     #>
-    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue, [string]$Version = (Get-ToolkitVersion))
+    param($Results = @(), [string[]]$Selected = @(), [string[]]$Online = @(), [datetime]$BootTime = [datetime]::MinValue, [string]$Version = (Get-ToolkitVersion), [string[]]$Approved = @())
     $say = { param($step, $tone, $title, $text, $action, $label, $also = '')
-        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Again = @($again); Fixed = @($cleaned | Where-Object { $_ -like 'fix:*' -and -not $final[$_] }) } }
-    $cleaned = @(); $again = @(); $final = @{}
+        [pscustomobject]@{ Step = $step; Tone = $tone; Title = $title; Text = $text; Action = $action; Label = $label; Also = $also; Cleaned = @($cleaned); Again = @($again); Fixed = @($fixed) } }
+    $cleaned = @(); $again = @(); $fixed = @()
     $latest = { param($list) @($list | Sort-Object { [datetime]$_.Time } -Descending)[0] }
     $scan = & $latest @($Results | Where-Object { $_.Tool -eq 'Triage' })
     if (-not $scan) { return & $say 1 'Neutral' 'Scan this PC' 'Looks for remote-access software and who used it. Changes nothing on this PC.' 'Scan' 'Start scan' }
     $since = [datetime]$scan.Time
-    foreach ($f in @(Get-Prop $scan 'Findings')) { $x = Get-FindingFix $f; if ($x -and (Get-Prop $x 'Final')) { $final[[string]$x.Id] = $true } }
-    $removals = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun -and [datetime]$_.Time -gt $since })
+    $all = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and -not $_.DryRun })
     # Undone since? Then it counts as never fixed.
     $undone = @{}; foreach ($u in $Results) { if ($u.Tool -eq 'Undo') { foreach ($k in $u.Targets) { if (-not $undone[$k] -or $undone[$k] -lt [datetime]$u.Time) { $undone[$k] = [datetime]$u.Time } } } }
-    $live = @{}; foreach ($r in $removals) { $live[$r] = @(Get-Prop $r 'Targets' | Where-Object { -not $undone[$_] -or $undone[$_] -lt [datetime]$r.Time }) }
-    $removals = @($removals | Where-Object { $live[$_].Count })
+    $live = @{}; foreach ($r in $all) { $live[$r] = @(Get-Prop $r 'Targets' | Where-Object { -not $undone[$_] -or $undone[$_] -lt [datetime]$r.Time }) }
+    $removals = @($all | Where-Object { $live[$_].Count -and [datetime]$_.Time -gt $since })
     $cleaned = @($removals | ForEach-Object { $live[$_] } | Select-Object -Unique)
-    $gate = Get-ToolkitGate -Results $Results -OnlineAdapters $Online -Disconnected (-not $Online) -Selected $Selected
+    # A scan after the fix must not take away the way back
+    $not = @{}; foreach ($r in $Results) { if ($r.Tool -eq 'Triage') { foreach ($f in @(Get-Prop $r 'Findings')) { $x = Get-FindingFix $f; if ($x -and ((Get-Prop $x 'Final') -or ($r -eq $scan -and $cleaned -notcontains $x.Id))) { $not[[string]$x.Id] = $true } } } }
+    $fixed = @($all | Where-Object { [datetime]$_.Time -gt $since.AddDays(-7) } | ForEach-Object { $live[$_] } | Where-Object { $_ -like 'fix:*' -and -not $not[$_] } | Select-Object -Unique)
+    if ($Approved) { $Selected = $Approved }
     $pending = @($Selected | Where-Object { $_ -and $cleaned -notcontains $_ })
     $count = "$($pending.Count) item$(if ($pending.Count -ne 1) { 's' })"
     $fixes = @($pending | Where-Object { $_ -like 'fix:*' }).Count; $tools = $pending.Count - $fixes
-    $word = if (-not $fixes) { 'Preview removal', 'remove', 'Remove' } elseif (-not $tools) { 'Preview fixes', 'fix', 'Fix' } else { 'Preview changes', 'remove and fix', 'Remove and fix' }
-
+    if ($pending -and -not $Approved) {
+        $covered = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt $since } | ForEach-Object { Get-Prop $_ 'Targets' })
+        $title = if (-not $tools) { 'Settings to put right' } elseif ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }
+        return & $say 2 $scan.Verdict $title "$($scan.NextStep)" 'Job' "$(if ($tools) { 'Clean this PC' } else { 'Put right' }) ($count)" $(if (@($pending | Where-Object { $covered -notcontains $_ }).Count) { 'DryRun' } else { '' })
+    }
     if ($pending) {
-        $tone = $scan.Verdict
-        if (-not $gate.Previewed) { return & $say 2 $tone $(if (-not $tools) { 'Settings to put right' } elseif ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }) "$($scan.NextStep)" 'DryRun' "$($word[0]) ($count)" }
-        if ($Online -and $tools) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "Pull the network cable and turn off Wi-Fi, so nobody can step in while you remove the tools. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' }) }
-        return & $say 4 'Red' "Ready to $($word[1]) $count" "$(if ($tools) { 'The PC is offline and the preview is done' } else { 'The preview is done' }) (see Findings for the steps). Evidence is saved first." 'Cleanup' "$($word[2]) $count"
+        if ($Online -and $tools) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "The toolkit could not switch everything off. Pull the network cable and turn off Wi-Fi, so nobody can step in while the tools are removed. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' } else { '' }) }
+        return & $say 4 'Red' "Removing $count" 'Evidence is saved first.' 'Cleanup' "Clean this PC ($count)"
     }
     if ($removals) {
         $toolsGone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
@@ -1730,7 +1708,7 @@ function Get-ToolkitGuide {
             $last = & $latest $removals
             if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' $(if ($toolsGone) { 'The PC was restarted. Verify now, while still offline.' } else { 'The PC was restarted. Verify now.' }) 'Verify' 'Verify' }
             $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
-            return & $say 5 'Amber' $(if ($toolsGone) { 'Restart while still offline' } else { 'Restart to finish' }) "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })$(if ($toolsGone) { 'Keep the network off, restart' } else { 'Restart' }), open this window again and verify." 'Restart' 'Restart this PC' 'Verify'
+            return & $say 5 'Amber' $(if ($toolsGone) { 'Restart while still offline' } else { 'Restart to finish' }) "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })$(if ($toolsGone) { 'Keep the network off, restart' } else { 'Restart' }), $(if ($Approved) { 'and sign in: the toolkit opens again, checks everything and finishes the job.' } else { 'open this window again and verify.' })" 'Restart' 'Restart this PC' 'Verify'
         }
         if ($state -contains 'Red') {
             $names = if ($still) { "Still there: $(Format-Few $still)." } else { 'The check found items that came back or could not be removed (see Findings).' }
@@ -1738,7 +1716,7 @@ function Get-ToolkitGuide {
             if ($tries -ge 2) { return & $say 4 'Red' 'It is still there after the second try' "$names Scan again: the new list shows what is there now and what may put it back." 'Scan' 'Scan again' }
             $off = [bool]@($again | Where-Object { $_ -notlike 'fix:*' })
             if ($updated) { $names += ' The last try was made with another version of the toolkit; this one may be able to do it.' }
-            return & $say 4 'Red' 'Something is still there' "$names $(if ($off) { 'Remove it again while offline, then restart.' } else { 'Do it again, then restart.' })" $(if ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Online -and $off) { 'Open network settings' } else { 'Do it again' })
+return & $say 4 'Red' 'Something is still there' "$names $(if ($Approved) { 'Trying once more.' } else { 'Remove it once more.' })" $(if (-not $Approved) { 'Job' } elseif ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Approved -and $Online -and $off) { 'Open network settings' } else { 'Remove it once more' })
         }
         return & $say 5 'Green' $(if ($toolsGone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
     }

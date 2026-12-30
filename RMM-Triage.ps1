@@ -285,6 +285,7 @@ Save-Raw 'connections' $connections
 $rules = @($d['Rules'])[0]; $blockable = @(); $earlier = @(Get-ToolkitResults -OutputRoot $OutputRoot)
 if ($rules) {
     $blockable = @(Get-Blockable -Tools @($found | Where-Object { $_.Key -ne 'screenconnect' -or -not $scServer }) -Config $cfg -Earlier $earlier | Where-Object { -not $rules.Support })
+    foreach ($x in $blockable) { if (Test-BlockHolds $rules.State $x.Key $rules.Boot) { $x.Auto = $false } }      # blocked already
     foreach ($x in (Get-BlockFindings -State $rules.State -Blockable $blockable -Config $cfg -Support $rules.Support -Boot $rules.Boot -Refused $rules.Refused)) { Add-Finding $x.Severity $x.Category $x.Title $x.Detail -Fix $x.Fix -Past:($x.Category -eq 'Blocked start') }
     foreach ($x in $rules.Others) { Add-Finding $x.Severity 'Program rules' $x.Title $x.Detail -Fix $x.Fix }
 }
@@ -554,6 +555,7 @@ if (-not $files) { $downloads = @() }
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
 $first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
 $toolRows = $toolRows.ToArray()
+foreach ($t in $toolRows) { $t | Add-Member Pick (Test-ToolPick -Tool $t -Vendor @($cfg.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0] -Managed $managed) }
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
 # One tick box per fix, on the first line that names it. What belongs to a remote tool goes with that tool.
 $owned = @{}
@@ -607,10 +609,10 @@ $askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -n
 $someoneIn = [bool]($badSc -or $badTools -or @($high | Where-Object { $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }))
 $code = if ($high) { 2 } elseif ($medium) { 1 } else { 0 }
 
-$next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($badSc | ForEach-Object { 'ScreenConnect' }) + @($badTools | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '). Check the ticked items, then preview the removal.", 'DryRun' }
+$next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($badSc | ForEach-Object { 'ScreenConnect' }) + @($badTools | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '). Check the ticked items: they will be removed.", 'DryRun' }
         elseif ($askTools) { "Ask the customer about $(($askTools | ForEach-Object { $_.Name }) -join ', '). Tick what they do not know, then preview the removal.", '' }
-        elseif (@($toolRows | Where-Object { $_.Key -like 'sc:*' })) { 'ScreenConnect is gone but left things behind. Preview the removal.', 'DryRun' }
-        elseif (@($sorted | Where-Object { $_.Fix -and $_.Fix.On })) { 'No remote tool to remove, but some settings need fixing. Check the ticked findings, then preview.', 'DryRun' }
+        elseif (@($toolRows | Where-Object { $_.Key -like 'sc:*' })) { 'ScreenConnect is gone but left things behind.', 'DryRun' }
+        elseif (@($sorted | Where-Object { $_.Fix -and $_.Fix.On })) { 'No remote tool to remove, but some settings need fixing. Check the ticked findings.', 'DryRun' }
         elseif ($high) { 'No remote tool to remove, but review the High findings. Tick what should be fixed.', '' }
         elseif ($medium) { 'Go through the findings with the customer. Tick what should be fixed.', '' }
         elseif ($told) { 'Nothing left to do on this PC. What happened earlier stays listed under Findings: make sure the customer has changed their passwords.', '' }

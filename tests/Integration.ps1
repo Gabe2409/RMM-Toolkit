@@ -270,7 +270,7 @@ Check (@($r.Story | Where-Object { $_ -match 'ScreenConnect was installed' }).Co
 $abuse = Get-Content -Raw (Join-Path $t.Dir 'abuse-report.txt')
 Check ($abuse -match 'bad\.example\.test' -and $abuse -match '0123456789abcdef' -and $abuse -notmatch [regex]::Escape($env:COMPUTERNAME)) 'scan: abuse report names the servers, not the customer'
 $page = Get-Content -Raw -Encoding UTF8 (Join-Path $t.Dir 'report.html')
-Check ($page -match 'Unwanted remote access found' -and $page -match 'ScreenConnect' -and $page -match 'To go over with the customer' -and $page -match 'signed in: |Windows' -and $page -notmatch 'System\.Object' -and -not (Test-Path (Join-Path $t.Dir 'incident-summary.txt'))) 'scan: report for the browser'
+Check ($page -match 'Unwanted remote access found' -and $page -match 'ScreenConnect' -and $page -match '<h2>For the customer</h2>' -and $page -match 'Windows' -and $page -notmatch 'System\.Object' -and -not (Test-Path (Join-Path $t.Dir 'incident-summary.txt'))) 'scan: report for the browser'
 
 # ---------------------------------------------------------------------------
 # Preview changes nothing, removal removes exactly what was named
@@ -301,10 +301,11 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
     Check ((& $wait 'remote access found' 120) -match 'Unwanted') 'window: scan leads to the review step'
 }
 Use-Window $outRoot {
-    Check ((& $text 'BtnMain') -eq "Preview changes ($(5 + $ticked.Count) items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
-    & $click 'BtnMain'
-    $title = & $wait 'Disconnect this PC' 180
-    Check ($title -match 'Disconnect this PC') "window: preview of everything ticked, then asks to go offline ($title)"
+    $block = [bool]$win.Find('id', 'ChkBlock'); $n = 5 + $ticked.Count + $(if ($block) { @($t.Result.Blockable | Where-Object { $_.Here -and $_.Auto }).Count } else { 0 })
+    Check ((& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
+    & $click 'BtnAlso'
+    for ($i = 0; $i -lt 360 -and -not ((& $text 'TxtShown') -match 'Preview'); $i++) { Start-Sleep -Milliseconds 500 }
+    Check ((& $text 'TxtShown') -match 'Preview' -and (& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: preview of everything ticked ($(& $text 'TxtShown'))"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
 
@@ -417,7 +418,7 @@ Use-Window $outRoot {
     $f = Get-ChildItem $outRoot -Recurse -Filter report.html | Sort-Object LastWriteTime | Select-Object -Last 1; $before = $f.LastWriteTime; $open = @(Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     & $click 'BtnReport'; for ($i = 0; $i -lt 20 -and $f.LastWriteTime -eq $before; $i++) { Start-Sleep -Milliseconds 500; $f.Refresh() }
     $page = Get-Content -Raw -Encoding UTF8 $f.FullName
-    Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match 'Check: all of it is gone') "window: the Report button writes it with everything done so far ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
+    Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match '<h2>Removed</h2>') "window: the Report button writes it with everything done so far ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
     Start-Sleep 3; $new = @(Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $open -notcontains $_.Id }); Write-Host "  browser opened: $([bool]$new)"; $new | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 $v1 = Invoke-Toolkit 'ScreenConnect-Cleanup.ps1' '-VerifyOnly'
@@ -430,7 +431,7 @@ $t2 = Invoke-Toolkit 'RMM-Triage.ps1' ''
 Check (@($t2.Result.Instances).Count -eq 0 -and -not ($t2.Result.Tools | Where-Object { $_.Key -in 'meshagent', 'anydesk', 'sc:*' })) 'rescan: nothing of them left'
 Check ($t2.Errors -eq 0) 'rescan: no PowerShell errors'
 $page = Get-Content -Raw -Encoding UTF8 (Join-Path $t2.Dir 'report.html')
-Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match 'Removed [^<]*ScreenConnect' -and $page -match 'AnyDesk') "rescan: the report covers the whole job ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
+Check ($page -match 'Cleaned up and checked|Remote access removed' -and $page -match '(?s)<h2>Removed</h2>.*ScreenConnect' -and $page -match 'AnyDesk') "rescan: the report covers the whole job ($([regex]::Match($page, '<strong>(.+?)</strong>').Groups[1].Value))"
 # Printed the way a technician prints it, on both kinds of paper
 $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 if (Test-Path $edge) {

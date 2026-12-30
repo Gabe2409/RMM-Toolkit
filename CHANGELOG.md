@@ -1,5 +1,20 @@
 # Changes
 
+## 2.10.0
+
+- **One click for the whole job.** After the scan, **Clean this PC** asks once and does the rest: it takes the PC
+  offline, removes, asks before it restarts, opens again by itself after the sign-in, checks, scans once more, goes
+  back online and makes the report. A step that fails doesn't stop the others; the report says what is left.
+- **The toolkit switches the internet off and on itself.** Wi-Fi is switched off the way the button in Windows does
+  it; a network cable's adapter is switched off. It notes what it switched off and only switches that on again. While
+  an unwanted tool is still there, the PC stays offline. **Go back online** does it by hand.
+- **Remote tools that scammers often use start ticked**, even when nothing else about them is suspicious. TeamViewer,
+  Splashtop, Chrome Remote Desktop, VNC and other mostly honest ones start unticked, unless something about them is.
+- **Blocking is on by default** for the tools that are often misused, ScreenConnect first of all. LogMeIn Rescue is removed, but not blocked.
+- **A short report.** One sheet for the paperwork, readable at a glance: what was removed, what was put right, what is
+  blocked, what is still open and what the customer has to do. The details stay in the files.
+- **Fixes can still be undone after a new scan**, for a week.
+
 ## 2.9.0
 
 - **What the visitors ran.** ScreenConnect's log only says that a command ran and how long it was. The scan now also
