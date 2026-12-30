@@ -623,15 +623,17 @@ function Expand-HiddenCommand([string]$Text) {
     }
 }
 
-function Get-ScriptHeadline([string]$Text, [int]$Most = 120, [string[]]$Patterns = @()) {
-    # Pure. The line that says most: the first that fetches or hides something, else the first that does anything
-    $first = ''
+function Get-ScriptHeadline([string]$Text, [int]$Most = 120, [string[]]$Patterns = @(), [string[]]$RunPatterns = @()) {
+    # Pure. The line that says most: the first that runs what it fetched, else that fetches or hides something, else that does anything
+    $first = ''; $odd = ''
     foreach ($l in ($Text -split '\r?\n')) {
         $l = ($l -replace '[\x00-\x20]+', ' ').Trim()
         if (-not $l -or $l -match '^(#|::|@?rem\b|@?echo off\b|@?chcp\b|@?setlocal\b|<#|\$ErrorActionPreference|\$ProgressPreference|param\s*\()') { continue }
-        if (-not $first) { $first = $l; if (-not $Patterns) { break } }
-        if (Test-PatternMatch -Text $l -Patterns $Patterns) { $first = $l; break }
+        if (-not $first) { $first = $l; if (-not $Patterns -and -not $RunPatterns) { break } }
+        if (Test-PatternMatch -Text $l -Patterns $RunPatterns) { $odd = $l; break }
+        if (-not $odd -and (Test-PatternMatch -Text $l -Patterns $Patterns)) { $odd = $l }
     }
+    if ($odd) { $first = $odd }
     return $(if ($first.Length -gt $Most) { $first.Substring(0, $Most) + '...' } else { $first })
 }
 
@@ -666,7 +668,7 @@ function Select-ScriptRuns {
         $sev = Get-ScriptRating -Text $(if ($plain -and -not $visitor) { $plain } else { $all }) -Visitor $visitor -Patterns $Patterns -RunPatterns $RunPatterns -LurePatterns $LurePatterns -BadHosts $BadHosts
         if (-not $sev) { continue }
         $x = [pscustomobject][ordered]@{ Time = $s.Time; Severity = $sev; Visitor = $visitor; Who = ''; Own = $false; User = $s.User; Path = $s.Path; From = $s.From; Missing = $s.Missing; Count = 1
-            Headline = Get-ScriptHeadline $(if ($plain) { $plain } else { $s.Text }) -Patterns (@($Patterns) + @($RunPatterns)); Hosts = @(Get-ScriptHosts $all); Text = $s.Text; Plain = $plain }
+            Headline = Get-ScriptHeadline $(if ($plain) { $plain } else { $s.Text }) -Patterns $Patterns -RunPatterns $RunPatterns; Hosts = @(Get-ScriptHosts $all); Text = $s.Text; Plain = $plain }
         $seen[$key] = $x; $x
     }
 }
