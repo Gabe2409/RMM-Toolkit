@@ -304,8 +304,10 @@ Use-Window $outRoot {
     $block = [bool]$win.Find('id', 'ChkBlock'); $n = 5 + $ticked.Count + $(if ($block) { @($t.Result.Blockable | Where-Object { $_.Here -and $_.Auto }).Count } else { 0 })
     Check ((& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
     & $click 'BtnAlso'
-    for ($i = 0; $i -lt 360 -and -not ((& $text 'TxtShown') -match 'Preview' -and (& $text 'BtnMain') -match 'Clean'); $i++) { Start-Sleep -Milliseconds 500 }
-    Check ((& $text 'TxtShown') -match 'Preview' -and (& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: preview of everything ticked ($(& $text 'TxtShown'))"
+    for ($i = 0; $i -lt 360 -and -not ((& $text 'TxtShown') -match 'Preview'); $i++) { Start-Sleep -Milliseconds 500 }
+    # The new list and the button are not there in the same instant. Any other number of items on the way is an error, not a delay
+    $seen = @(); for ($i = 0; $i -lt 50 -and $seen[-1] -ne "Clean this PC ($n items)"; $i++) { $seen += & $text 'BtnMain'; Start-Sleep -Milliseconds 100 }
+    Check ((& $text 'TxtShown') -match 'Preview' -and $seen[-1] -eq "Clean this PC ($n items)" -and @($seen | Where-Object { $_ } | Select-Object -Unique).Count -eq 1) "window: preview of everything ticked ($(& $text 'TxtShown'); button: '$(@($seen | Select-Object -Unique) -join "', '")', read $($seen.Count) times)"
 }
 Check ((Get-Service 'Mesh Agent').StartType -eq 'Automatic' -and (Test-Path $inv)) 'window: preview changed nothing'
 
