@@ -26,11 +26,11 @@ for(const f of ['Preferences','Secure Preferences']){let o;try{o=JSON.parse(fs.r
     $id = if ($b[0] -eq 'Edge') { 'odfafepnkmbhccpbejgmiehpchacaeak' } else { 'ddkjiahejlhfcafbddmgiahcphecmpfh' }; $upd = if ($b[0] -eq 'Edge') { 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' } else { 'https://clients2.google.com/service/update2/crx' }
     $has = { node -e "const fs=require('fs');for(const f of ['Preferences','Secure Preferences'])try{const o=JSON.parse(fs.readFileSync(process.argv[1]+'/Default/'+f,'utf8'));const x=((o.extensions||{}).settings||{})[process.argv[2]];console.log(f,x?JSON.stringify({l:x.location,p:x.path,dr:x.disable_reasons}):'not listed')}catch(e){}; try{console.log('files:',fs.readdirSync(process.argv[1]+'/Default/Extensions/'+process.argv[2]))}catch(e){console.log('files: none')}" $dir $id }
     New-Item "HKLM:\SOFTWARE\WOW6432Node\$($b[2])\Extensions\$id" -Force | Set-ItemProperty -Name update_url -Value $upd
-    $env:STAY = '50'; "---- extension put there by a program"; node $js $b[1] $dir show | Select-Object -First 3; & $has
+    $env:STAY = '50'; "---- extension put there by a program"; $null = node $js $b[1] $dir show; & $has
     New-Item "HKLM:\SOFTWARE\Policies\$($b[2])\ExtensionSettings\$id" -Force | Set-ItemProperty -Name installation_mode -Value removed
-    "---- with the policy"; $env:STAY = '8'; node $js $b[1] $dir show | Select-Object -First 3; & $has
+    "---- with the policy"; $env:STAY = '8'; $null = node $js $b[1] $dir show; & $has
     Remove-Item "HKLM:\SOFTWARE\Policies\$($b[2])" -Recurse -Force
-    "---- policy lifted, the program's entry still there"; $env:STAY = '20'; node $js $b[1] $dir show | Select-Object -First 3; & $has
+    "---- policy lifted, the program's entry still there"; $env:STAY = '20'; $null = node $js $b[1] $dir show; & $has
     $env:STAY = ''
 }
 exit 0

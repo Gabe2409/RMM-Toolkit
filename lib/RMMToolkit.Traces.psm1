@@ -205,6 +205,15 @@ function Get-SystemTraces {
     foreach ($sid in (Get-UserHiveSids)) {
         foreach ($n in (Get-RegSubKeyNames HKU "$sid\SOFTWARE\$cv\App Paths")) { $v = Get-RegValues HKU "$sid\SOFTWARE\$cv\App Paths\$n"; if ($v -and $v['']) { New-Trace 'App path' $n (ConvertTo-ProgramPath ([string]$v[''])) "HKEY_USERS\$sid\SOFTWARE\$cv\App Paths\$n" } }
     }
+    # What a browser registers to be offered as the default one. The second list points to the first.
+    foreach ($r in @(,@('HKLM', 'SOFTWARE', "$lm\SOFTWARE")) + @(,@('HKLM', 'SOFTWARE\WOW6432Node', "$lm\SOFTWARE\WOW6432Node")) + @(foreach ($sid in (Get-UserHiveSids)) { ,@('HKU', "$sid\SOFTWARE", "HKEY_USERS\$sid\SOFTWARE") })) {
+        foreach ($n in (Get-RegSubKeyNames $r[0] "$($r[1])\Clients\StartMenuInternet")) {
+            $v = Get-RegValues $r[0] "$($r[1])\Clients\StartMenuInternet\$n\shell\open\command"
+            if ($v -and $v['']) { New-Trace 'Browser entry' $n (ConvertTo-ProgramPath ([string]$v[''])) "$($r[2])\Clients\StartMenuInternet\$n" }
+        }
+        $v = Get-RegValues $r[0] "$($r[1])\RegisteredApplications"
+        foreach ($n in @(if ($v) { $v.Keys })) { if ([string]$v[$n] -match '\\StartMenuInternet\\([^\\]+)\\') { New-Trace 'Default app' $n '' "$($r[2])\RegisteredApplications" $n $Matches[1] } }
+    }
     foreach ($p in 'Credential Providers', 'Credential Provider Filters', 'PLAP Providers') {
         foreach ($id in (Get-RegSubKeyNames HKLM "SOFTWARE\$cv\Authentication\$p")) {
             $label = Get-RegValues HKLM "SOFTWARE\$cv\Authentication\$p\$id"

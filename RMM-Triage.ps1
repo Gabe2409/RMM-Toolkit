@@ -264,7 +264,7 @@ foreach ($t in $others) {
     $more = @($(if ($t.Controller) { "reports to $($t.Controller)" }), $(if ($t.Signer) { "made by $($t.Signer)" }), $(if ($t.Note) { $t.Note }), ($items -join '; ')) | Where-Object { $_ }
     Add-Finding $r.Severity $(if ($t.Kind -eq 'adware') { 'Adware' } else { 'Remote tool' }) "$($t.Name): $($r.Why)" ($more -join '. ') $t.Name
     $toolRows.Add([pscustomobject][ordered]@{ Key = $t.Key; Name = $t.Name; Kind = $t.Kind; Severity = $r.Severity; Why = $r.Why; Removable = $t.Removable; Trusted = $t.Trusted; Running = $t.Running
-        Live = @($t.Connections | Where-Object { $_.State -eq 'Established' }).Count; InstalledOn = $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd') } else { '' }); Controller = $t.Controller; Signer = $t.Signer; Note = $t.Note; Items = $items })
+        Live = @($t.Connections | Where-Object { $_.State -eq 'Established' }).Count; InstalledOn = $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd') } else { '' }); Controller = $t.Controller; Signer = $t.Signer; Note = $t.Note; Items = $items; Passwords = ($t.Kind -eq 'adware' -and (Test-SavedPasswords $t.Folders)) })
 }
 # ScreenConnect with no client left: one line for whatever remains
 if (-not $scInstances -and ($scFolders -or $lsaSc -or ($scTool -and ($scTool.Uninstall.Count -or $scTool.Msi.Count -or $scTool.Services.Count) -and -not $scServer))) {

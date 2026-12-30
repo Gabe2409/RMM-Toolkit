@@ -680,6 +680,11 @@ function Remove-OneTrace {
         }
         'Driver package'      { $r = & "$env:SystemRoot\System32\pnputil.exe" /delete-driver $Trace.Value /uninstall /force 2>&1; if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil exit $LASTEXITCODE $((@($r) -join ' ').Trim())" } }
         'Driver'              { & "$env:SystemRoot\System32\sc.exe" stop $Trace.Name *> $null; $r = & "$env:SystemRoot\System32\sc.exe" delete $Trace.Name 2>&1; if ($LASTEXITCODE -notin 0, 1060, 1072) { throw "$r" }; if ($LASTEXITCODE -eq 1072 -or (Test-TracePresent $Trace)) { $script:AtRestart.Add("service:$($Trace.Name)") } }
+        'Default app'         {
+            $h, $p = $Trace.Key -split '\\', 2
+            if ($p -notmatch '\\RegisteredApplications$') { throw 'left alone (outside the safety rules)' }
+            $k = (Get-RegistryHive $(if ($h -eq 'HKEY_USERS') { 'HKU' } else { 'HKLM' })).OpenSubKey($p, $true); if ($k) { try { $k.DeleteValue($Trace.Value, $false) } finally { $k.Dispose() } }
+        }
         'Printer'             { Remove-Printer -Name $Trace.Name -ErrorAction Stop; if ($Trace.Detail) { Remove-PrinterDriver -Name $Trace.Detail -ErrorAction SilentlyContinue } }
         default {
             if (-not (Test-TraceKeyRemovable -Key $Trace.Key -Settings $Settings)) { throw 'left alone (outside the safety rules)' }

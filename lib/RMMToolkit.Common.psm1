@@ -1762,7 +1762,7 @@ function Get-ToolkitGuide {
             $last = & $latest $removals
             if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' $(if ($toolsGone) { 'The PC was restarted. Verify now, while still offline.' } else { 'The PC was restarted. Verify now.' }) 'Verify' 'Verify' }
             $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
-            $calm = @{}; foreach ($f in @($Results | Where-Object { $_.Tool -eq 'Triage' } | ForEach-Object { Get-Prop $_ 'Findings' })) { $x = Get-FindingFix $f; if ($x -and $f.Category -in 'Browser', 'Keep out') { $calm[[string]$x.Id] = $true } }
+            $calm = @{}; foreach ($f in @($Results | Where-Object { $_.Tool -eq 'Triage' } | ForEach-Object { Get-Prop $_ 'Findings' })) { $x = Get-FindingFix $f; if ($x -and (Get-Prop $f 'Category') -in 'Browser', 'Keep out') { $calm[[string]$x.Id] = $true } }
             if (-not $left -and -not @($cleaned | Where-Object { $_ -notlike 'ad-*' -and -not $calm[$_] })) { return & $say 5 'Amber' 'Check that everything is gone' 'Nothing was in use, so no restart is needed.' 'Verify' 'Verify' }
             return & $say 5 'Amber' $(if ($toolsGone) { 'Restart while still offline' } else { 'Restart to finish' }) "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })$(if ($toolsGone) { 'Keep the network off, restart' } else { 'Restart' }), $(if ($Approved) { 'and sign in: the toolkit opens again, checks everything and finishes the job.' } else { 'open this window again and verify.' })" 'Restart' 'Restart this PC' 'Verify'
         }

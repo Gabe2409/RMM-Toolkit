@@ -198,4 +198,71 @@ function New-ExtensionFix($Item) {
     New-FileFix $Item.Path "Move its folder to the evidence folder (then restart $($Item.Browser))"
 }
 
+# ---------------------------------------------------------------------------
+# What a customer has in a rogue browser (Wave, OneLaunch, ...) before it goes
+# ---------------------------------------------------------------------------
+function Get-ProfileFiles([string[]]$Folders, [string]$Name) {
+    # One file of every profile below a browser's own folders: <folder>\[<name>\]User Data\<profile>\<Name>
+    foreach ($f in $Folders) {
+        if (-not $f -or -not [IO.Directory]::Exists($f)) { continue }
+        foreach ($d in @($f) + @(try { [IO.Directory]::GetDirectories($f) } catch { })) {
+            $u = Join-Path $d 'User Data'; if (-not [IO.Directory]::Exists($u)) { continue }
+            foreach ($p in @(try { [IO.Directory]::GetDirectories($u) } catch { })) { $x = Join-Path $p $Name; if ([IO.File]::Exists($x)) { $x } }
+        }
+    }
+}
+
+function Test-SavedPasswords([string[]]$Folders) {
+    # shortcut: looks for a web address in the password file instead of reading the database, so a deleted one may still count. Good enough for "ask the customer".
+    foreach ($f in (Get-ProfileFiles $Folders 'Login Data')) {
+        try { if ((New-Object IO.FileInfo $f).Length -lt 20MB -and (Read-SharedText $f) -match 'https?://\w') { return $true } } catch { return $true }
+    }
+    return $false
+}
+
+function ConvertTo-BookmarkPage([string]$Json) {
+    # Pure: a Chromium "Bookmarks" file as the page every browser can import. Only web addresses. Returns Html and Count.
+    $text = { param($s) [Net.WebUtility]::HtmlEncode([string]$s) }; $count = @{ N = 0 }; $out = New-Object Text.StringBuilder
+    $walk = { param($node, $depth)
+        if ($depth -gt 50) { return }
+        foreach ($x in @(Get-Node $node 'children' | ForEach-Object { $_ })) {
+            $url = [string](Get-Node $x 'url')
+            if ($url -match '^https?://') { $count.N++; [void]$out.Append("<DT><A HREF=`"$(& $text $url)`">$(& $text (Get-Node $x 'name'))</A>`r`n") }
+            elseif ((Get-Node $x 'type') -eq 'folder') { [void]$out.Append("<DT><H3>$(& $text (Get-Node $x 'name'))</H3>`r`n<DL><p>`r`n"); & $walk $x ($depth + 1); [void]$out.Append("</DL><p>`r`n") }
+        }
+    }
+    $roots = Get-Node (ConvertFrom-JsonText $Json) 'roots'
+    foreach ($r in 'bookmark_bar', 'other', 'synced') { & $walk (Get-Node $roots $r) 0 }
+    [pscustomobject]@{ Count = $count.N; Html = "<!DOCTYPE NETSCAPE-Bookmark-file-1>`r`n<META HTTP-EQUIV=`"Content-Type`" CONTENT=`"text/html; charset=UTF-8`">`r`n<TITLE>Bookmarks</TITLE>`r`n<H1>Bookmarks</H1>`r`n<DL><p>`r`n$out</DL><p>`r`n" }
+}
+
+function Get-DesktopFolder([string]$ProfileFolder) {
+    # The desktop may live in OneDrive; Windows says where
+    foreach ($sid in (Get-UserHiveSids)) {
+        $v = Get-RegValues HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($sid -replace '\.rmmtk$')"
+        if (-not $v -or [Environment]::ExpandEnvironmentVariables([string]$v['ProfileImagePath']) -ne $ProfileFolder) { continue }
+        $d = [string](Get-RegValues HKU "$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")['Desktop']
+        if ($d -match '^[A-Za-z]:\\' -and [IO.Directory]::Exists($d)) { return $d }
+    }
+    return Join-Path $ProfileFolder 'Desktop'
+}
+
+function Export-Bookmarks {
+    # Saves the bookmarks below these folders to the desktop of the user they belong to. Returns the files written; throws when one can't be saved.
+    param([string[]]$Folders, [string]$Name)
+    foreach ($f in (Get-ProfileFiles $Folders 'Bookmarks')) {
+        $page = ConvertTo-BookmarkPage (Read-SharedText $f); if (-not $page.Count) { continue }
+        $user = @(Get-UserProfileFolders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) })[0]
+        if (-not $user) { throw "nobody's folder: $f" }
+        $desk = Get-DesktopFolder $user; $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($page.Html)
+        for ($i = 1; ; $i++) {
+            $to = Join-Path $desk "Bookmarks from $($Name -replace '[\\/:*?"<>|]', '')$(if ($i -gt 1) { " ($i)" }).html"
+            if ([IO.File]::Exists($to)) { if ([IO.File]::ReadAllText($to) -ceq $page.Html) { break }; continue }      # saved by an earlier try
+            $s = New-Object IO.FileStream($to, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write); try { $s.Write($bytes, 0, $bytes.Length) } finally { $s.Dispose() }
+            break
+        }
+        $to
+    }
+}
+
 Export-ModuleMember -Function *

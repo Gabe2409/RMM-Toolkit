@@ -59,7 +59,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $lib = Join-Path $PSScriptRoot 'lib'
-foreach ($m in 'Common', 'Tools', 'Traces', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Tools', 'Traces', 'Browser', 'Removal') { Import-Module (Join-Path $lib "RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 
 # -WhatIf = dry run. Taken over here so evidence and reports are still written; only the changes are skipped.
 $DryRun = [bool]$WhatIfPreference
@@ -177,7 +177,8 @@ $todo | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evid 'state-before.jso
 $keys = @(foreach ($t in $todo) { $t.Services | ForEach-Object { "HKLM\SYSTEM\CurrentControlSet\Services\$($_.Name)" }; $t.Uninstall | ForEach-Object { $_.RegistryPath }; $t.RunKeys | ForEach-Object { $_.Location -replace '^HKLM:', 'HKLM' -replace '^Registry::', '' } })
 [void](Save-RegistryEvidence $keys)
 try { Get-RemoteSessions -Since (Get-Date).AddDays(-365) | Export-Csv (Join-Path $evid 'sessions.csv') -NoTypeInformation -Encoding UTF8 } catch { Write-TriageLog "Session history not saved: $($_.Exception.Message)" -Level WARN }
-Save-FolderEvidence -Folders @($todo | ForEach-Object { $_.Folders }) -SkipArchive:$SkipEvidenceArchive
+# Not of a rogue browser: that would be the customer's passwords and cookies
+Save-FolderEvidence -Folders @($todo | Where-Object { $_.Kind -ne 'adware' } | ForEach-Object { $_.Folders }) -SkipArchive:$SkipEvidenceArchive
 # Read before anything is removed: afterwards it is harder to tell whose they were
 $mine = @{}
 foreach ($k in $targets) { $mine[$k] = @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool ($todo | Where-Object { $_.Key -eq $k } | Select-Object -First 1)) }
@@ -192,9 +193,18 @@ Stop-ToolServices @($todo | ForEach-Object { $_.Services } | ForEach-Object { $_
 foreach ($t in $todo) { foreach ($x in $t.Tasks) { Remove-ToolTask $x } }      # before its programs end, so that no task starts them again
 foreach ($t in $todo) { foreach ($p in $t.Processes) { Stop-ToolProcess -Id $p.ProcessId -Name $p.Name -Path $p.ExecutablePath } }
 
+# The customer's bookmarks out of a rogue browser. Without them it stays.
+$keep = @{}
+foreach ($t in $todo) {
+    if ($t.Kind -ne 'adware' -or -not @(Get-ProfileFiles $t.Folders 'Bookmarks').Count -or -not (Approve-Step $t.Name "Save its bookmarks to the customer's desktop")) { continue }
+    try { foreach ($f in @(Export-Bookmarks -Folders $t.Folders -Name $t.Name)) { Add-Action 'Bookmarks' $f 'Saved' } }
+    catch { $keep[$t.Key] = $true; Add-Action 'Bookmarks' $t.Name "FAILED: $($_.Exception.Message). Its folders stay, so that nothing is lost: save them by hand." }
+}
+
 Write-ToolkitProgress 55 'Uninstalling'
 $tried = @{}      # Windows Installer products: one product can be listed twice
 foreach ($t in $todo) {
+    if ($keep[$t.Key]) { continue }
     $done = @{}
     foreach ($u in $t.Uninstall) {
         $plan = Get-UninstallPlan -Entry $u
@@ -229,7 +239,7 @@ foreach ($k in $targets) {
     if (-not $DryRun) { $mine[$k] = @(@($mine[$k]) + @(Get-ToolTraces -Vendor $vendors[$k] -Index $cfg.Index -Traces $script:Traces -Tool $t) | Where-Object { $_ } | Sort-Object Kind, Key, Value, Path -Unique) }
     Remove-ToolTraces -Traces $mine[$k] -Settings @(Get-Prop $vendors[$k] 'regKeys' | Where-Object { $_ })
     if (-not $t) { continue }
-    foreach ($f in $t.Folders)  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
+    foreach ($f in @(if (-not $keep[$k]) { $t.Folders }))  { Remove-ToolFolder -Path $f -Allowed (Test-ToolFolderMatch -Path $f -Rules $rules -Parents $parents) -Stop $parents }
     foreach ($f in $t.Files)    { if (@($t.Folders | Where-Object { $f.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { Move-ToEvidence -Path $f } }
     foreach ($u in $t.Uninstall) {
         # Keep the entry while its program is still there: it is the way to uninstall it later. What goes at the restart counts as gone.
