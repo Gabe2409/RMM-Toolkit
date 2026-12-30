@@ -61,17 +61,6 @@ jobs:
         shell: powershell
         run: ./tests/Run-Guarded.ps1 RealTool.ps1 -Source '${{ matrix.source }}' -Key '${{ matrix.key }}' ${{ matrix.args }}
 
-  probe:
-    if: inputs.only == 'probe'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    env: { RMMTK_THROWAWAY_PC: 'yes' }
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - shell: powershell
-        run: ./tests/ProbeClass.ps1
-
   # A PC full of ordinary software: nothing may be called a remote tool, nothing may be removed
   false-alarms:
     name: false-alarms-${{ matrix.set }}

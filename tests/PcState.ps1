@@ -46,10 +46,10 @@ function Get-PcState {
             $x.Close()
         }
     }
-    # Every Windows has two classes with random numbers that hold nothing but a pointer to an AppID that isn't there, and swaps
-    # them for new ones whenever it likes, also while nothing but a scan runs. So those count by how many there are.
+    # Two classes with random numbers that hold nothing but a pointer to an AppID that isn't there belong to Windows Update: its
+    # service makes them when it starts and deletes them when it stops (seen in the audit log). Two are normal, so is none; a third is somebody else's.
     $count = @{}
-    foreach ($line in $script:pointer.Keys) { if ($s.Remove($line)) { $key = $script:pointer[$line]; $count[$key] = 1 + [int]$count[$key]; [void]$s.Add("COMPONE $key, a pointer to nothing, number $($count[$key])") } }
+    foreach ($line in $script:pointer.Keys) { if ($s.Remove($line)) { $key = $script:pointer[$line]; $count[$key] = 1 + [int]$count[$key]; if ($count[$key] -gt 2) { [void]$s.Add("COMPONE $key, a pointer to nothing, number $($count[$key])") } } }
     & $sub 'CREDPRV' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers'
     foreach ($l in 'Application', 'System') { & $sub 'EVTSRC ' "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\$l" }
     & $val 'FIREWAL' 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'
