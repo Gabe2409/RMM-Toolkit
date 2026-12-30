@@ -206,7 +206,6 @@
               <ComboBox x:Name="CmbDays" Width="110" SelectedIndex="1" Margin="0,0,24,0" AutomationProperties.Name="Look back">
                 <ComboBoxItem Content="7 days" Tag="7"/><ComboBoxItem Content="14 days" Tag="14"/><ComboBoxItem Content="30 days" Tag="30"/><ComboBoxItem Content="90 days" Tag="90"/>
               </ComboBox>
-              <CheckBox x:Name="ChkBrowser" Content="Check browser extensions and notifications" IsChecked="True" VerticalAlignment="Center" Margin="0,0,24,0"/>
               <CheckBox x:Name="ChkFast" Content="Fast scan (skips downloads and user folders)" VerticalAlignment="Center"/>
             </WrapPanel>
           </Expander>

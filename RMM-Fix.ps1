@@ -120,7 +120,7 @@ function Get-Candidates {
     $def = @($read.Data['Defender'])[0]
     if ($def -and $def.Busy) { Write-TriageLog "Defender did not answer: $($def.Error)" -Level WARN; if (& $about 'Defender') { $readErrors.Add('Virus protection') } }
     $dark = @($read.Data['Browser'] | Where-Object { $_ -and $_.Kind -eq 'unreadable' })
-    if ($dark -and (& $about 'Notify')) {
+    if ($dark -and ((& $about 'Notify') -or (& $about 'Browser'))) {
         foreach ($x in $dark) { Write-TriageLog "Could not read $($x.Name): $($x.Why)" -Level WARN }; $readErrors.Add('Browser')
     }
     $all = [ordered]@{}

@@ -898,9 +898,37 @@ function Invoke-FixAction {
             Edit-Hosts $d.Path { param($lines) $lines | Where-Object { $d.Lines -notcontains $_ } }
         }
         'Notify' {
-            if (Test-BrowserOpen $d.Root) { throw "left alone: $($d.Browser) is open. Close it (it may still run next to the clock), then fix again" }
+            Close-Browser $d.Browser $d.Root
             $Back.State = @{ File = $d.File; Site = $d.Site; Root = $d.Root; Browser = $d.Browser }; & $Save
             Set-SiteNotification $d.File $d.Site 1 2
+        }
+        'Browser' {
+            Close-Browser $d.Browser $d.Root
+            $prefs = Join-Path $d.Dir 'Preferences'; $both = @('Secure Preferences', 'Preferences' | ForEach-Object { Join-Path $d.Dir $_ } | Where-Object { [IO.File]::Exists($_) })
+            if ($d.What -eq 'quiet') {
+                $Back.State = @{ What = 'quiet'; File = $prefs; Root = $d.Root; Browser = $d.Browser }; & $Save
+                if (-not (Edit-BrowserFile $prefs { param($t) Edit-JsonMember -Text $t -Path 'profile', 'default_content_setting_values', 'notifications' -To '2' -Add })) { throw "the browser's settings could not be changed" }
+                return
+            }
+            if ($d.What -eq 'fresh') {
+                $Back.State = @{ What = 'fresh'; Dir = $d.Dir; Old = (New-FreshProfile $d.Dir); Root = $d.Root; Browser = $d.Browser }; & $Save
+                return "The old one is kept as '$([IO.Path]::GetFileName($Back.State.Old))'"
+            }
+            & $Save
+            $paths = switch ($d.What) {
+                'search'    { ,@('default_search_provider_data') }
+                'startup'   { ,@('session', 'startup_urls'); ,@('session', 'restore_on_startup') }
+                'home'      { ,@('homepage'); ,@('homepage_is_newtabpage') }
+                'extension' { ,@('extensions', 'settings', $d.Extension); ,@('extensions', 'opsettings', $d.Extension) }
+            }
+            if ($d.What -eq 'extension') {
+                # The program that put it there left an order in Windows to install it again
+                $maker = ($d.Root -replace '^.*\\AppData\\(Local|Roaming)\\|\\User Data$')
+                foreach ($h in @('HKEY_LOCAL_MACHINE\SOFTWARE', 'HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node') + @(Get-UserHiveSids | ForEach-Object { "HKEY_USERS\$_\SOFTWARE" })) { Remove-RegistryTree "$h\$maker\Extensions\$($d.Extension)" }
+            }
+            $n = 0
+            foreach ($f in $both) { if (Edit-BrowserFile $f { param($t) $o = $t; foreach ($p in $paths) { $x = Edit-JsonMember -Text $t -Path $p; if ($x) { $t = $x } }; if ($t -cne $o) { $t } }) { $n++ } }
+            if (-not $n) { throw "the browser's settings changed meanwhile" }
         }
         'PortProxy' {
             $Back.State = @{ Family = $d.Family; Listen = $d.Listen; Connect = $d.Connect }; & $Save
@@ -962,16 +990,50 @@ function Edit-Hosts([string]$Path, [scriptblock]$Change) {
     & "$env:SystemRoot\System32\ipconfig.exe" /flushdns *> $null
 }
 
-function Set-SiteNotification([string]$File, [string]$Site, [int]$From, [int]$To) {
-    # 1 = allowed, 2 = blocked. One digit in the browser's settings; everything else stays byte for byte as it is.
+function Edit-BrowserFile([string]$File, [scriptblock]$Change) {
+    # Change gets the settings as text and returns them changed, or nothing. Everything it doesn't touch stays byte for byte as it is.
     $why = Test-FixFile $File; if ($why) { throw "left alone: $why" }
     $enc = [Text.Encoding]::GetEncoding(28591)
-    $text = $enc.GetString([IO.File]::ReadAllBytes($File))
-    $new = Edit-JsonNumber -Text $text -Path 'profile', 'content_settings', 'exceptions', 'notifications', $Site, 'setting' -From "$From" -To "$To"
-    if (-not $new) { throw "the browser's settings changed meanwhile" }
+    $new = & $Change $enc.GetString([IO.File]::ReadAllBytes($File))
+    if (-not $new) { return $false }
+    [void](ConvertFrom-JsonText $new)      # throws when it is no longer readable
     # Written next to it and swapped, so that a power cut leaves either the old or the new file. The swap keeps owner and permissions.
     $tmp = "$File.rmmtk"
     try { [IO.File]::WriteAllBytes($tmp, $enc.GetBytes($new)); [IO.File]::Replace($tmp, $File, [NullString]::Value) } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+    return $true
+}
+
+function Set-SiteNotification([string]$File, [string]$Site, [int]$From, [int]$To) {
+    # 1 = allowed, 2 = blocked
+    if (-not (Edit-BrowserFile $File { param($t) Edit-JsonMember -Text $t -Path 'profile', 'content_settings', 'exceptions', 'notifications', $Site, 'setting' -From "$From" -To "$To" })) { throw "the browser's settings changed meanwhile" }
+}
+
+function Close-Browser([string]$Browser, [string]$Root) {
+    # First the way a person does it, so that the open tabs are remembered; then the rest, which runs on next to the clock.
+    # shortcut: closes it for everybody who is signed in, not only for the owner of this profile. Fine on a PC that is being cleaned.
+    if (-not (Test-BrowserOpen $Root)) { return }
+    $exe = @(Get-BrowserList | Where-Object { $_[0] -eq $Browser })[0][2]
+    foreach ($p in (Get-Process -Name $exe -ErrorAction SilentlyContinue)) { try { [void]$p.CloseMainWindow() } catch { } }
+    for ($i = 0; $i -lt 40 -and (Test-BrowserOpen $Root); $i++) {
+        if ($i -eq 16) { Get-Process -Name $exe -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+    }
+    if (Test-BrowserOpen $Root) { throw "left alone: $Browser is open and could not be closed. Close it, then fix again" }
+    Add-Action 'Browser' $Browser 'Closed'
+}
+
+function New-FreshProfile([string]$Dir) {
+    # A new folder in place of the old one, with what belongs to the customer. Returns where the old one is now. Passwords stay readable: their key is not in the profile.
+    $why = Test-FixFile $Dir; if ($why) { throw "left alone: $why" }
+    $old = Join-Path ([IO.Path]::GetDirectoryName($Dir)) "Old $([IO.Path]::GetFileName($Dir)) $(Get-Date -Format 'yyyy-MM-dd HHmmss')"
+    [IO.Directory]::Move($Dir, $old)
+    try {
+        [void][IO.Directory]::CreateDirectory($Dir)
+        # Windows gives a new folder the age of one just removed with the same name; the age is what tells the two apart
+        [IO.Directory]::SetCreationTimeUtc($Dir, [datetime]::UtcNow)
+        foreach ($n in 'Bookmarks', 'Login Data', 'Login Data For Account', 'History', 'Favicons') { $f = Join-Path $old $n; if ([IO.File]::Exists($f)) { [IO.File]::Copy($f, (Join-Path $Dir $n)) } }
+    } catch { if ([IO.Directory]::Exists($Dir)) { [IO.Directory]::Delete($Dir, $true) }; [IO.Directory]::Move($old, $Dir); throw }
+    return $old
 }
 
 function Invoke-Fix {
@@ -1045,6 +1107,16 @@ function Undo-Fix {
             'Notify' {
                 if (Test-BrowserOpen $s.Root) { throw "$($s.Browser) is open: close it first" }
                 Set-SiteNotification $s.File $s.Site 2 1
+            }
+            'Browser' {
+                if (Test-BrowserOpen $s.Root) { throw "$($s.Browser) is open: close it first" }
+                if ($s.What -eq 'quiet') { [void](Edit-BrowserFile $s.File { param($t) $x = Edit-JsonMember -Text $t -Path 'profile', 'default_content_setting_values', 'notifications' -From '2'; $y = if ($x) { Edit-JsonMember -Text $x -Path 'profile', 'default_content_setting_values' -From '{}' }; if ($y) { $y } else { $x } }) }
+                elseif (-not [IO.Directory]::Exists($s.Old)) { throw 'the old profile is not there any more' }
+                else {
+                    foreach ($x in $s.Dir, $s.Old) { $why = Test-FixFile $x; if ($why) { throw $why } }
+                    if ([IO.Directory]::Exists($s.Dir)) { [IO.Directory]::Move($s.Dir, "$($s.Old) (fresh)") }
+                    [IO.Directory]::Move($s.Old, $s.Dir)
+                }
             }
             'PortProxy' {
                 $a, $p = $s.Listen -split '/'; $ca, $cp = $s.Connect -split '/'

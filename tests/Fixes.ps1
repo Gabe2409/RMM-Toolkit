@@ -151,9 +151,10 @@ Copy-Item (Join-Path $PSScriptRoot 'samples\chrome-preferences.json') "$chrome\S
 '{"name":"__MSG_title__","version":"1","manifest_version":3,"default_locale":"en"}' | Set-Content "$extDir\manifest.json"; '{"title":{"message":"Search Helper"}}' | Set-Content "$extDir\_locales\en\messages.json"
 & $plant 'extension from a folder' 'Chrome extension from outside the store: Search Helper' $false { Test-Path "$extDir\manifest.json" }
 $prefs = "$chrome\Preferences"
-[IO.File]::WriteAllText($prefs, ('{"account":{"name":"J' + [char]0xF6 + 'rg \\ \"x\" {"},"profile":{"content_settings":{"exceptions":{"geolocation":{"https://pop.example.test:443,*":{"setting":1}},"notifications":{"https://mail.example.test:443,*":{"last_modified":"5","setting":1},"https://pop.example.test:443,*":{"last_modified":"13442693423014008","setting":1}}}}},"zoom":1.50}'), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText($prefs, ('{"account":{"name":"J' + [char]0xF6 + 'rg \\ \"x\" {"},"profile":{"content_settings":{"exceptions":{"geolocation":{"https://pop.example.test:443,*":{"setting":1}},"notifications":{"https://mail.google.com:443,*":{"last_modified":"5","setting":1},"https://pop.example.test:443,*":{"last_modified":"13442693423014008","setting":1}}}}},"zoom":1.50}'), (New-Object Text.UTF8Encoding $false))
 $prefsBefore = (Get-FileHash $prefs).Hash
-& $plant 'site with notifications' 'lets this site send notifications: https://pop\.example\.test' $false { [IO.File]::ReadAllText($prefs) -match '"notifications":.*"https://pop\.example\.test:443,\*":\{"last_modified":"13442693423014008","setting":1\}' }
+& $plant 'site with notifications' 'lets this site send notifications: https://pop\.example\.test' $true { [IO.File]::ReadAllText($prefs) -match '"notifications":.*"https://pop\.example\.test:443,\*":\{"last_modified":"13442693423014008","setting":1\}' }
+& $plant 'sites may ask' 'lets every site ask to send notifications' $true { [IO.File]::ReadAllText($prefs) -notmatch '"default_content_setting_values":\{"notifications":2\}' }
 
 # A user who isn't signed in
 $otherSid = ''

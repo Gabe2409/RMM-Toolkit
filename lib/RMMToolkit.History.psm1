@@ -165,7 +165,7 @@ function Compare-WithEarlierScan {
     foreach ($f in $Findings) { $f | Add-Member -NotePropertyMembers @{ Fresh = $false; Told = $false } -Force }
     if (-not $Earlier) { return }
     $before = if ($Earlier.PSObject.Properties['Parts']) { @($Earlier.Parts) } else { @('Files', 'Browser') }
-    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
+    $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = 'Browser', 'Last resort' }
     $apart = @('Not checked', 'Keep out') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
     $scan = [pscustomobject]@{ Time = Get-Date; Days = $Days; Parts = $Parts }
     $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category -or -not (Test-LookedFor $f $Earlier $scan)) { 'Info' } else { $f.Severity }) } }

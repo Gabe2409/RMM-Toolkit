@@ -416,11 +416,11 @@ function Invoke-Step([string]$Action) {
     if ($script:run) { return }
     switch ($Action) {
         'Scan' {
-            $days = [int]$ui.CmbDays.SelectedItem.Tag; $browser = $ui.ChkBrowser.IsChecked; $fast = $ui.ChkFast.IsChecked
+            $days = [int]$ui.CmbDays.SelectedItem.Tag; $fast = $ui.ChkFast.IsChecked
             # At the end of a job: look where the first scan looked, or the two can't be compared
-            if ($script:job) { $days = [math]::Min(365, [math]::Max($days, [int](Get-Prop $script:scan 'Days'))); $parts = @(Get-Prop $script:scan 'Parts'); $browser = $parts -contains 'Browser'; $fast = $parts -notcontains 'Files' }
+            if ($script:job) { $days = [math]::Min(365, [math]::Max($days, [int](Get-Prop $script:scan 'Days'))); $parts = @(Get-Prop $script:scan 'Parts'); $fast = $parts -notcontains 'Files' }
             $a = "-RecentDays $days"
-            if ($browser) { $a += ' -IncludeBrowser' }
+            $a += ' -IncludeBrowser'
             if ($fast) { $a += ' -SkipFileSweep' }
             Add-Job 'Scan' 1 'Scanning' 'Reads the PC and changes nothing. You can keep working.' 'RMM-Triage.ps1' $a
             Start-Next
@@ -432,7 +432,7 @@ function Invoke-Step([string]$Action) {
             $keys = Get-ToRemove
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools; $wayIn = [bool]@($keys | Where-Object { Test-WayIn $_ }).Count
-            $shut = [bool]@($script:scan.Findings | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and $keys -contains $_.Id -and (Get-Prop $_ 'Kind') -in 'Notify', 'Hijack', 'Extension' }).Count
+            $shut = [bool]@($script:scan.Findings | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and $keys -contains $_.Id -and (Get-Prop $_ 'Kind') -in 'Notify', 'Browser' }).Count
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
             $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit $(if ($wayIn) { 'takes the PC offline, ' })$(if ($shut) { 'closes the open browsers, ' })removes these, checks it and opens the report. It asks before a restart.`n`nRemoving programs can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
             # Working on this PC from afar? Then going offline would leave it without anybody

@@ -218,4 +218,4 @@ jobs:
       - uses: actions/checkout@v4
       - name: Hijack, clean, open again
         shell: powershell
-        run: ./tests/Browser.ps1 -Only ${{ matrix.browser }}
+        run: ./tests/Run-Guarded.ps1 Browser.ps1 -Only ${{ matrix.browser }}

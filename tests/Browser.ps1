@@ -1,36 +1,73 @@
-# Probe: what real browsers do with a hijack that is taken out of the profile
-param([string]$Only = 'Chrome')
-$ErrorActionPreference = 'Continue'
-$js = "$PSScriptRoot\browser.js"
-foreach ($b in @(@('Chrome', "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", 'Google\Chrome'), @('Edge', "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", 'Microsoft\Edge'))) {
-    if ($b[0] -ne $Only) { continue }
-    "######## $($b[0]) $((Get-Item $b[1]).VersionInfo.ProductVersion)"
-    $dir = "C:\hj\$($b[0])"; New-Item -ItemType Directory $dir -Force | Out-Null
-    "---- set"; node $js $b[1] $dir set http://quick-search.invalid/
-    "---- open again: is it kept?"; node $js $b[1] $dir show
-    node -e @'
-const fs=require('fs');const d=process.argv[1]+'/Default/';
-for(const f of ['Preferences','Secure Preferences']){let o;try{o=JSON.parse(fs.readFileSync(d+f,'utf8'))}catch(e){console.log(f,''+e);continue}
- console.log(f,'keys:',['homepage','homepage_is_newtabpage','session','default_search_provider','default_search_provider_data'].filter(k=>o[k]!==undefined).map(k=>k+'='+JSON.stringify(o[k]).slice(0,160)).join('\n   '));
- for(const [i,x] of Object.entries((o.extensions||{}).settings||{})) console.log('  ext',i,x.location,x.path,(x.manifest||{}).name);
- delete o.homepage;delete o.homepage_is_newtabpage;if(o.session){delete o.session.startup_urls;delete o.session.restore_on_startup}
- if(o.default_search_provider_data)delete o.default_search_provider_data;
- if(f==='Preferences'){o.profile=o.profile||{};o.profile.default_content_setting_values=Object.assign(o.profile.default_content_setting_values||{},{notifications:2})}
- fs.writeFileSync(d+f,JSON.stringify(o))}
-'@ $dir
-    "---- after taking it out"; node $js $b[1] $dir show
-    "---- once more"; node $js $b[1] $dir show
-    node -e "const o=JSON.parse(require('fs').readFileSync(process.argv[1]+'/Default/Preferences','utf8'));console.log('notifications default:',JSON.stringify((o.profile||{}).default_content_setting_values), 'reset:',JSON.stringify(o.prefs), JSON.stringify(o.default_search_provider))" $dir
-    node -e "const o=JSON.parse(require('fs').readFileSync(process.argv[1]+'/Default/Secure Preferences','utf8'));console.log(Object.keys(o),Object.keys(o.protection||{}),JSON.stringify((o.protection||{}).macs||{}).slice(0,1500))" $dir
-    # An extension the store delivers, then the official policy that removes it
-    $id = if ($b[0] -eq 'Edge') { 'odfafepnkmbhccpbejgmiehpchacaeak' } else { 'ddkjiahejlhfcafbddmgiahcphecmpfh' }; $upd = if ($b[0] -eq 'Edge') { 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' } else { 'https://clients2.google.com/service/update2/crx' }
-    $has = { node -e "const fs=require('fs');for(const f of ['Preferences','Secure Preferences'])try{const o=JSON.parse(fs.readFileSync(process.argv[1]+'/Default/'+f,'utf8'));const x=((o.extensions||{}).settings||{})[process.argv[2]];console.log(f,x?JSON.stringify({l:x.location,p:x.path,dr:x.disable_reasons}):'not listed')}catch(e){}; try{console.log('files:',fs.readdirSync(process.argv[1]+'/Default/Extensions/'+process.argv[2]))}catch(e){console.log('files: none')}" $dir $id }
-    New-Item "HKLM:\SOFTWARE\WOW6432Node\$($b[2])\Extensions\$id" -Force | Set-ItemProperty -Name update_url -Value $upd
-    $env:STAY = '50'; "---- extension put there by a program"; $null = node $js $b[1] $dir show; & $has
-    New-Item "HKLM:\SOFTWARE\Policies\$($b[2])\ExtensionSettings\$id" -Force | Set-ItemProperty -Name installation_mode -Value removed
-    "---- with the policy"; $env:STAY = '8'; $null = node $js $b[1] $dir show; & $has
-    Remove-Item "HKLM:\SOFTWARE\Policies\$($b[2])" -Recurse -Force
-    "---- policy lifted, the program's entry still there"; $env:STAY = '20'; $null = node $js $b[1] $dir show; & $has
-    $env:STAY = ''
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    A real Chrome or Edge on a THROW-AWAY Windows machine is hijacked the way adware
+    does it (search engine, start page, extension, pop-up sites), cleaned by the toolkit while it
+    is open, and asked afterwards what it uses now.
+#>
+param([ValidateSet('Chrome', 'Edge')][string]$Only = 'Chrome')
+. (Join-Path $PSScriptRoot 'PcState.ps1')
+$js = Join-Path $PSScriptRoot 'browser.js'; $fake = 'http://quick-search.example.test/'
+if ($Only -eq 'Chrome') { $exe = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"; $maker = 'Google\Chrome'; $ext = 'ddkjiahejlhfcafbddmgiahcphecmpfh'; $store = 'https://clients2.google.com/service/update2/crx' }
+else { $exe = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; $maker = 'Microsoft\Edge'; $ext = 'odfafepnkmbhccpbejgmiehpchacaeak'; $store = 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' }
+$proc = [IO.Path]::GetFileNameWithoutExtension($exe)
+$real = "$env:LOCALAPPDATA\$maker\User Data"; $lab = "C:\rmmtk-lab\$Only"; $prefs = "$real\Default\Preferences"
+Get-Process $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+Remove-Item $real, $lab, $outRoot -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $lab, (Split-Path $real) -Force | Out-Null
+# The browser refuses to be driven in its usual folder, so it is moved there and back
+$ask = { param([string[]]$What, $Stay = 0) $env:STAY = "$Stay"; $t = "$(& node $js $exe $lab @What)"; Write-Host "  $t"; for ($i = 0; $i -lt 20 -and (Get-Process $proc -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }; Get-Process $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1; if ($t -match '^\{') { $t | ConvertFrom-Json } }
+$move = { param($From, $To) for ($i = 0; ; $i++) { try { [IO.Directory]::Move($From, $To); return } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 } } }
+$show = { param($t, $cat = 'Browser') $f = @($t.Result.Findings | Where-Object { $_.Category -eq $cat }); $f | ForEach-Object { Write-Host "  $($_.Severity) $(if ($_.Fix -and $_.Fix.On) { '[x]' } elseif ($_.Fix) { '[ ]' } else { '   ' }) $($_.Title)" }; $f }
+
+# ---- Hijack
+$order = "HKLM:\SOFTWARE\WOW6432Node\$maker\Extensions\$ext"; New-Item $order -Force | Set-ItemProperty -Name update_url -Value $store
+$list = Join-Path $root 'config\bad-extensions.txt'; $listBefore = [IO.File]::ReadAllBytes($list); [IO.File]::AppendAllText($list, "$ext`n")
+$a = & $ask 'set', $fake, $ext 45
+$b = & $ask 'show', $fake, $ext
+Check ($b.extension -and "$($b.startTabs)" -match 'quick-search' -and ($Only -eq 'Edge' -or ($b.engine -eq 'Quick Search' -and $b.newtab -match 'third-party'))) 'hijacked: start page, extension, and in Chrome the search and the new tab'
+& $move $lab $real
+$ed = [IO.File]::ReadAllText($prefs); Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Settings.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
+foreach ($s in 'https://pop1.example.test:443,*', 'https://pop2.example.test:443,*', 'https://mail.google.com:443,*') { $ed = Edit-JsonMember $ed 'profile', 'content_settings', 'exceptions', 'notifications', $s -To '{"last_modified":"13442693423014008","setting":1}' -Add }
+[IO.File]::WriteAllText($prefs, $ed, (New-Object Text.UTF8Encoding $false))
+if (-not (Test-Path "$real\Default\Bookmarks")) { [IO.File]::WriteAllText("$real\Default\Bookmarks", '{"roots":{"bookmark_bar":{"children":[{"id":"5","name":"Kept","type":"url","url":"https://kept.example.test/"}],"id":"1","name":"Bookmarks bar","type":"folder"},"other":{"children":[],"id":"2","name":"Other","type":"folder"},"synced":{"children":[],"id":"3","name":"Mobile","type":"folder"}},"version":1}') }
+
+# ---- Scan, clean while it is open
+Start-Process $exe -ArgumentList '--no-first-run', '--no-default-browser-check', 'about:blank'
+for ($i = 0; $i -lt 60 -and -not (Test-BrowserOpen $real); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 5
+Check (Test-BrowserOpen $real) "$Only is open"
+$t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+$f = @(& $show $t); $on = @($f | Where-Object { $_.Fix -and $_.Fix.On })
+foreach ($x in @(if ($Only -eq 'Chrome') { 'searches with Quick Search \(quick-search\.example\.test\)' }) + 'opens at start: quick-search\.example\.test', 'has the start page quick-search\.example\.test', 'extension known to be malicious', 'notifications: https://pop1', 'notifications: https://pop2', 'lets every site ask') {
+    # Without the search as proof, a page is only a question
+    $must = -not ($Only -eq 'Edge' -and $x -match 'quick-search'); Check (@($(if ($must) { $on } else { $f }) | Where-Object { $_.Title -match $x }).Count -eq 1) "found$(if ($must) { ' and ticked' }): $x"
 }
-exit 0
+Check (@($on | Where-Object { $_.Title -match 'mail\.google' }).Count -eq 0) 'the mail stays'
+$ids = @($f | Where-Object { $_.Fix -and $_.Title -notmatch 'mail\.google' } | ForEach-Object { $_.Fix.Id })
+$x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($ids -join ',') -Force"; $x.Text | Where-Object { $_ -match '\[(ERROR|WARN|ACTION) *\]' } | ForEach-Object { Write-Host "  $_" }
+Check ($x.Exit -eq 0 -and "$($x.Text)" -match "Browser \| .*Closed" -and -not (Get-Process $proc -ErrorAction SilentlyContinue)) "cleaned, $Only was closed for it"
+Check (-not (Test-Path $order)) 'the order to install the extension again is gone'
+$v = Invoke-Toolkit 'RMM-Fix.ps1' "-VerifyOnly -Id $($ids -join ',')"; Check ($v.Exit -eq 0) 'check: all of it is gone'
+
+# ---- What does the browser say?
+& $move $real $lab
+$c = & $ask 'show', $fake, $ext 25; $c = & $ask 'show', $fake, $ext
+Check ("$($c.startTabs)$($c.newtab)$($c.prefs.homepage)" -notmatch 'quick-search|third-party' -and $c.newtab) 'the browser: its own new tab and start page, also the second time'
+Check ($c.extension -eq $false) 'the browser: extension is gone and does not come back'
+if ($Only -eq 'Chrome') {
+    Check ($c.engine -eq 'Google') 'the browser: its own search engine'
+    Check ($c.notify -eq 'block') 'the browser: no site can ask for notifications'
+    Check ($c.passwords -eq 'pat') 'the browser: saved password is still there'
+}
+& $move $lab $real
+$t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'; Check (-not @(& $show $t | Where-Object { $_.Fix -and $_.Fix.On }).Count) 'a new scan finds nothing to remove'
+
+# ---- The last resort
+$last = @(& $show $t 'Last resort'); Check ($last.Count -eq 1 -and $last[0].Fix -and -not $last[0].Fix.On) 'fresh profile is offered, never ticked'
+[IO.File]::WriteAllText("$real\Default\old-one.txt", 'x')
+$x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($last[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match '\[(ERROR|WARN|ACTION) *\]' } | ForEach-Object { Write-Host "  $_" }
+Check ($x.Exit -eq 0 -and -not (Test-Path "$real\Default\old-one.txt") -and @(Get-ChildItem $real -Directory -Filter 'Old Default *').Count -eq 1) 'fresh profile: made, the old one is kept'
+& $move $real $lab; $c = & $ask 'show', $fake, $ext; & $move $lab $real
+Check ([IO.File]::ReadAllText("$real\Default\Bookmarks") -match 'kept\.example\.test' -and ($Only -eq 'Edge' -or $c.passwords -eq 'pat')) 'fresh profile: bookmarks and saved passwords are there'
+$u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $($last[0].Fix.Id) -Force"; Check ($u.Exit -eq 0 -and (Test-Path "$real\Default\old-one.txt")) 'undo: the old profile is back'
+[IO.File]::WriteAllBytes($list, $listBefore)
+Complete-Test

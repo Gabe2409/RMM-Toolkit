@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     Fetches the lists of other projects again (less common remote tools from LOLRMM, dangerous
-    drivers from LOLDrivers) and, if anything is new, makes the next version out of it.
+    drivers from LOLDrivers, bad browser extensions from chrome-mal-ids) and, if anything is new, makes the next version out of it.
 
 .DESCRIPTION
     GitHub runs it once a week (.github\workflows\lists.yml), tests the result and asks
@@ -16,6 +16,7 @@
 param(
     [string]$RmmSource = 'https://lolrmm.io/api/rmm_tools.json',
     [Parameter(Mandatory)][string]$DriverSource,       # made by loldrivers-json.py
+    [string]$ExtensionSource = 'https://raw.githubusercontent.com/The-Privacy-Commons-Institute/chrome-mal-ids/HEAD/data/current-list-meta.csv',
     [string]$Root = (Split-Path -Parent $PSScriptRoot),
     [string]$NotesFile = ''
 )
@@ -27,6 +28,7 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $clean = { param($t) $t = ("$t" -replace '[^\w .()+-]', ' ' -replace '\s+', ' ').Trim(); if ($t.Length -gt 60) { $t.Substring(0, 60).Trim() } else { $t } }
 function Read-Tools([string]$File) { $h = @{}; foreach ($t in ([IO.File]::ReadAllText($File) | ConvertFrom-Json).tools) { $h[[string]$t.name] = $t | ConvertTo-Json -Compress -Depth 3 }; $h }
 function Read-Drivers([string]$File) { $h = @{}; foreach ($l in [IO.File]::ReadAllLines($File)) { if ($l -and $l[0] -ne '#') { $f = $l -split "`t"; foreach ($x in $f[4] -split ' ') { $h[$x] = $f[0..3] -join "`t" } } }; $h }      # by fingerprint: names get corrected now and then
+function Read-Extensions([string]$File) { $h = @{}; foreach ($l in [IO.File]::ReadAllLines($File)) { if ($l -and $l[0] -ne '#') { $id, $kind = $l -split "`t"; $h[$id] = "$kind" } }; $h }
 function Compare-List([string]$What, [hashtable]$Old, [hashtable]$New) {
     if ($New.Count -lt $Old.Count * 0.8 -or $New.Count -gt $Old.Count * 1.5 + 20) { throw "${What}: $($New.Count) entries instead of $($Old.Count). That can't be right; look at the source before you use it." }
     $d = [pscustomobject]@{ Added = @($New.Keys | Where-Object { -not $Old.ContainsKey($_) } | Sort-Object); Changed = @($New.Keys | Where-Object { $Old.ContainsKey($_) -and $Old[$_] -cne $New[$_] }).Count; Gone = @($Old.Keys | Where-Object { -not $New.ContainsKey($_) }).Count }
@@ -39,8 +41,10 @@ $tell = { param($d, $one, $many) $p = @(); if ($d.Added.Count) { $p += "$($d.Add
 try {
     & (Join-Path $PSScriptRoot 'Update-RmmCatalog.ps1') -Source $RmmSource -OutFile "$tmp/lolrmm-catalog.json"
     & (Join-Path $PSScriptRoot 'Update-DriverList.ps1') -Source $DriverSource -OutFile "$tmp/bad-drivers.txt"
+    & (Join-Path $PSScriptRoot 'Update-ExtensionList.ps1') -Source $ExtensionSource -OutFile "$tmp/bad-extensions.txt"
     $tools = Compare-List 'Remote tools' (Read-Tools "$config/lolrmm-catalog.json") (Read-Tools "$tmp/lolrmm-catalog.json")
     $drivers = Compare-List 'Drivers' (Read-Drivers "$config/bad-drivers.txt") (Read-Drivers "$tmp/bad-drivers.txt")
+    $ext = Compare-List 'Extensions' (Read-Extensions "$config/bad-extensions.txt") (Read-Extensions "$tmp/bad-extensions.txt")
     $notes = @(
         if ($tools.Added.Count + $tools.Changed + $tools.Gone) {
             Copy-Item "$tmp/lolrmm-catalog.json" $config -Force
@@ -49,6 +53,10 @@ try {
         if ($drivers.Added.Count + $drivers.Changed + $drivers.Gone) {
             Copy-Item "$tmp/bad-drivers.txt" $config -Force
             "- **$(& $tell $drivers 'Fingerprint of dangerous drivers' 'Fingerprints of dangerous drivers')** (LOLDrivers)"
+        }
+        if ($ext.Added.Count + $ext.Changed + $ext.Gone) {
+            Copy-Item "$tmp/bad-extensions.txt" $config -Force
+            "- **$(& $tell $ext 'Bad browser extension' 'Bad browser extensions')** (chrome-mal-ids)"
         }
     )
     if (-not $notes) { Write-Host 'Nothing new.'; return }

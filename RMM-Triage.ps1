@@ -536,14 +536,14 @@ if ($IncludeBrowser) {
     $browser = @($d['Browser'] | Where-Object { $_ })
     Save-Csv 'browser' ($browser | Select-Object User, Browser, Profile, Kind, Name, Id, Added, From, Active, Path)
     foreach ($x in $browser) {
-        $who = "$($x.User)$(if ($x.Profile -and $x.Profile -ne 'Default') { ", $($x.Profile)" })"
-        if ($x.Kind -eq 'unreadable') { Add-Finding 'Low' 'Not checked' "Could not read the settings of $($x.Browser) ($who)" "$($x.Name): $($x.Why)"; continue }
-        if ($x.Kind -eq 'notifications') { Add-Finding $x.Severity 'Browser' "$($x.Browser) lets this site send notifications: $($x.Name) ($who)" $x.Why -Fix (New-NotifyFix $x); continue }
-        $new = $x.Added -and $x.Added -ge $since -and -not $x.Quiet
-        if ($x.Severity -ne 'Medium' -and -not $new) { continue }
-        $fix = if ($x.Severity -eq 'Medium') { New-ExtensionFix $x }
-        Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' "$($x.Browser) extension $(if ($x.Severity -eq 'Medium') { 'from outside the store' } else { 'added recently' }): $($x.Name) ($who)" `
-            "$($x.Id)$(if ($x.Added) { "; added $($x.Added.ToString('yyyy-MM-dd HH:mm'))" })$(if ($x.From) { "; from $($x.From)" })$(if ($x.Severity -eq 'Medium' -and $x.Path) { ": $($x.Path)" })$(if (-not $x.Active) { '; switched off' }). $(if ($x.Why) { "$($x.Why) " })$(if ($x.Severity -ne 'Info') { "Remove it$(if (-not $fix) { " on the browser's extensions page" }) if the customer doesn't know it." })" -Fix $fix
+        if ($x.Kind -eq 'unreadable') { Add-Finding 'Low' 'Not checked' "Could not read the settings of $($x.Browser) ($($x.User)$(if ($x.Profile -and $x.Profile -ne 'Default') { ", $($x.Profile)" }))" "$($x.Name): $($x.Why)"; continue }
+        $fix = Get-BrowserFix $x; $why = $x.Why
+        if ($x.Kind -eq 'extension') {
+            if ($x.Severity -ne 'High' -and $x.Severity -ne 'Medium' -and -not $x.What -and -not ($x.Added -and $x.Added -ge $since -and -not $x.Quiet)) { continue }
+            $why = "$($x.Id)$(if ($x.Added) { "; added $($x.Added.ToString('yyyy-MM-dd HH:mm'))" })$(if ($x.From) { "; from $($x.From)" })$(if ($x.From -ne 'the store' -and $x.Path) { ": $($x.Path)" })$(if (-not $x.Active) { '; switched off' }). $(if ($why) { "$why " })$(if ($x.Severity -ne 'Info' -and -not $x.On) { "Remove it$(if (-not $fix) { " on the browser's extensions page" }) if the customer doesn't know it. " })$(if ($x.On) { 'If the browser is signed in, remove it on the other devices, too: it would come back from there.' })"
+        }
+        if ($x.Kind -eq 'fresh') { if ($fix) { Add-Finding 'Info' 'Last resort' (Get-BrowserTitle $x) 'Only when the wrong page still comes up after everything else is gone. The old profile is kept, and Undo brings it back.' -Fix $fix }; continue }
+        Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' (Get-BrowserTitle $x) $why -Fix $fix
     }
 }
 
@@ -553,7 +553,7 @@ if ($IncludeBrowser) {
 Write-ToolkitProgress 97 'Writing the reports'
 if (-not $files) { $downloads = @() }
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
-$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Startup = 5 }
+$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Adware = 5; Startup = 6; 'Last resort' = 99 }
 $toolRows = $toolRows.ToArray()
 foreach ($t in $toolRows) { $t | Add-Member Pick (Test-ToolPick -Tool $t -Vendor @($cfg.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0] -Managed $managed) }
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
