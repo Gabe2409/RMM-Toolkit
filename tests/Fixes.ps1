@@ -301,20 +301,17 @@ $n = @($plants.Values | Where-Object { $_.Ticked -and -not $_.Final }).Count + [
 Use-Window $ui {
     [void](& $wait 'Scan this PC' 20); & $click 'BtnMain'
     $title = & $wait 'Settings to put right' 180
-    Check ((& $text 'BtnMain') -eq "Preview fixes ($n items)") "window: ticks the $n clear ones ($title, $(& $text 'BtnMain'))"
-    & $click 'BtnMain'
-    $title = & $wait 'Ready to fix' 90
-    Check ($title -eq "Ready to fix $n items") "window: previewed, no need to go offline ($title)"
+    Check ((& $text 'BtnMain') -eq "Put right ($n items)") "window: ticks the $n clear ones ($title, $(& $text 'BtnMain'))"
     & $click 'BtnMain'; [void](& $answer 1)
-    $title = & $wait 'Restart to finish|still there' 120
-    Check ($title -match 'Restart to finish') "window: fixed ($title)"
-    & $click 'BtnAlso'
-    $title = & $wait 'is fixed|still there' 90
-    Check ($title -match 'is fixed') "window: verified ($title)"
+    $title = & $wait 'Restart to finish|still there|Disconnect' 120
+    Check ($title -match 'Restart to finish' -and (& $text 'TxtNet') -ne 'Offline') "window: fixed, no need to go offline ($title)"
+    & $click 'BtnAlso'      # go on without a restart: check, scan, report
+    $title = & $wait '^Check with|^No unwanted|^Action needed|still there|^Settings to' 240
+    Check ($title -match '^Check with|^No unwanted|^Action needed') "window: checked and scanned again ($title)"
     $wrong = @($plants.Keys | Where-Object { -not $plants[$_].Final } | Where-Object { [bool](& $plants[$_].There) -eq $plants[$_].Ticked })
     Check ($wrong.Count -eq 0) "window: only the ticked ones were touched ($($wrong -join ', '))"
-    & $click 'BtnUndo'; [void](& $answer 1)
-    $title = & $wait 'Action needed|Check with' 90
+    & $click 'BtnUndo'; [void](& $answer 1)      # still there after the scan at the end
+    for ($i = 0; $i -lt 180 -and -not ((& $text 'TxtShown') -match 'Undo'); $i++) { Start-Sleep -Milliseconds 500 }; $title = & $text 'TxtShown'
     Check (-not @(& $state $true -Undone)) "window: undone again ($title)"
 }
 # Leave the PC clean for whatever is tested on it next

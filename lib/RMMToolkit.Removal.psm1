@@ -988,18 +988,6 @@ function Invoke-Fix {
     } finally { $script:ApproveAll = $asked }
 }
 
-function Test-AdminOnly([string]$Path) {
-    # Was this written by an administrator, and can nobody else change it?
-    $admins = 'S-1-5-32-544', 'S-1-5-18'
-    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $false }
-    if ($admins -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
-    $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
-    foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-        if ($r.AccessControlType -eq 'Allow' -and $admins -notcontains $r.IdentityReference.Value -and ($r.FileSystemRights -band $write)) { return $false }
-    }
-    return $true
-}
-
 function Read-UndoList([string]$Folder) {
     # Returns nothing when somebody else could have touched it
     $f = Join-Path $Folder 'undo.json'

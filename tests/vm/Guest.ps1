@@ -31,16 +31,18 @@ if (-not (Test-Path $kit)) {
     Restart-Computer -Force; return
 }
 $step = [int](Get-Content C:\step.txt)
+$only = @(if (Test-Path C:\only.txt) { (Get-Content -Raw C:\only.txt).Trim() -split '\s*,\s*' })      # empty = everything
 if ($step -eq 0) {
     for ($i = 0; $i -lt 60 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 20
-    $only = @(if (Test-Path C:\only.txt) { (Get-Content -Raw C:\only.txt).Trim() -split '\s*,\s*' })      # empty = everything
     foreach ($t in @('probe', "$kit\tests\vm\Probe.ps1"), @('window', "$kit\tests\Run-Guarded.ps1", 'Window.ps1'), @('update', "$kit\tests\Run-Guarded.ps1", 'Update.ps1'), @('unit', "$kit\tests\Run-Tests.ps1"), @('fixes', "$kit\tests\Run-Guarded.ps1", 'Fixes.ps1'), @('awkward', "$kit\tests\Run-Guarded.ps1", 'Awkward.ps1'), @('end-to-end', "$kit\tests\Run-Guarded.ps1", 'Integration.ps1')) { if ($only.Count -and $only -notcontains $t[0]) { continue }; if (Run $t[0] $t[1..9]) { 'x' | Set-Content C:\bad.txt } }
-    if ($only.Count -and $only -notcontains 'restart') { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
-    $step = 1
+    if ($only.Count -and $only -notcontains 'restart' -and $only -notcontains 'oneclick') { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
+    $step = if ($only.Count -and $only -notcontains 'restart') { 4 } else { 1 }
 }
-$code = Run "restart-$step" @("$kit\tests\Run-Guarded.ps1", 'Restart.ps1', '-Step', "$step")
+# 1 to 3: files in use and a tool that comes back. 4 and 5: the one-click job, which goes on by itself after the restart
+$code = if ($step -le 3) { Run "restart-$step" @("$kit\tests\Run-Guarded.ps1", 'Restart.ps1', '-Step', "$step") } else { Run "oneclick-$($step - 3)" @("$kit\tests\Run-Guarded.ps1", 'OneClick.ps1', '-Step', "$($step - 3)") }
 if ($code) { 'x' | Set-Content C:\bad.txt }       # go on: one round shows as much as possible
-if ($step -ge 3) { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
+if ($step -ge 5) { Send 'oneclick-1.txt' 'C:\oneclick-1.txt' }      # that part ended offline
+if ($step -ge 5 -or ($step -eq 3 -and $only.Count -and $only -notcontains 'oneclick')) { Say 'done' "$([int](Test-Path C:\bad.txt))"; Stop-Computer -Force; return }
 [IO.File]::WriteAllText('C:\step.txt', "$($step + 1)")
 Say 'now.txt' "$(Get-Date -Format 'HH:mm:ss') restarting: $(try { Restart-Computer -Force -ErrorAction Stop; 'accepted' } catch { "refused, $($_.Exception.Message)" })"
 Start-Sleep 120; Say 'now.txt' "$(Get-Date -Format 'HH:mm:ss') still here two minutes later; once more: $(& shutdown.exe /r /f /t 0 2>&1)"

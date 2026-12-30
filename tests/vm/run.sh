@@ -19,12 +19,12 @@ trap 'kill $vm $server 2>/dev/null || true' EXIT
 
 ask() { echo "$1" | socat -t 3 - unix-connect:"$work/monitor" 2>/dev/null | tr -d '\r' | grep -v "^QEMU\|^(qemu)" || true; }
 frozen=
-for ((i = 0; i < 300; i++)); do                       # 75 minutes at most
+for ((i = 0; i < 340; i++)); do                       # 85 minutes at most
   sleep 15
   [ -f "$work/out/done" ] && break
   kill -0 $vm 2>/dev/null || { echo "The virtual machine stopped by itself"; break; }
-  # Windows says twice a minute that it is alive (Watch.ps1). Ten minutes of silence, restarts included, means that the whole machine stands still
-  if [ -f "$work/out/alive" ] && (($(date +%s) - $(stat -c %Y "$work/out/alive") > 600)); then frozen=yes; break; fi
+  # Windows says twice a minute that it is alive (Watch.ps1). 15 minutes of silence, restarts and the job that takes it offline included, means that the whole machine stands still
+  if [ -f "$work/out/alive" ] && (($(date +%s) - $(stat -c %Y "$work/out/alive") > 900)); then frozen=yes; break; fi
   if ((i % 8 == 0)); then echo "screendump $work/shots/$(printf %03d $i).png -f png" | socat - unix-connect:"$work/monitor" > /dev/null || true; fi
 done
 if [ ! -f "$work/out/done" ]; then
