@@ -266,6 +266,9 @@ try {
     }
 } catch { Add-Action 'Evidence' 'ScreenConnect event-log entries' "skipped ($($_.Exception.Message))" }
 Save-FolderEvidence -Folders $inScopeFolders -SkipArchive:$SkipEvidenceArchive
+# What visitors ran lies in folders that go
+$left = @(Select-ScriptRuns -Scripts @(Get-LeftScripts))
+if ($left) { ConvertTo-ScriptText $left | Set-Content (Join-Path $evid 'commands.txt') -Encoding UTF8; Add-Action 'Evidence' "$($left.Count) script(s) that visitors ran" 'OK' }
 
 # ---------------------------------------------------------------------------
 # 2. Contain: disable + stop service, then end processes

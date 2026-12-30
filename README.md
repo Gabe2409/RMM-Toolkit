@@ -214,7 +214,7 @@ RMM-Toolkit\
 |-- lib\RMMToolkit.Traces.psm1  What Windows still remembers about a tool. Read-only.
 |-- lib\RMMToolkit.Removal.psm1 Every change to the PC goes through this one.
 |-- config\rmm-signatures.json  Tools known in depth; these can be removed.
-|-- config\lolrmm-catalog.json  172 less common tools, by name, report only. Generated.
+|-- config\lolrmm-catalog.json  170 less common tools, by name, report only. Generated.
 |-- config\bad-drivers.txt      Fingerprints of dangerous drivers. Generated.
 |-- config\my-settings.json     Your own settings, saved by the window. Not in the download.
 |-- config\ioc-watchlist.json   Known attacks, bait words, hiding tools, password tools, known DNS servers.
@@ -351,6 +351,10 @@ A ScreenConnect **server** on the PC is reported and never touched.
   form of the tool's maker, who can close the account. Names no customer
 - `findings.csv`, `sessions.csv` (who connected), `timeline.csv`, `autostart.csv`, `browser.csv`
 - `installed-programs.csv`, `recent-programs.csv` (new programs and scripts in user folders)
+- `commands.txt`: the scripts that visitors ran through ScreenConnect, and PowerShell that ran something it fetched
+  from the internet, in full. Can hold passwords. Windows keeps the command line of every PowerShell start, but the
+  text of a script only when something in it is odd, and ScreenConnect deletes most of its own afterwards, so a
+  command may still be known by its length only
 - `recent-opened.csv`: files Windows recorded as opened, names only; the files are not read
 - `programs-run.csv`: programs Windows recorded as started, deleted ones too
 - `technician-log.txt`, `raw\*.json`: everything in detail

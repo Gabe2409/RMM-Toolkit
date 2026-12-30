@@ -30,12 +30,19 @@ if ($Packages -match 'chrome') {
     $exe = @{}
     foreach ($b in $places.Keys) { foreach ($at in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs") { if (-not $exe[$b] -and (Test-Path "$at\$($places[$b])")) { $exe[$b] = "$at\$($places[$b])" } } }
     foreach ($b in $exe.Keys) { $opened[$b] = (Split-Path $exe[$b] -Leaf); Start-Process $exe[$b] $(if ($b -eq 'Firefox') { 'about:blank' } else { '--no-first-run --no-default-browser-check about:blank' }) }
-    Start-Sleep 40
+    Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
+    $look = & (Get-Module RMMToolkit.Browser) { $script:Browsers }
+    # A slow PC needs longer than others: wait until every one has written its settings, 4 minutes at most. One that never does fails below
+    $settings = { param($b)
+        $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
+        foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue }
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt 240 -and @($opened.Keys | Where-Object { -not (& $settings $_) })) { Start-Sleep 5 }
+    Write-Host "Ready after $([int]$clock.Elapsed.TotalSeconds) s"; Start-Sleep ([Math]::Max(10, 40 - [int]$clock.Elapsed.TotalSeconds))
     # Chrome fetches its own extension in the background, some time after the start
     $folders = { Get-Item "$env:LOCALAPPDATA\*\*\User Data\Default\Extensions\*\*\manifest.json", "$env:LOCALAPPDATA\*\User Data\Default\Extensions\*\*\manifest.json", "$env:APPDATA\Opera Software\*\Default\Extensions\*\*\manifest.json" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Parent.Name -match '^[a-p]{32}$' } }
     for ($i = 0; $i -lt 24 -and -not (& $folders); $i++) { Start-Sleep 5 }
-    Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
-    $look = & (Get-Module RMMToolkit.Browser) { $script:Browsers }
     $held = { @($opened.Keys | Where-Object { $b = $_; $at = @($look | Where-Object { $_[0] -eq $b })[0]; $at -and (Test-BrowserOpen (Join-Path $env:USERPROFILE $at[1])) } | Sort-Object) -join ', ' }
     $running = @($opened.Keys | Where-Object { $_ -ne 'Firefox' -and (Get-Process ($opened[$_] -replace '\.exe$') -ErrorAction SilentlyContinue) } | Sort-Object) -join ', '; $is = & $held
     Check ($is -eq $running) "notices which browsers are open ($is; running: $running)"
@@ -45,8 +52,7 @@ if ($Packages -match 'chrome') {
     # Does each one keep its settings where the toolkit looks?
     $is = & $held; Check (-not $is) "notices that they are closed ($is)"
     foreach ($b in $opened.Keys) {
-        $at = if ($b -eq 'Firefox') { 'AppData\Roaming\Mozilla\Firefox\Profiles\*\extensions.json' } else { @($look | Where-Object { $_[0] -eq $b })[0][1] }
-        $f = @(foreach ($n in $(if ($b -eq 'Firefox') { '' } else { '\Preferences', '\Default\Preferences' })) { Get-Item "$env:USERPROFILE\$at$n" -ErrorAction SilentlyContinue })
+        $f = @(& $settings $b)
         Check ($f.Count -gt 0) "$b keeps its settings where the toolkit looks ($(@($f | ForEach-Object { $_.FullName.Substring($env:USERPROFILE.Length) }) -join ', '))"
     }
     foreach ($b in 'Chrome', 'Edge', 'Brave', 'Vivaldi', 'Opera', 'Firefox') { if (-not $opened.Contains($b)) { Write-Host "  not opened: $b" } }
