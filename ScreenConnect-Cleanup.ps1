@@ -181,6 +181,7 @@ if ($VerifyOnly) {
     Write-ToolkitResult -Folder $out -Tool Verify -ExitCode ([int][bool]$rem.Count) -Verdict $(if ($rem.Count) { 'Red' } else { 'Green' }) `
         -Instances $before.Instances -TrustedHosts $trustedHosts -Findings @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) `
         -Targets $(if ($ClientId) { @($ClientId | ForEach-Object { "sc:$_" }) } else { 'sc:*' }) -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'verification.txt')
+    Update-ImprovementFile -OutputRoot $OutputRoot
     if ($rem.Count) { exit 1 } else { exit 0 }
 }
 

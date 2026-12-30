@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Continue'
 if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Set RMMTK_THROWAWAY_PC=yes to run it.' }
 $root = Split-Path -Parent $PSScriptRoot
 $outRoot = Join-Path $env:TEMP 'rmmtk-real'
-$script:fail = 0
+$script:fail = 0; $script:owner = @{}
 function Check($Ok, [string]$Name) { if ($Ok) { Write-Host "PASS  $Name" -ForegroundColor Green } else { Write-Host "FAIL  $Name" -ForegroundColor Red; $script:fail++ } }
 
 function Get-PcState {
@@ -31,6 +31,16 @@ function Get-PcState {
     }
     foreach ($c in 'HKLM\SOFTWARE\Classes', "HKU\${sid}_Classes", 'HKLM\SOFTWARE\Classes\Installer\Products') { & $sub 'CLASS  ' $c }
     foreach ($c in 'CLSID', 'TypeLib', 'Interface') { & $sub 'COMPONE' "HKLM\SOFTWARE\Classes\$c"; & $sub 'COMPONE' "HKLM\SOFTWARE\Classes\WOW6432Node\$c"; & $sub 'COMPONE' "HKU\${sid}_Classes\$c" }
+    # Whose class is it? Noted at first sight: once it is gone, its number tells nobody anything
+    foreach ($key in 'HKLM\SOFTWARE\Classes\CLSID', 'HKLM\SOFTWARE\Classes\WOW6432Node\CLSID', "HKU\${sid}_Classes\CLSID") {
+        $k = Get-Item -LiteralPath "Registry::$key" -ErrorAction SilentlyContinue; if (-not $k) { continue }
+        foreach ($n in $k.GetSubKeyNames()) {
+            $line = "COMPONE $key\$n"; if ($script:owner.ContainsKey($line)) { continue }
+            $x = try { $k.OpenSubKey($n) } catch { }; if (-not $x) { continue }
+            $script:owner[$line] = @(@($x.GetValue('')) + @(foreach ($y in 'InprocServer32', 'LocalServer32', 'TreatAs', 'AppID') { $z = try { $x.OpenSubKey($y) } catch { }; if ($z) { "$y $($z.GetValue(''))"; $z.Close() } }) + @("holds $($x.GetSubKeyNames() -join ' ')") | Where-Object { $_ }) -join ' | '
+            $x.Close()
+        }
+    }
     & $sub 'CREDPRV' 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers'
     foreach ($l in 'Application', 'System') { & $sub 'EVTSRC ' "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\$l" }
     & $val 'FIREWAL' 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'
@@ -53,6 +63,7 @@ function Get-PcState {
 $noise = 'chocolatey|\\AppData\\Local\\tw-[0-9a-f-]+\.tmp|\\Temp\b|ChocolateyGui|\\winget|WinGet|Microsoft\.DesktopAppInstaller|\\Microsoft\\(EdgeUpdate|Windows Defender)|MicrosoftEdge|\\Package Cache|C:\\Windows\\(Prefetch|SoftwareDistribution|Logs|CbsTemp)|\\USOShared|perf[ch]\d{3}\.dat|PerfStringBackup|\\Installer$|GoogleUpdater|Windows Error Reporting' +
     '|Classes\\(\.all|AppX\w+|AppUserModelId|windowsdefender)$|(?-i:Mana|mana_bus|mana)(\.sys)?$|\bKslD(\.sys)?$|SOFTWARE\\volatile$|\\Mozilla$|Microsoft-Azure|SOFTWARE\\SendMenu|PeerDistRepub|C:\\Config\.Msi|AppData\\Local\\Programs(\\Common)?$|CERT .*Microsoft|\\SOFTWARE\\(WOW6432Node\\)?Caphyon' +
     '|\\Uninstall\\\{0f419cc6-8ba2-43e7-94cb-71ee59abb08b\}$' +      # an empty marker without a name that NoMachine's installer leaves
+    '|_Classes\\(\.fh|feedback-hub|insiderhub|windows-feedback)$|HKU\\S-[\d-]+\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\wsl\.exe$' +      # Windows' own Feedback Hub and WSL, which the Store sets up whenever it likes
     '|EventLog\\Application\\Service1$|SOFTWARE\\Apple Inc\.|wintun|WireGuard LLC'      # shared parts other programs use as well: left on purpose
 function Compare-State($Before, $After) { @($After | Where-Object { -not $Before.Contains($_) -and $_ -notmatch $noise } | Sort-Object) }
 
@@ -89,7 +100,7 @@ function Compare-WithBefore($Clean) {
     foreach ($f in ($left | Where-Object { $_ -match '^SYSFILE\s+(.+)$' } | ForEach-Object { $Matches[1] })) { $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; if ($i) { Write-Host "    $f $($i.Length) bytes, $($i.CreationTime), '$($i.VersionInfo.ProductName)' '$($i.VersionInfo.CompanyName)'" } }
     foreach ($k in ($left | Where-Object { $_ -match '^(UNINST|CLASS|REGKEY|EVTSRC|CREDPRV|COMPONE)\s+(.+)$' } | ForEach-Object { $Matches[2] } | Select-Object -First 15)) { & reg.exe query $k /s 2>&1 | Where-Object { $_ } | Select-Object -First 6 | ForEach-Object { Write-Host "    $_" } }
     $lost = @($Clean | Where-Object { $_ -notmatch $noise -and -not $now.Contains($_) })
-    $lost | ForEach-Object { Write-Host "  LOST $_" }
+    $lost | ForEach-Object { Write-Host "  LOST $_ $($script:owner[$_])" }
     Check ($lost.Count -eq 0) 'removal: nothing that was there before is missing'
     Check (@($left | Where-Object { $_ -match '^(SERVICE|RUN|TASK|UNINST|SAFEBOOT|CREDPRV|FOLDER|FIREWAL|DRIVER|LSAPKG|USER|CERT)' }).Count -eq 0) 'removal: no service, driver, task, startup entry, firewall rule, account, program folder or uninstall entry left'
     Check ($left.Count -eq 0) 'removal: nothing at all left'

@@ -158,19 +158,21 @@ function Compare-WithEarlierScan {
         scan and about the past (Past), where nothing is left to do: no reason for a new alarm.
         Returns when that scan was and how many of its findings are gone, or nothing
         when there is no earlier scan. Parts = what this scan looked at (Files, Browser):
-        what only one of the two looked at is neither new nor gone.
+        what only one of the two looked at is neither new nor gone. The same goes for files older
+        than one of them looked back (Days).
     #>
-    param($Findings = @(), $Earlier = $null, [string[]]$Parts = @('Files', 'Browser'))
+    param($Findings = @(), $Earlier = $null, [string[]]$Parts = @('Files', 'Browser'), [int]$Days = 0)
     foreach ($f in $Findings) { $f | Add-Member -NotePropertyMembers @{ Fresh = $false; Told = $false } -Force }
     if (-not $Earlier) { return }
     $before = if ($Earlier.PSObject.Properties['Parts']) { @($Earlier.Parts) } else { @('Files', 'Browser') }
     $of = @{ Files = 'Hiding', 'Files', 'Download', 'New files', 'Snooping'; Browser = @('Browser') }
     $apart = @('Not checked', 'Keep out') + @(foreach ($p in $of.Keys) { if (($before -contains $p) -ne ($Parts -contains $p)) { $of[$p] } })
-    $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category) { 'Info' } else { $f.Severity }) } }
+    $scan = [pscustomobject]@{ Time = Get-Date; Days = $Days; Parts = $Parts }
+    $was = @{}; foreach ($f in @($Earlier.Findings)) { if ($f) { $was[(Get-FindingKey $f)] = $(if ($apart -contains $f.Category -or -not (Test-LookedFor $f $Earlier $scan)) { 'Info' } else { $f.Severity }) } }
     $now = @{}
     foreach ($f in $Findings) {
         $k = Get-FindingKey $f; $now[$k] = $true
-        if (-not $was.ContainsKey($k)) { $f.Fresh = $f.Severity -ne 'Info' -and $apart -notcontains $f.Category }
+        if (-not $was.ContainsKey($k)) { $f.Fresh = $f.Severity -ne 'Info' -and $apart -notcontains $f.Category -and (Test-LookedFor $f $scan $Earlier) }
         elseif (Get-Prop $f 'Past') { $f.Told = $true }
     }
     [pscustomobject]@{ Time = [datetime]$Earlier.Time; Fresh = @($Findings | Where-Object { $_.Fresh }).Count; Gone = @($was.Keys | Where-Object { $was[$_] -ne 'Info' -and -not $now[$_] }).Count }

@@ -130,7 +130,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,Version,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,Version,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Days,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -382,6 +382,13 @@ $s = @(ConvertFrom-ScreenConnectLog $script:log)
 Assert-Equal (@($s | ForEach-Object { "$($_.Kind) $($_.Who): $($_.How)" }) -join ' | ') 'Visit Pat Sample: connected until 10:13 | File Pat Sample: sent and ran HideUL_x64.exe | Command Pat Sample: ran a command (406 characters) | File : sent and ran unseen as administrator Other.msi (2 times) | Visit unnamed operator: connected' 'sessions: ScreenConnect visitors, files and commands, and no network errors'
 Assert-Equal "$($s[0].Client) $($s[0].To) $($s[1].Item) $($s[3].Client) $($s[3].To)" '00000000aaaa1111 relay.one.test:443 HideUL_x64.exe 00000000bbbb2222 ' 'sessions: which client it was, and where it reports'
 Assert-Equal @(ConvertFrom-ScreenConnectLog @()).Count 0 'sessions: an empty log'
+$put = { param($day, $item, $who, $n = 1, $how = 'sent and ran', $own = $false) [pscustomobject]@{ Kind = 'File'; Item = $item; Who = $who; Count = $n; How = "$how $item"; Own = $own; Start = [datetime]"2026-08-$day 10:00" } }
+$x = Get-InstallerNote @((& $put 12 'ScreenConnect.ClientSetup.msi' '' 8 'sent and ran unseen as administrator'), (& $put 10 'ScreenConnect.ClientSetup (4).msi' 'Pat Sample' 2), (& $put 11 'HideUL.exe' 'Pat Sample'))
+Assert-Equal "$($x.Severity): $($x.Title)" 'Medium: Visitors installed more ScreenConnect clients: ScreenConnect.ClientSetup (4).msi; ScreenConnect.ClientSetup.msi, by Pat Sample' 'installer note: who put more clients in'
+Assert-Equal ($x.Detail -match '^10 times between 2026-08-10 10:00 and 2026-08-12 10:00, partly without a name: the server may do that by itself') $true "installer note: how often, and what the server does itself ($($x.Detail))"
+$x = Get-InstallerNote @(& $put 12 'ScreenConnect.ClientSetup.msi' '')
+Assert-Equal "$($x.Severity): $($x.Title)" "Info: ScreenConnect's server ran its own installer here: ScreenConnect.ClientSetup.msi" 'installer note: a client that updates itself is no alarm'
+Assert-Equal ([bool](Get-InstallerNote @((& $put 12 'ScreenConnect.ClientSetup.msi' 'Us' 1 'sent and ran' $true), (& $put 12 'ScreenConnect.ClientSetup.msi' 'Pat' 1 'sent')))) $false 'installer note: not for the own help desk, nor for a file that was only sent'
 Assert-Equal @(ConvertFrom-ScreenConnectLog @([pscustomobject]@{ Time = $d0; Message = '' }, [pscustomobject]@{ Time = $d0; Message = 'Bob Disconnected' })).Count 0 'sessions: ScreenConnect disconnect is not a session'
 Assert-Equal (ConvertFrom-ToolConfig -Key meshagent -Text "MeshName=x`r`nMeshServer=wss://evil.test:443/agent.ashx") 'wss://evil.test:443/agent.ashx' 'controller: MeshAgent server'
 
@@ -489,6 +496,9 @@ Assert-Equal (Get-FixId 'Registry' 'HKU\S-1-5-21-1-2\x' 'v') (Get-FixId 'Registr
 Assert-Equal ((Get-FixId 'File' 'C:\a') -cne (Get-FixId 'File' 'C:\b') -and (Get-FixId 'File' 'C:\a') -cmatch '^fix:[0-9a-f]{12}$') $true 'fix id: one per item'
 Assert-Equal ((Get-FixId 'Registry' 'HKLM\Run\a' 'one') -cne (Get-FixId 'Registry' 'HKLM\Run\a' 'two')) $true 'fix id: another content is another item'
 foreach ($p in 'C:\Users\Pat\Downloads\Invitation.exe', 'C:\Users\Public\HideUL_x64.exe', 'C:\ProgramData\x\a.exe', 'C:\x.ps1', 'C:\Users\Pat\AppData\Local\Temp\a.vbs', 'D:\stuff\a.exe', 'C:\Users\Pat\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\a.lnk') { Assert-Equal (Test-FixFile $p) '' "fix file, may go: $p" }
+Assert-Equal (Test-FixFile 'C:\Users\Sample.zip' { $true }) '' 'fix file, may go: a file directly between the users'' folders'
+Assert-Equal ([bool](Test-FixFile 'C:\Users\Sample.zip' { $false })) $true 'fix file, never: a folder there, whatever it is called'
+Assert-Equal ([bool](Test-FixFile 'C:\Windows\a.zip' { $true })) $true 'fix file, never: a file of Windows stays'
 foreach ($p in 'C:\Windows\System32\cmd.exe', 'c:\windows', 'C:\Program Files\App\a.exe', 'C:\Program Files (x86)\App', 'C:\', 'C:\Users', 'C:\Users\Pat', 'C:\Users\Pat\', 'C:\Users\Pat\Downloads', 'C:\Users\Pat\AppData\Local', 'C:\ProgramData', 'C:\ProgramData\Microsoft', 'C:\Users\Pat\Downloads\..\..\..\Windows\a.exe', '\\server\share\a.exe', 'a.exe', '', 'C:\Users\Pat\*.exe', 'C:\$Recycle.Bin\a') { Assert-Equal ([bool](Test-FixFile $p)) $true "fix file, never: '$p'" }
 $svc = { param($name, $path) [pscustomobject]@{ Name = $name; PathName = $path } }
 Assert-Equal ([bool](New-ServiceFix (& $svc 'Helper' 'C:\ProgramData\h.exe'))) $true 'fix: a service of a stranger'
@@ -735,6 +745,84 @@ Assert-Equal "$($z.Kind.Category) $($z.Items.Count) $($z.Items -contains 'HideUL
 Assert-Equal "$(@(Get-ZipNames "$zd/broken.zip").Count) $(@(Get-ZipNames "$zd/missing.zip").Count) $($null -eq (Get-ZipVerdict @() $wz)) $($null -eq (Get-ZipVerdict @('site/index.html.js', 'src/app.js', 'setup.exe', 'HideUL/') $wz))" '0 0 True True' 'zip: a broken one, an empty one and normal content say nothing'
 Assert-Equal "$((Get-ZipVerdict @('mail/Invoice.pdf.exe') $wz).Kind.What)" 'Program that pretends to be a document' 'zip: a program that pretends to be a document'
 Remove-Item -LiteralPath $zd -Recurse -Force
+
+
+# 45. Several scans in one job: the later one counts when it looked back further, and what is said about a finding shows up
+$at45 = { param($min, $story, $sessions, $findings, $days) [pscustomobject]@{ Tool = 'Triage'; Time = (Get-Date).AddMinutes(-$min).ToString('o'); Verdict = 'Amber'; DryRun = $false; Targets = @(); Instances = @(); Tools = @(); Findings = @($findings); Story = @($story); Days = $days; NextStep = ''; SummaryPath = 'C:\x\r.html'
+    Sessions = @($sessions | ForEach-Object { $p = $_ -split '\|'; [pscustomobject]@{ Tool = $p[0]; Who = $p[1]; Start = $p[2]; How = ''; Kind = 'Visit' } }) } }
+$f45 = @('Tool that hides', 'Something else' | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Hiding'; Title = $_; Detail = ''; Fix = $null } })
+$one45 = & $at45 90 @('2026-12-10 09:00: short', 'b', 'c') @('ScreenConnect|Alpha|2026-12-10 09:00', 'AnyDesk|Delta|2026-12-09 09:00') $f45 7
+$two45 = & $at45 60 @('2026-12-01 08:00: longer', 'b') @('ScreenConnect|Alpha|2026-12-01 08:00', 'ScreenConnect|Alpha|2026-12-10 09:00', 'ScreenConnect|Bravo|2026-12-02 08:00') $f45[0] 30
+$three45 = & $at45 30 @('2026-12-10 09:00: later') @('ScreenConnect|Alpha|2026-12-10 09:00', 'ScreenConnect|Echo|2026-12-28 09:00') $f45[0] 7
+$s = Get-JobSummary -Results @($one45, $two45, $three45)
+Assert-Equal $s.Story[0] '2026-12-01 08:00: longer' 'report: the story comes from the scan that looked back furthest'
+Assert-Equal (@($s.Sessions | ForEach-Object { "$($_.Who) $($_.Start.Substring(5, 5)) $($_.Count)" } | Sort-Object) -join ', ') 'Alpha 12-01 2, Bravo 12-02 1, Delta 12-09 1, Echo 12-28 1' 'report: so do the visitors, plus those that came later or used another tool'
+Assert-Equal (@((Get-JobSummary -Results @($one45, $three45)).Sessions | ForEach-Object { $_.Who } | Sort-Object) -join ',') 'Alpha,Delta,Echo' 'report: a new visit after the first scan is in it'
+Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title)=$($_.State)" }) -join ', ') 'Tool that hides=Open, Something else=Gone' 'report: what a later scan no longer finds is gone'
+$html = New-JobReport -Results @($one45, $two45, $three45) -Marks @{ 'Hiding|Tool that hides' = 'done' } -Computer 'PC'
+Assert-Equal "$($html -match 'Last scan: [A-Z][a-z]+ \d+, \d+:\d\d [AP]M, 7 days back')|$($html -match 'Dealt with')|$($html -match 'Go through the')" 'True|True|False' 'report: names the last scan, and a finding that was dealt with is not open'
+Assert-Equal (Get-JobSummary -Results @($one45) -Marks @{ 'Hiding|Something else' = 'wrong' }).Findings[-1].State 'False alarm' 'report: a false alarm is called that'
+
+# A shorter scan can't say that something older is gone
+$old45 = (Get-Date).AddDays(-20).ToString('yyyy-MM-dd HH:mm'); $new45 = (Get-Date).AddDays(-3).ToString('yyyy-MM-dd HH:mm')
+$x45 = { param($cat, $title, $detail) [pscustomobject]@{ Severity = 'Medium'; Category = $cat; Title = $title; Detail = $detail; Fix = $null } }
+$all45 = @((& $x45 'Files' 'old file' "Modified $old45; SHA256 x"), (& $x45 'Files' 'new file' "Modified $new45; SHA256 x"), (& $x45 'Hiding' 'Tool, in a zip file: a.zip' "Contains x. Modified $old45; y"), (& $x45 'Startup' 'a' "Created $old45"))
+$long45 = & $at45 60 @() @() $all45 30; $short45 = & $at45 30 @() @() @() 7
+$s = Get-JobSummary -Results @($long45, $short45)
+Assert-Equal (@($s.Findings | ForEach-Object { "$($_.Title)=$($_.State)$(if ($_.Unseen) { ' unseen' })" } | Sort-Object) -join ', ') 'a=Gone, new file=Gone, old file=Open unseen, Tool, in a zip file: a.zip=Open unseen' 'gone: only what the later scan could have seen'
+$s = Get-JobSummary -Results @($long45, (& $at45 30 @() @() @() 30))
+Assert-Equal @($s.Findings | Where-Object { $_.State -eq 'Gone' -and -not $_.Here }).Count 4 'gone: all of it, when the later scan looked back as far'
+$short45 | Add-Member Parts @('Browser') -Force; $long45 | Add-Member Parts @('Files', 'Browser') -Force
+Assert-Equal @((Get-JobSummary -Results @($long45, $short45)).Findings | Where-Object { $_.Unseen }).Count 3 'gone: not what a scan without the file search left out'
+$short45.Parts = @('Files', 'Browser')
+$c45 = Compare-WithEarlierScan -Findings $all45 -Earlier $short45 -Days 30
+Assert-Equal "$($c45.Fresh) $(@($all45 | Where-Object { $_.Fresh } | ForEach-Object { $_.Title }) -join ',')" '2 new file,a' 'compare: older files are not new just because this scan looked back further'
+Assert-Equal (Compare-WithEarlierScan -Findings @() -Earlier $long45 -Days 7).Gone 2 'compare: nor gone because it looked back less'
+
+# 44. The improvement file: nothing in it may come from the PC
+Import-Module (Join-Path $root 'lib/RMMToolkit.JobFile.psm1') -Force -DisableNameChecking; Import-Module (Join-Path $root 'lib/RMMToolkit.Improve.psm1') -Force -DisableNameChecking
+$own44 = Get-OwnTexts $root
+Assert-Equal (Get-OwnText 'ScreenConnect folder without a client that uses it: C:\Users\Zebra Quagga\x' $own44) 'ScreenConnect folder without a client that uses it: *' 'improvement: the sentence stays, the path goes'
+Assert-Equal (Get-OwnText 'Folder: C:\Users\Zebra Quagga' $own44) 'Folder: *' 'improvement: what kind of thing it is stays'
+Assert-Equal "$(Get-OwnText 'Zebra Quagga' $own44)$(Get-OwnText 'zebra@quagga.example, 10.1.2.3; \\QUAGGA-PC\c$' $own44)$(Get-OwnText 'Folder' $own44)" '***' 'improvement: everything else goes, single words as well'
+Assert-Equal (Get-OwnText 'running now, runs from a folder any program can write to, zebra' $own44 -Words) 'running now, runs from a folder any program can write to, *' 'improvement: a list is looked up piece by piece'
+Assert-Equal ((Get-ErrorCodes 'Zebra 12345: error 0x80070005 on 10.1.2.3, exit code 1603') -join ' ') '0x80070005 1603' 'improvement: only the codes of an error'
+
+$d44 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-44-$([guid]::NewGuid().ToString('N'))"; $kit44 = Join-Path $d44 'kit'; $o44 = Join-Path $d44 'out'
+[void][IO.Directory]::CreateDirectory("$kit44/config"); foreach ($x in 'rmm-signatures.json', 'ioc-watchlist.json', 'lolrmm-catalog.json') { Copy-Item (Join-Path $root "config/$x") "$kit44/config" }; Copy-Item (Join-Path $root '*.ps1') $kit44; Copy-Item (Join-Path $root 'lib') $kit44 -Recurse
+$sum44 = 'AB' * 32; $now44 = (Get-Date).Date.AddHours(12)
+$run44 = { param($name, $min, $tool, $verdict, $dry, $targets, $findings, $more = @{})
+    $f = "$o44/ZEBRAPC_$($name)_$($now44.AddMinutes(-$min - 1).ToString('yyyyMMdd-HHmmss'))"; [void][IO.Directory]::CreateDirectory($f)
+    $r = [ordered]@{ Tool = $tool; Computer = $env:COMPUTERNAME; Time = $now44.AddMinutes(-$min).ToString('o'); Version = '2.8.0'; ExitCode = 1; Verdict = $verdict; DryRun = $dry; Targets = @($targets); Instances = @(); Tools = @(); Findings = @($findings); About = 'Quagga Book 5, Windows 11, Zebra'; SummaryPath = 'C:\Users\Zebra\x' }
+    foreach ($k in $more.Keys) { $r[$k] = $more[$k] }
+    [pscustomobject]$r | ConvertTo-Json -Depth 5 | Set-Content "$f/result.json" -Encoding UTF8; $f }
+$f44 = { param($sev, $cat, $title, $detail = '', $fix = $null) [pscustomobject]@{ Severity = $sev; Category = $cat; Title = $title; Detail = $detail; Fix = $fix } }
+$find44 = @((& $f44 'High' 'Hiding' 'Tool that hides programs from the uninstall list: C:\Users\Zebra\HideUL.exe' "Created x; SHA256 $sum44. y" ([pscustomobject]@{ Id = 'fix:0123456789ab'; Kind = 'File'; Target = 'C:\Users\Zebra\HideUL.exe' })),
+    (& $f44 'Medium' 'Files' 'New program or archive directly in Downloads: Quagga tax 2026.exe' "Modified x; SHA256 $('CD' * 32)"), (& $f44 'High' 'Zebra Quagga' 'Zebra Quagga'))
+$a44 = & $run44 'triage' 60 'Triage' 'Red' $false @() $find44 @{ Instances = @([pscustomobject]@{ Id = '00aa11bb22cc33dd'; CallbackHost = 'relay.quagga.example'; SessionType = 'Access'; Trusted = $false }); Tools = @([pscustomobject]@{ Key = 'anydesk'; Severity = 'High'; Why = 'running now'; Trusted = $false; Removable = $true; Running = $true }, [pscustomobject]@{ Key = 'zebra'; Severity = 'zebra'; Why = 'Quagga'; Trusted = $false; Removable = $false; Running = $false }) }
+"2026-01-02 03:04:05 [WARN  ] The file C:\Users\Zebra\a.txt of Quagga is gone`r`n2026-01-02 03:04:05 [INFO  ] User Zebra`r`n2026-01-02 03:04:05 [ERROR ] Config error: Zebra 0x80070005 Fix the config files. Nothing was changed." | Set-Content "$a44/technician-log.txt" -Encoding UTF8
+$b44 = & $run44 'sc-cleanup' 50 'Cleanup' 'Red' $false @('sc:00aa11bb22cc33dd', 'sc:*') @()
+@([pscustomobject]@{ Time = 'x'; Step = 'Service'; Target = 'ScreenConnect Client (00aa11bb22cc33dd)'; Result = 'Removed'; Code = '' }, [pscustomobject]@{ Time = 'x'; Step = 'Folder'; Target = 'C:\Users\Zebra'; Result = 'FAILED: Zugriff auf Quagga verweigert'; Code = 'UnauthorizedAccessException 0x80070005' }, [pscustomobject]@{ Time = 'x'; Step = 'Zebra'; Target = 'Quagga'; Result = 'Zebra'; Code = 'Quagga' }) | Export-Csv "$b44/actions.csv" -NoTypeInformation -Encoding UTF8
+[void](& $run44 'sc-verify' 40 'Verify' 'Red' $false @('sc:*') @((& $f44 'High' 'Remaining' 'Folder: C:\Users\Zebra\ScreenConnect Client (00aa11bb22cc33dd)')))
+Set-FindingMark -OutputRoot $o44 -Finding "Files|$($find44[1].Title)" -Mark wrong
+# As the scripts do it: only a few modules are loaded, the function brings the others along
+$ps = [powershell]::Create(); [void]$ps.AddScript('param($Common, $Out) Import-Module $Common -DisableNameChecking; Update-ImprovementFile -OutputRoot $Out 6>&1 | Out-String').AddArgument("$kit44/lib/RMMToolkit.Common.psm1").AddArgument($o44)
+$out44 = "$($ps.Invoke()) $($ps.Streams.Error) $($ps.Streams.Information)"; $ps.Dispose()
+Assert-Equal "$(@(Get-ChildItem "$kit44/improvement" -Filter *.txt -ErrorAction SilentlyContinue).Count) $($out44 -match 'could not be written')" '1 False' "improvement: written by a script that loaded only its own modules"
+$p44 = Save-ImprovementFile -OutputRoot $o44 -ToolkitRoot $kit44; $t44 = [IO.File]::ReadAllText($p44); $j44 = $t44 | ConvertFrom-Json
+Assert-Equal ([regex]::Matches($t44, "(?i)zebra|quagga|00aa11bb|10\.1\.|Users|0123456789ab$(if ($env:COMPUTERNAME) { "|$([regex]::Escape($env:COMPUTERNAME))" })").Count) 0 'improvement: no name, path, address or number of the PC in it'
+Assert-Equal "$($p44 -match 'improvement[\\/]improvement-[0-9a-f]{12}\.txt$') $((Split-Path -Parent (Split-Path -Parent $p44)) -eq $kit44)" 'True True' 'improvement: a file with a random name in the toolkit''s folder'
+Assert-Equal (@($j44.Steps | ForEach-Object { "$($_.Step)/$($_.Toolkit)/$($_.Result)/$($_.Seconds)" }) -join ' ') 'Scan/2.8.0/Red/60 Remove/2.8.0/Red/60 Verify/2.8.0/Red/60' 'improvement: what was done, with which version, how long'
+Assert-Equal (@($j44.Steps[0].Warnings | ForEach-Object { "$($_.Text) [$($_.Codes -join ',')]" }) -join ' ') '* [] Config error: * Fix the config files. Nothing was changed. [0x80070005]' 'improvement: warnings of the log without their contents'
+Assert-Equal (@($j44.Tools | ForEach-Object { "$($_.Tool)/$($_.Rating)/$($_.Why)" }) -join ' ') '*/*/* anydesk/High/running now' 'improvement: only tools that are on the public lists'
+Assert-Equal "$($j44.ScreenConnectClients[0].Server) $($j44.ScreenConnectClients[0].Removed)" 'own address True' 'improvement: ScreenConnect without its address'
+Assert-Equal (@($j44.Findings | ForEach-Object { "$($_.Category)/$($_.Text)/$($_.Marked)" } | Sort-Object { $_.Length }) -join ' ') '*/*/ Files/New program or archive directly in *: */false alarm Hiding/Tool that hides programs from the uninstall list: */' 'improvement: findings, with the ones marked as a false alarm'
+Assert-Equal (@($j44.NotDone | ForEach-Object { "$($_.Step)/$($_.Result)/$($_.Codes -join ',')" } | Sort-Object { $_.Length }) -join ' ') '*/*/ Folder/FAILED: */UnauthorizedAccessException 0x80070005' 'improvement: what failed, with the kind of error'
+Assert-Equal "$(@($j44.StillThereAfterRemoval)[0].Text) | $($j44.ProgramChecksums -join ',')" "Folder: * | $sum44" 'improvement: what was left, and the checksum of the rated program only'
+Assert-Equal ((Save-ImprovementFile -OutputRoot $o44 -ToolkitRoot $kit44) -eq $p44) $true 'improvement: one file per job'
+Set-FindingMark -OutputRoot $o44 -Finding "Files|$($find44[1].Title)"; Assert-Equal (Get-FindingMarks -OutputRoot $o44).Count 0 'improvement: a mark can be taken back'
+Assert-Equal @(Save-ImprovementFile -OutputRoot (Join-Path $d44 'none') -ToolkitRoot $kit44).Count 0 'improvement: no job, no file'
+Remove-Item $d44 -Recurse -Force
 
 # 35d. The known-bad addresses that come with the toolkit match only themselves
 Assert-Equal (@(foreach ($h in 'alfiaji.net', 'x.alfiaji.net', 'notalfiaji.net', 'alfiaji.net.example', 'jexynewtronpanl90.us', 'instance-dkrbfc-relay.screenconnect.com', 'instance-abcdef-relay.screenconnect.com', 'screenconnect.com', 'relay.example.test') { [int](Test-HostListed $h $wz.knownBadHosts) }) -join '') '110011000' 'known-bad addresses: these and nothing else'

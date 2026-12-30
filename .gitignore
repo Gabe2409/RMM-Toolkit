@@ -5,6 +5,9 @@ tasks/
 # Your own settings, saved by the window
 config/my-settings.json
 
+# Written after each job
+improvement/
+
 # Run output if someone points -OutputRoot here
 *_triage_*/
 *_sc-cleanup_*/
