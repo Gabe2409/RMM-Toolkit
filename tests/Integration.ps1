@@ -300,6 +300,25 @@ Use-Window (Join-Path $env:TEMP 'rmmtk-ui') {
     Check ((& $text 'TxtTitle') -eq 'Scanning' -and (& $text 'TxtBusy') -match '\(\d+ s\)') 'window: shows progress while scanning'
     Check ((& $wait 'remote access found' 120) -match 'Unwanted') 'window: scan leads to the review step'
 }
+# TEMPORARY: repeat only this moment and log every reading
+foreach ($round in 1..7) {
+    $had = @(Get-ChildItem $outRoot -Directory | ForEach-Object { $_.Name })
+    Use-Window $outRoot {
+        $raw = { param($name) $e = $win.Find('id', $name); if ($e) { "'$($e.Name)'" } else { 'NOT FOUND' } }
+        Write-Host "ROUND $round before: $(& $raw 'BtnMain')"
+        & $click 'BtnAlso'; $w = [Diagnostics.Stopwatch]::StartNew(); $last = ''; $end = 0; $reads = 0
+        while ($w.ElapsedMilliseconds -lt 180000 -and (-not $end -or $w.ElapsedMilliseconds -lt $end)) {
+            $now = "shown=$(& $raw 'TxtShown') button=$(& $raw 'BtnMain')"; $reads++
+            if (-not $end -and $now -match 'Preview') { $end = $w.ElapsedMilliseconds + 5000; $reads = 1 }
+            if ($now -ne $last) { Write-Host "ROUND $round $($w.ElapsedMilliseconds) ms (read $reads): $now"; $last = $now }
+            if (-not $end) { Start-Sleep -Milliseconds 40 }
+        }
+        Write-Host "ROUND $round done, $reads reads in the last 5 s"
+    }
+    Get-ChildItem $outRoot -Directory | Where-Object { $had -notcontains $_.Name } | Remove-Item -Recurse -Force
+}
+exit 0
+
 Use-Window $outRoot {
     $block = [bool]$win.Find('id', 'ChkBlock'); $n = 5 + $ticked.Count + $(if ($block) { @($t.Result.Blockable | Where-Object { $_.Here -and $_.Auto }).Count } else { 0 })
     Check ((& $text 'BtnMain') -eq "Clean this PC ($n items)") "window: ticks both ScreenConnect clients and the leftovers of a third, MeshAgent, AnyDesk and $($ticked.Count) finding(s) ($(& $text 'BtnMain'))"
