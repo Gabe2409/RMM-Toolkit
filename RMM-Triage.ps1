@@ -325,8 +325,11 @@ if ($theirs) {
     $hosts = @($theirs | ForEach-Object { $_.Hosts } | Select-Object -Unique)
     Add-Finding $(if (@($theirs | Where-Object { $_.Severity -eq 'High' })) { 'High' } else { 'Medium' }) 'Sessions' "Visitors ran $(if ($theirs.Count -eq 1) { 'a script' } else { "$($theirs.Count) scripts" }) through ScreenConnect: $(Format-Few ($theirs | ForEach-Object { $_.Headline }) 2)" "$((($theirs | Select-Object -First 10) | ForEach-Object { "$($_.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($_.Who) { " by $($_.Who)" })" }) -join '; ').$(if ($hosts) { " It talks to: $(Format-Few $hosts 6)." }) The whole text is in commands.txt: check what it changed." 'ScreenConnect' -Past
 }
-foreach ($x in ($scripts | Where-Object { -not $_.Visitor })) {
-    Add-Finding $x.Severity 'Script' "PowerShell ran something it fetched from the internet, $($x.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($x.Count -gt 1) { " and $($x.Count - 1) more time$(if ($x.Count -gt 2) { 's' })" })$(if ($x.User) { " on $($x.User)'s account" }): $($x.Headline)" "$(if ($x.Path) { "Script: $($x.Path). " })$(if ($x.Hosts) { "It talks to: $(Format-Few $x.Hosts 6). " })Installers do this too. The whole text is in commands.txt." -Past
+# One entry a day: a managed PC can have many of these
+foreach ($g in ($scripts | Where-Object { -not $_.Visitor } | Group-Object { "$($_.Severity)|$($_.Time.Date)" })) {
+    $first = $g.Group[0]; $times = ($g.Group | Measure-Object Count -Sum).Sum; $hosts = @($g.Group | ForEach-Object { $_.Hosts } | Select-Object -Unique)
+    $who = @($g.Group | ForEach-Object { $_.User } | Where-Object { $_ } | Select-Object -Unique); $files = @($g.Group | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -Unique)
+    Add-Finding $first.Severity 'Script' "PowerShell ran something it fetched from the internet, $($first.Time.ToString('yyyy-MM-dd HH:mm'))$(if ($times -gt 1) { " and $($times - 1) more time$(if ($times -gt 2) { 's' })" }): $(Format-Few ($g.Group | ForEach-Object { $_.Headline }) 2)" "$(if ($who) { "Account: $(Format-Few $who 3). " })$(if ($files) { "Script: $(Format-Few $files 3). " })$(if ($hosts) { "It talks to: $(Format-Few $hosts 6). " })Installers do this too. The whole text is in commands.txt." -Past
 }
 foreach ($g in ($d['Events'] | Where-Object { $_ -and $_.Source -eq 'Log emptied' } | Sort-Object Time | Group-Object { "$($_.User)|$($_.Time.Date)" })) {
     $logs = @($g.Group | ForEach-Object { $_.Message } | Select-Object -Unique | Sort-Object { $_ -notin 'Security', 'System', 'Application' }, { $_ })

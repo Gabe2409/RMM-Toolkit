@@ -617,9 +617,10 @@ function Get-LeftScripts {
 }
 
 function Expand-HiddenCommand([string]$Text) {
-    # Pure. What stands behind "powershell -enc ..." in readable form, or nothing
-    foreach ($m in [regex]::Matches($Text, '(?i)\s-e(?:nc?|ncodedcommand)?\s+["'']?([A-Za-z0-9+/]{16,}={0,2})')) {
-        try { $t = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($m.Groups[1].Value)); if ($t -match '^[\x09\x0A\x0D\x20-\x7E]+$') { $t } } catch { }
+    # Pure. What stands behind "powershell -enc ..." in readable form, or nothing. PowerShell takes the switch
+    # in any length and with other dashes; a few foreign letters are fine, anything else isn't text.
+    foreach ($m in [regex]::Matches($Text, '(?i)\s[-/\u2013-\u2015]e(?:c|n[a-z]*)?\s+["'']?([A-Za-z0-9+/]{16,}={0,2})')) {
+        try { $t = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($m.Groups[1].Value)); if (($t -replace '[\x09\x0A\x0D\x20-\x7E]').Length * 10 -lt $t.Length) { $t } } catch { }
     }
 }
 
@@ -661,9 +662,9 @@ function Select-ScriptRuns {
     $seen = @{}
     foreach ($s in (@($Scripts | Where-Object { $_ -and "$($_.Text)".Trim() }) | Sort-Object Time)) {
         $visitor = $s.Path -match $script:VisitorFolder
-        $key = if ($visitor) { $s.Path.ToLowerInvariant() } else { ($s.Text -replace '\s+', ' ').Trim() }
-        if ($seen[$key]) { $seen[$key].Count += [int](-not $visitor); if (-not $seen[$key].User) { $seen[$key].User = $s.User }; continue }
         $plain = @(Expand-HiddenCommand $s.Text) -join "`r`n"; $all = "$($s.Text)`r`n$plain"
+        $key = if ($visitor) { $s.Path.ToLowerInvariant() } else { ($(if ($plain) { $plain } else { $s.Text }) -replace '\s+', ' ').Trim() }
+        if ($seen[$key]) { $seen[$key].Count += [int](-not $visitor); if (-not $seen[$key].User) { $seen[$key].User = $s.User }; continue }
         # An encoded command line is judged by what it says; companies' own tools use them too
         $sev = Get-ScriptRating -Text $(if ($plain -and -not $visitor) { $plain } else { $all }) -Visitor $visitor -Patterns $Patterns -RunPatterns $RunPatterns -LurePatterns $LurePatterns -BadHosts $BadHosts
         if (-not $sev) { continue }
