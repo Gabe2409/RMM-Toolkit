@@ -65,14 +65,13 @@ jobs:
   false-alarms:
     name: false-alarms-${{ matrix.set }}
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - { set: browsers, packages: 'googlechrome,firefox,brave,vivaldi,opera,zoom,slack,discord,webex' }
           - { set: files, packages: 'dropbox,googledrive,7zip,winrar,notepadplusplus,everything,teracopy,syncthing' }
-          - { set: idle, packages: 'dropbox,googledrive,7zip,winrar,notepadplusplus,everything,teracopy,syncthing', more: '-Idle 12' }
           - { set: office, packages: 'adobereader,libreoffice-fresh,thunderbird,microsoft-teams-new-bootstrapper,sumatrapdf.install' }
           - { set: media, packages: 'vlc,spotify,itunes,obs-studio,audacity,gimp,handbrake,k-litecodecpackfull' }
           - { set: admin, packages: 'putty,winscp,filezilla,mremoteng,rdcman,rdm,mobaxterm,wireshark,sysinternals,advanced-ip-scanner' }
@@ -85,6 +84,6 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - name: Install everyday software, scan, preview
-        if: ${{ (!inputs.only && !matrix.more) || inputs.only == matrix.set }}
+        if: ${{ !inputs.only || inputs.only == matrix.set }}
         shell: powershell
-        run: ./tests/Run-Guarded.ps1 FalseAlarms.ps1 -Packages '${{ matrix.packages }}' ${{ matrix.more }}
+        run: ./tests/Run-Guarded.ps1 FalseAlarms.ps1 -Packages '${{ matrix.packages }}'

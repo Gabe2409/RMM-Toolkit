@@ -6,10 +6,8 @@
     tool it knows would not touch a single thing.
 .PARAMETER Packages
     Chocolatey package names, separated by commas. What can't be installed is skipped.
-.PARAMETER Idle
-    Doesn't start the toolkit at all, only waits this many minutes and says what the software changed by itself.
 #>
-param([Parameter(Mandatory)][string]$Packages, [int]$Idle)
+param([Parameter(Mandatory)][string]$Packages)
 . (Join-Path $PSScriptRoot 'PcState.ps1')
 
 $ok = @()
@@ -59,16 +57,13 @@ if ($Packages -match 'chrome') {
     }
     foreach ($b in 'Chrome', 'Edge', 'Brave', 'Vivaldi', 'Opera', 'Firefox') { if (-not $opened.Contains($b)) { Write-Host "  not opened: $b" } }
 }
-$before = Get-PcState
-if ($Idle) {
-    $clock = [Diagnostics.Stopwatch]::StartNew(); $was = @(Get-Service | ForEach-Object { $_.Name })
-    while ($clock.Elapsed.TotalMinutes -lt $Idle) {
-        Start-Sleep 10; $now = @(Get-Service | ForEach-Object { $_.Name })
-        $was | Where-Object { $now -notcontains $_ } | ForEach-Object { Write-Host "  $(Get-Date -Format 'HH:mm:ss'), after $([int]$clock.Elapsed.TotalSeconds) s: service $_ is gone" }; $was = $now
-    }
-    Compare-State (Get-PcState) $before | ForEach-Object { Write-Host "  GONE WITHOUT THE TOOLKIT $_" }
-    Write-Host 'SKIP  the toolkit was not started'; exit 0
+# Dropbox takes out its own updater 9 to 10 minutes after the installation, also when the toolkit is never started. Not during the test, please
+if ($ok -contains 'dropbox') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalMinutes -lt 12 -and (Get-Service dbupdate, dbupdatem -ErrorAction SilentlyContinue)) { Start-Sleep 10 }
+    Write-Host "Waited $([int]$clock.Elapsed.TotalSeconds) s for Dropbox to finish"; Start-Sleep 20
 }
+$before = Get-PcState
 
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser'
 $t.Text | Where-Object { $_ -match 'Read in|Looked through|Done in|FullyQualifiedErrorId' } | ForEach-Object { Write-Host "  $_" }
