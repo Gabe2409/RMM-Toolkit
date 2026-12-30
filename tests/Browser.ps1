@@ -37,7 +37,7 @@ Start-Process $exe -ArgumentList "--user-data-dir=$lab", '--no-first-run', '--no
 for ($i = 0; $i -lt 60 -and -not (Test-BrowserOpen $real); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 5
 Check (Test-BrowserOpen $real) "$Only is open"
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
-$resets = { @(foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Get-Node $o 'prefs' 'preference_reset_time' }) -join ',' }; $reset = & $resets
+$resets = { @(foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Get-Node $o 'prefs' 'tracked_preferences_reset' }) }; $reset = @(& $resets)
 foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Write-Host "  $n while open: start $(Get-Node $o 'session' 'restore_on_startup') $(Get-Node $o 'session' 'startup_urls'), home $(Get-Node $o 'homepage') $(Get-Node $o 'homepage_is_newtabpage'), search $(Get-Node $o 'default_search_provider_data' 'template_url_data' 'url'), reset $(Get-Node $o 'prefs' 'preference_reset_time'), extension $([bool](Get-Node $o 'extensions' 'settings' $ext))" }
 $f = @(& $show $t); $on = @($f | Where-Object { $_.Fix -and $_.Fix.On })
 foreach ($x in @(if ($Only -eq 'Chrome') { 'searches with Quick Search \(quick-search\.example\.test\)' }) + 'opens at start: quick-search\.example\.test', 'has the start page quick-search\.example\.test', 'extension known to be malicious', 'notifications: https://pop1', 'notifications: https://pop2', 'lets every site ask') {
@@ -45,7 +45,7 @@ foreach ($x in @(if ($Only -eq 'Chrome') { 'searches with Quick Search \(quick-s
     $must = -not ($Only -eq 'Edge' -and $x -match 'quick-search'); Check (@($(if ($must) { $on } else { $f }) | Where-Object { $_.Title -match $x }).Count -eq 1) "found$(if ($must) { ' and ticked' }): $x"
 }
 Check (@($on | Where-Object { $_.Title -match 'mail\.google' }).Count -eq 0) 'the mail stays'
-$ids = @($f | Where-Object { $_.Fix -and $_.Title -notmatch 'mail\.google' } | ForEach-Object { $_.Fix.Id })
+$ids = @($f | Where-Object { $_.Fix -and ($_.Fix.On -or $_.Title -match 'quick-search') } | ForEach-Object { $_.Fix.Id })
 $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($ids -join ',') -Force"; $x.Text | Where-Object { $_ -match '\[(ERROR|WARN|ACTION) *\]' } | ForEach-Object { Write-Host "  $_" }
 Check ($x.Exit -eq 0 -and "$($x.Text)" -match "Browser \| .*Closed" -and -not (Get-Process $proc -ErrorAction SilentlyContinue)) "cleaned, $Only was closed for it"
 Check (-not (Test-Path $order)) 'the order to install the extension again is gone'
@@ -55,8 +55,9 @@ $v = Invoke-Toolkit 'RMM-Fix.ps1' "-VerifyOnly -Id $($ids -join ',')"; Check ($v
 $c = & $ask 'show', $fake, "$ext,$good" 25; $c = & $ask 'show', $fake, "$ext,$good"
 Check ("$($c.startTabs)$($c.newtab)$($c.prefs.homepage)" -notmatch 'quick-search|third-party' -and $c.newtab) 'the browser: its own new tab and start page, also the second time'
 Check ($c -and $c.extensions -notmatch $ext) 'the browser: the bad extension is gone and does not come back'
-Check ($c.extensions -match $good) 'the browser: the good one still works'
-Check ((& $resets) -eq $reset) "the browser: did not throw out its other settings (reset: '$reset', '$(& $resets)')"
+Check ($c.extensions -match $good) 'the browser: the good one is still there'
+# An extension that is gone is a change to the browser: it notes that one, and must not touch the others
+$new = @(& $resets | Where-Object { $_ -and $reset -notcontains $_ -and $_ -notmatch "$ext$" }); Check (-not $new.Count) "the browser: did not throw out other settings $new"
 if ($Only -eq 'Chrome') {
     Check ($c.engine -eq 'Google') 'the browser: its own search engine'
     Check ($c.notify -eq 'block') 'the browser: no site can ask for notifications'

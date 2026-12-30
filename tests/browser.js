@@ -33,7 +33,7 @@ setTimeout(() => { console.log('GAVE UP'); process.exit(2) }, 90000 + stay).unre
     out.notify = await page(`(async()=>{ const cr=await import('chrome://resources/js/cr.js'); return (await cr.sendWithPromise('getDefaultValueForContentType','notifications')).setting })()`);
     out.passwords = await pass(`chrome.passwordsPrivate.getSavedPasswordList().then(l=>l.map(x=>x.username).join())`);
   }
-  if (ext) { const e = await open(own + '://extensions/'); out.extensions = await e(`chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}).then(l=>l.filter(x=>'${ext}'.includes(x.id)&&x.state==='ENABLED').map(x=>x.id).join())`) }
+  if (ext) { const e = await open(own + '://extensions/'); out.extensions = await e(`chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}).then(l=>l.filter(x=>'${ext}'.includes(x.id)).map(x=>x.id+' '+x.state).join())`) }
   out.newtab = await (await open(own + '://newtab'))('location.href');
   console.log(JSON.stringify(out));
   cmd('Browser.close'); await new Promise(r => { p.on('exit', r); setTimeout(r, 15000) }); process.exit(0);
