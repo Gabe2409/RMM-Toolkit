@@ -204,17 +204,18 @@ jobs:
   # What real browsers do with a hijack that the toolkit takes out of a profile
   browser:
     if: ${{ !inputs.only || inputs.only == 'browser' }}
-    name: browser (${{ matrix.os }})
+    name: browser (${{ matrix.browser }}, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-2022]
+        browser: [Chrome, Edge]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
       RMMTK_THROWAWAY_PC: 'yes'
     steps:
       - uses: actions/checkout@v4
       - name: Hijack, clean, open again
         shell: powershell
-        run: ./tests/Browser.ps1
+        run: ./tests/Browser.ps1 -Only ${{ matrix.browser }}

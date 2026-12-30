@@ -131,6 +131,7 @@ if (-not $targets.Count) {
     exit 14
 }
 $names = ($targets | ForEach-Object { $vendors[$_].name }) -join ', '
+$wayIn = [bool]@($targets | Where-Object { Test-WayIn $_ }); $off = if ($wayIn) { ' while still offline' } else { '' }      # adware is removed online
 
 function Get-Left($Found, $Known = @()) {
     # One line per thing that is still there. $Known: the tools as they were before, so their own folders are still recognised.
@@ -153,7 +154,7 @@ if ($VerifyOnly) {
     $bad = [bool]($rem -or $gap)
     Write-ToolkitResult -Folder $out -Tool Verify -ExitCode ([int]$bad) -Verdict $(if ($rem) { 'Red' } elseif ($gap) { 'Amber' } else { 'Green' }) -Targets $targets `
         -Findings (@($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($gap | ForEach-Object { [pscustomobject]@{ Severity = 'Medium'; Category = 'Not checked'; Title = "Could not read: $_" } })) `
-        -NextStep $(if ($rem) { 'Items remain: run the removal again while offline, reboot, then verify.' } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { "Clean: $names gone. Scan once more, then reconnect the network." }) `
+        -NextStep $(if ($rem) { "Items remain: run the removal again$(if ($wayIn) { ' while offline' }), reboot, then verify." } elseif ($gap) { 'Part of the check failed. Reboot and verify again.' } else { "Clean: $names gone. Scan once more$(if ($wayIn) { ', then reconnect the network' })." }) `
         -NextAction $(if ($rem) { 'Cleanup' } elseif ($gap) { 'Verify' } else { 'Triage' }) -SummaryPath (Join-Path $out 'verification.txt')
     Update-ImprovementFile -OutputRoot $OutputRoot
     exit ([int]$bad)
@@ -257,16 +258,16 @@ $sum = @("REMOTE TOOL CLEANUP - SUMMARY$(if ($DryRun) { ' (PREVIEW, NOTHING WAS 
     "Computer name : $env:COMPUTERNAME", "Technician    : $env:USERDOMAIN\$env:USERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Tools         : $names", '')
 foreach ($t in $todo) { $sum += @("$($t.Name)", "  Installed on : $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd HH:mm') } else { 'unknown' })", "  Reports to   : $(if ($t.Controller) { $t.Controller } else { 'not recorded' })", "  Made by      : $($t.Signer)") }
 $sum += @('', $(if ($DryRun) { 'Would do:' } else { 'Done:' })) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { if ($DryRun) { "  $($_.Result): $($_.Target)" } else { "  [$($_.Step)] $($_.Target) - $($_.Result)" } })
-if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @($wait | ForEach-Object { "  $_ (in use now, goes at the restart)" }) + @('', 'Next: reboot while still offline, then verify.') }
+if (-not $DryRun) { $sum += @('', "Verification: $(if ($rem) { 'ITEMS REMAIN' } else { 'PASS' })") + @($rem | ForEach-Object { "  $_" }) + @($wait | ForEach-Object { "  $_ (in use now, goes at the restart)" }) + @('', "Next: $(if ($wayIn -or $wait) { "reboot$off, then " })verify.") }
 $sum | Set-Content (Join-Path $out 'cleanup-summary.txt') -Encoding UTF8
 Write-Host ''; $sum | ForEach-Object { Write-Host $_ }
 
 $rows = if ($DryRun) { @($actions | Where-Object { $_.Step -eq 'Preview' } | ForEach-Object { [pscustomobject]@{ Severity = 'Info'; Category = 'Will do'; Title = "$($_.Result): $($_.Target)" } }) + @($actions | Where-Object { $_.Result -match '^(not run|left alone)' } | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'Note'; Title = "$($_.Target): $($_.Result)" } }) }
         else { @($rem | ForEach-Object { [pscustomobject]@{ Severity = 'High'; Category = 'Remaining'; Title = $_ } }) + @($wait | ForEach-Object { [pscustomobject]@{ Severity = 'Low'; Category = 'At restart'; Title = $_ } }) + @($actions | Where-Object { $_.Step -ne 'Evidence' } | ForEach-Object { [pscustomobject]@{ Severity = $(if ($_.Result -match 'FAILED') { 'Medium' } else { 'Info' }); Category = 'Done'; Title = "$($_.Target): $($_.Result)" } }) }
-$next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names. Disconnect the network, then remove.", 'Cleanup' }
-        elseif ($rem) { "Not removed: $(Format-Few $rem). Restart while still offline, then verify.", 'Verify' }
-        elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot while still offline, then verify.", 'Verify' }
-        else { 'Removed. Reboot while still offline, then verify.', 'Verify' }
+$next = if ($DryRun) { "Preview ready: $(@($actions | Where-Object { $_.Step -eq 'Preview' }).Count) steps for $names.$(if ($wayIn) { ' Disconnect the network, then remove.' })", 'Cleanup' }
+        elseif ($rem) { "Not removed: $(Format-Few $rem). Restart$off, then verify.", 'Verify' }
+        elseif ($wait) { "Removed. $($wait.Count) item$(if ($wait.Count -ne 1) { 's' }) in use will be deleted while Windows restarts. Reboot$off, then verify.", 'Verify' }
+        else { "Removed. $(if ($wayIn) { 'Reboot while still offline, then verify.' } else { 'Verify it.' })", 'Verify' }
 $code = [int]($rem.Count -gt 0 -and -not $DryRun)
 Write-ToolkitResult -Folder $out -Tool Cleanup -ExitCode $code -Verdict $(if ($DryRun) { 'Amber' } elseif ($rem) { 'Red' } elseif ($wait) { 'Amber' } else { 'Green' }) -DryRun $DryRun -Targets $targets `
     -Findings $rows -NextStep $next[0] -NextAction $next[1] -SummaryPath (Join-Path $out 'cleanup-summary.txt')

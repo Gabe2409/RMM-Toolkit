@@ -255,14 +255,14 @@ $safe = @($d['SafeMode'])
 $scTool = $found | Where-Object { $_.Key -eq 'screenconnect' } | Select-Object -First 1
 $others = @($found | Where-Object { $_.Key -ne 'screenconnect' })
 foreach ($t in $others) { $key = $t.Key; $t.ViewerOnly = Test-ViewerOnly $t ($cfg.Index.Vendors | Where-Object { $_.key -eq $key } | Select-Object -First 1); $t.Controller = Get-ToolController $t; $t.SafeMode = @($t.Services | Where-Object { $safe -contains $_.Name }).Count -gt 0 }
-$newcomers = @($others | Where-Object { ($_.Running -or $_.Installed) -and -not $_.Trusted -and $_.InstalledOn -and $_.InstalledOn -ge $since.Date }).Count + $(if ($scArrived -and $scArrived -ge $since) { 1 } else { 0 })
+$newcomers = @($others | Where-Object { $_.Kind -ne 'adware' -and ($_.Running -or $_.Installed) -and -not $_.Trusted -and $_.InstalledOn -and $_.InstalledOn -ge $since.Date }).Count + $(if ($scArrived -and $scArrived -ge $since) { 1 } else { 0 })
 
 $toolRows = [System.Collections.Generic.List[object]]::new()
 foreach ($t in $others) {
     $r = Get-ToolRating -Tool $t -Since $since -KnownBadHosts @($wl.knownBadHosts) -Company ($newcomers -ge 2)
     $items = @(Get-ToolRemains $t)
     $more = @($(if ($t.Controller) { "reports to $($t.Controller)" }), $(if ($t.Signer) { "made by $($t.Signer)" }), $(if ($t.Note) { $t.Note }), ($items -join '; ')) | Where-Object { $_ }
-    Add-Finding $r.Severity 'Remote tool' "$($t.Name): $($r.Why)" ($more -join '. ') $t.Name
+    Add-Finding $r.Severity $(if ($t.Kind -eq 'adware') { 'Adware' } else { 'Remote tool' }) "$($t.Name): $($r.Why)" ($more -join '. ') $t.Name
     $toolRows.Add([pscustomobject][ordered]@{ Key = $t.Key; Name = $t.Name; Kind = $t.Kind; Severity = $r.Severity; Why = $r.Why; Removable = $t.Removable; Trusted = $t.Trusted; Running = $t.Running
         Live = @($t.Connections | Where-Object { $_.State -eq 'Established' }).Count; InstalledOn = $(if ($t.InstalledOn) { $t.InstalledOn.ToString('yyyy-MM-dd') } else { '' }); Controller = $t.Controller; Signer = $t.Signer; Note = $t.Note; Items = $items })
 }
@@ -569,12 +569,12 @@ $sorted | Select-Object Severity, Category, Vendor, Title, Detail, @{ n = 'FixId
 
 # What happened, in order. The event log knows the minute a tool's service was added; its entry in the program list only the day.
 $arrivals = @(foreach ($i in $scInstances) {
-    if ($here[(Get-InstanceKey $i)]) { [pscustomobject]@{ Name = 'ScreenConnect'; Time = $here[(Get-InstanceKey $i)]; Bad = -not (Test-HostListed $i.CallbackHost $trustedHosts -Trusted); To = [string]$i.CallbackHost } }
+    if ($here[(Get-InstanceKey $i)]) { [pscustomobject]@{ Name = 'ScreenConnect'; Time = $here[(Get-InstanceKey $i)]; Bad = -not (Test-HostListed $i.CallbackHost $trustedHosts -Trusted); Adware = $false; To = [string]$i.CallbackHost } }
 }) + @(foreach ($t in $others) {
     if (-not $t.InstalledOn -or -not ($t.Running -or $t.Installed)) { continue }
     $names = @($t.Services | ForEach-Object { $_.Name }); $day = $t.InstalledOn.Date
     $added = @($d['Events'] | Where-Object { $_.Id -eq 7045 -and $names -contains $_.Values[0] -and [Math]::Abs(($_.Time.Date - $day).TotalDays) -le 1 } | Sort-Object Time)[0]
-    $key = $t.Key; [pscustomobject]@{ Name = $t.Name; Time = $(if ($added) { $added.Time } else { $t.InstalledOn }); Bad = [bool]@($toolRows | Where-Object { $_.Key -eq $key -and $_.Severity -eq 'High' }).Count; To = [string]$t.Controller }
+    $key = $t.Key; [pscustomobject]@{ Name = $t.Name; Time = $(if ($added) { $added.Time } else { $t.InstalledOn }); Bad = [bool]@($toolRows | Where-Object { $_.Key -eq $key -and $_.Severity -eq 'High' }).Count; Adware = $t.Kind -eq 'adware'; To = [string]$t.Controller }
 })
 $ownServices = @($found | ForEach-Object { $_.Services } | ForEach-Object { $_.Name })
 $timeline = @(
@@ -585,7 +585,7 @@ $timeline = @(
         New-TimelineEntry -Time $x.Start -Source $(if ($kind -and $x.How -match '^sent and ran') { 'Helper program run' } elseif ($x.Kind -eq 'File') { "$($x.Tool) file" } elseif ($x.Kind -eq 'Command') { "$($x.Tool) command" } else { "$($x.Tool) session" }) -User $x.Who -Message $x.How -Item $x.Item -Key:(-not $x.Own)
     }
     foreach ($x in $scripts) { if ($x.Visitor -and -not $x.Told) { New-TimelineEntry -Time $x.Time -Source 'ScreenConnect command' -User $x.Who -Message "ran a script: $($x.Headline)" -Item (($x.Path -split '\\')[-1]) -Key:(-not $x.Own) } elseif (-not $x.Visitor) { New-TimelineEntry -Time $x.Time -Source 'Script' -User $x.User -Message $x.Headline -Item 'PowerShell' -Key:($x.Severity -eq 'High') } }
-    foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source 'Remote tool arrived' -Message $x.Name -Key:$x.Bad } }
+    foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source $(if ($x.Adware) { 'Adware arrived' } else { 'Remote tool arrived' }) -Message $x.Name -Key:$x.Bad } }
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
     foreach ($x in $d['Management']) { if ($x -and $x.Added) { New-TimelineEntry -Time $x.Added -Source 'Device management set up' -Message $x.Server -Key:($x.Severity -in 'High', 'Medium') } }
     foreach ($x in $d['Typed']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Typed command' -User $x.User -Message "$($x.Where): $($x.Command)" -Item $x.Where -Key:($x.Severity -eq 'High') } }
@@ -604,12 +604,13 @@ $told = @($sorted | Where-Object { $_.Told -and $_.Severity -in 'High', 'Medium'
 $high = @($sorted | Where-Object { $_.Severity -eq 'High' -and -not $_.Told }); $medium = @($sorted | Where-Object { $_.Severity -eq 'Medium' -and -not $_.Told })
 $badSc = @($scInstances | Where-Object { -not (Test-HostListed $_.CallbackHost $trustedHosts -Trusted) })
 $badTools = @($toolRows | Where-Object { $_.Severity -eq 'High' })
-$askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -notlike 'sc:*' })
+$askTools = @($toolRows | Where-Object { $_.Severity -eq 'Medium' -and $_.Key -notlike 'sc:*' -and -not ($_.Kind -eq 'adware' -and $_.Pick) }); $junk = @($toolRows | Where-Object { $_.Kind -eq 'adware' -and $_.Pick })
 # Only these mean "someone could get in"; other Highs get the general wording
 $someoneIn = [bool]($badSc -or $badTools -or @($high | Where-Object { $_.Category -in 'Hiding', 'Windows remote access', 'Known attack', 'Device management' }))
 $code = if ($high) { 2 } elseif ($medium) { 1 } else { 0 }
 
 $next = if ($badSc -or $badTools) { "Someone can get into this PC through $((@($badSc | ForEach-Object { 'ScreenConnect' }) + @($badTools | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '). Check the ticked items: they will be removed.", 'DryRun' }
+        elseif ($junk) { "Unwanted software: $(($junk | ForEach-Object { $_.Name }) -join ', '). Check the ticked items: they will be removed.$(if ($askTools) { " Ask the customer about $(($askTools | ForEach-Object { $_.Name }) -join ', ')." })", 'DryRun' }
         elseif ($askTools) { "Ask the customer about $(($askTools | ForEach-Object { $_.Name }) -join ', '). Tick what they do not know, then preview the removal.", '' }
         elseif (@($toolRows | Where-Object { $_.Key -like 'sc:*' })) { 'ScreenConnect is gone but left things behind.', 'DryRun' }
         elseif (@($sorted | Where-Object { $_.Fix -and $_.Fix.On })) { 'No remote tool to remove, but some settings need fixing. Check the ticked findings.', 'DryRun' }

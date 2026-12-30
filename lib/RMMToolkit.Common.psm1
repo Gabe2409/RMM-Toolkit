@@ -154,6 +154,11 @@ function Get-ResultGroup {
     if ($Target -like 'sc:*') { 'sc' } elseif ($Target -like 'fix:*') { 'fix' } else { 'tools' }
 }
 
+function Test-WayIn([string]$Key) {
+    # Does this item let somebody in? Then the PC goes offline for the removal and restarts. Settings and adware (keys ad-...) don't.
+    return $Key -and $Key -notlike 'fix:*' -and $Key -notlike 'ad-*'
+}
+
 function Test-IsAdmin {
     try {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -219,9 +224,10 @@ function Test-CleanupFolderRule {
     # A folder rule names what cleanup may delete, so it must be specific: no wildcard-only names, no way out of the parent
     param([string]$Rule)
     $leaf = ($Rule -split '\\')[-1]
-    return ($Rule -match '^(%(WINDIR|LOCALAPPDATA)%\\)?[^\\/:%*?"<>|]+(\\[^\\/:%*?"<>|]+)*(-?\*)?$') -and
+    return ($Rule -match '^(%(WINDIR|LOCALAPPDATA|USERPROFILE)%\\)?[^\\/:%*?"<>|]+(\\[^\\/:%*?"<>|]+)*(-?\*)?$') -and
            ($Rule -notmatch '(^|\\)\.{1,2}(\\|$)') -and ($leaf.TrimEnd('*').Length -ge 4) -and
-           ($Rule -notmatch '^(%(WINDIR|LOCALAPPDATA)%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$')
+           ($Rule -notmatch '^(%(WINDIR|LOCALAPPDATA)%\\)?(System32|SysWOW64|WinSxS|Microsoft.*|Windows.*|Google|Common Files|Packages|Programs|Temp)$') -and
+           ($Rule -notmatch '^%USERPROFILE%\\(\.|(AppData|OneDrive|Desktop|Documents|Downloads|Pictures|Music|Videos|Favorites|Contacts|Links|Searches|Saved Games)(\\|$))' -or $Rule -match '^%USERPROFILE%\\AppData\\Roaming\\(?!(Microsoft|Mozilla)(\\|$))')
 }
 
 function Test-CleanupRegistryRule {
@@ -1698,7 +1704,8 @@ function Get-ToolkitGuide {
         Selected = ticked rows ('sc:<id>', 'sc:*', tool key, 'fix:<id>'). Online = adapters still connected.
         Approved = what the technician agreed to: the one-click job is running, and these are its steps (Get-JobMove
         decides which of them it takes by itself). Without it nothing is removed: the way there is 'Job', which asks.
-        Settings can be put right online; only removing a remote tool needs the network off.
+        Settings and adware can be dealt with online; only removing a remote tool needs the network off.
+        Adware and what was wrong in a browser need no restart either, unless something was in use.
         Cleaned = already done since the scan. Fixed = what was put right in the last week, can be undone and was not found again.
         Also = a second, smaller button; 'Confirm' = let the technician say the PC is offline when Windows can't tell.
         Again = what the check still found, for doing it once more. Tries of another version don't count: after an update
@@ -1725,18 +1732,18 @@ function Get-ToolkitGuide {
     if ($Approved) { $Selected = $Approved }
     $pending = @($Selected | Where-Object { $_ -and $cleaned -notcontains $_ })
     $count = "$($pending.Count) item$(if ($pending.Count -ne 1) { 's' })"
-    $fixes = @($pending | Where-Object { $_ -like 'fix:*' }).Count; $tools = $pending.Count - $fixes
+    $fixes = @($pending | Where-Object { $_ -like 'fix:*' }).Count; $tools = $pending.Count - $fixes; $wayIn = [bool]@($pending | Where-Object { Test-WayIn $_ })
     if ($pending -and -not $Approved) {
         $covered = @($Results | Where-Object { $_.Tool -eq 'Cleanup' -and $_.DryRun -and [datetime]$_.Time -gt $since } | ForEach-Object { Get-Prop $_ 'Targets' })
-        $title = if (-not $tools) { 'Settings to put right' } elseif ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }
+        $title = if (-not $tools) { 'Settings to put right' } elseif (-not $wayIn) { 'Unwanted software found' } elseif ($scan.Verdict -eq 'Red') { 'Unwanted remote access found' } else { 'Check what should go' }
         return & $say 2 $scan.Verdict $title "$($scan.NextStep)" 'Job' "$(if ($tools) { 'Clean this PC' } else { 'Put right' }) ($count)" $(if (@($pending | Where-Object { $covered -notcontains $_ }).Count) { 'DryRun' } else { '' })
     }
     if ($pending) {
-        if ($Online -and $tools) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "The toolkit could not switch everything off. Pull the network cable and turn off Wi-Fi, so nobody can step in while the tools are removed. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' } else { '' }) }
+        if ($Online -and $wayIn) { return & $say 3 'Amber' 'Disconnect this PC from the internet' "The toolkit could not switch everything off. Pull the network cable and turn off Wi-Fi, so nobody can step in while the tools are removed. Still online through: $($Online -join ', '). This continues by itself once the PC is offline." 'Network' 'Open network settings' $(if ($Online -like 'unknown*') { 'Confirm' } else { '' }) }
         return & $say 4 'Red' "Removing $count" 'Evidence is saved first.' 'Cleanup' "Clean this PC ($count)"
     }
     if ($removals) {
-        $toolsGone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
+        $toolsGone = [bool]@($cleaned | Where-Object { Test-WayIn $_ }); $gone = [bool]@($cleaned | Where-Object { $_ -notlike 'fix:*' })
         $still = @(); $tries = 0; $updated = $false
         $state = foreach ($group in 'sc', 'tools', 'fix') {
             $mine = { param($r) (Get-ResultGroup @(Get-Prop $r 'Targets')[0]) -eq $group }
@@ -1755,17 +1762,19 @@ function Get-ToolkitGuide {
             $last = & $latest $removals
             if ($BootTime -gt [datetime]$last.Time) { return & $say 5 'Amber' 'Check that everything is gone' $(if ($toolsGone) { 'The PC was restarted. Verify now, while still offline.' } else { 'The PC was restarted. Verify now.' }) 'Verify' 'Verify' }
             $left = @($removals | Where-Object { $_.Verdict -ne 'Green' }).Count
+            $calm = @{}; foreach ($f in @($Results | Where-Object { $_.Tool -eq 'Triage' } | ForEach-Object { Get-Prop $_ 'Findings' })) { $x = Get-FindingFix $f; if ($x -and $f.Category -in 'Browser', 'Keep out') { $calm[[string]$x.Id] = $true } }
+            if (-not $left -and -not @($cleaned | Where-Object { $_ -notlike 'ad-*' -and -not $calm[$_] })) { return & $say 5 'Amber' 'Check that everything is gone' 'Nothing was in use, so no restart is needed.' 'Verify' 'Verify' }
             return & $say 5 'Amber' $(if ($toolsGone) { 'Restart while still offline' } else { 'Restart to finish' }) "$(if ($left) { 'Some items are in use and go while Windows restarts. ' })$(if ($toolsGone) { 'Keep the network off, restart' } else { 'Restart' }), $(if ($Approved) { 'and sign in: the toolkit opens again, checks everything and finishes the job.' } else { 'open this window again and verify.' })" 'Restart' 'Restart this PC' 'Verify'
         }
         if ($state -contains 'Red') {
             $names = if ($still) { "Still there: $(Format-Few $still)." } else { 'The check found items that came back or could not be removed (see Findings).' }
             # The same thing a third time won't help. A new scan shows what is there now, and what puts it back.
             if ($tries -ge 2) { return & $say 4 'Red' 'It is still there after the second try' "$names Scan again: the new list shows what is there now and what may put it back." 'Scan' 'Scan again' }
-            $off = [bool]@($again | Where-Object { $_ -notlike 'fix:*' })
+            $off = [bool]@($again | Where-Object { Test-WayIn $_ })
             if ($updated) { $names += ' The last try was made with another version of the toolkit; this one may be able to do it.' }
             return & $say 4 'Red' 'Something is still there' "$names $(if ($Approved) { 'Trying once more.' } else { 'Remove it once more.' })" $(if (-not $Approved) { 'Job' } elseif ($Online -and $off) { 'Network' } else { 'Cleanup' }) $(if ($Approved -and $Online -and $off) { 'Open network settings' } else { 'Remove it once more' })
         }
-        return & $say 5 'Green' $(if ($toolsGone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
+        return & $say 5 'Green' $(if ($gone) { 'Everything you picked is gone' } else { 'Everything you picked is fixed' }) $(if ($toolsGone) { 'Scan once more. If that is clean, the PC can go back online.' } else { 'Scan once more to be sure.' }) 'Scan' 'Scan again'
     }
     $title = switch ($scan.Verdict) { 'Red' { 'Action needed' } 'Amber' { 'Check with the customer' } default { 'No unwanted remote access found' } }
     & $say 2 $scan.Verdict $title "$($scan.NextStep)" 'Summary' 'Open the report'

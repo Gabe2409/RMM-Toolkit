@@ -172,7 +172,7 @@ function Show-Scan($r) {
     $ui.BtnAbuse.Visibility = if ($r.SummaryPath -and (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $r.SummaryPath) 'abuse-report.txt'))) { 'Visible' } else { 'Collapsed' }
     Update-TimeFilter
     $n = $tblTools.Rows.Count
-    $ui.TabTools.Header = "Remote tools ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
+    $ui.TabTools.Header = "Programs ($n)"; $ui.TabWho.Header = "Who connected ($($tblWho.Rows.Count))"
     $ui.TxtWho.Text = if ($tblWho.Rows.Count) { 'Who connected and what they sent or ran, as recorded by the remote tools and by Windows in the last 90 days or more, newest first. Ask the customer which ones they expected.' } else { "No recorded sessions. That isn't proof nobody connected: many tools keep no log, or remove it." }
     # Tools Windows can keep from starting again: tool key -> the fix that does it
     $script:blocks = @{}; $names = @(foreach ($b in @(Get-Prop $r 'Blockable')) {
@@ -398,7 +398,7 @@ function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
     $sc = @($Keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }); $tools = @($Keys | Where-Object { (Get-ResultGroup $_) -eq 'tools' }); $fixes = @($Keys | Where-Object { $_ -like 'fix:*' })
     $kind = if ($Preview) { 'Preview' } else { 'Remove' }; $step = if ($Preview) { 2 } else { 4 }
     $title = if ($Preview) { 'Preparing the preview' } else { 'Removing' }
-    $note = if ($Preview) { 'Lists every step. Nothing is changed.' } else { 'Evidence is saved first. Leave the PC on and offline.' }
+    $note = if ($Preview) { 'Lists every step. Nothing is changed.' } elseif (@($Keys | Where-Object { Test-WayIn $_ }).Count) { 'Evidence is saved first. Leave the PC on and offline.' } else { 'Evidence is saved first. Leave the PC on.' }
     $mode = if ($Preview) { '-WhatIf' } else { '-Force' }
     $trust = if (@($tblTools.Rows | Where-Object { $Keys -contains $_.Key -and $_.Trusted }).Count) { ' -IncludeTrusted' } else { '' }
     if ($sc) {
@@ -431,12 +431,16 @@ function Invoke-Step([string]$Action) {
         'Job' {
             $keys = Get-ToRemove
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)  ($($row.Connects))$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
-            $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools
+            $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools; $wayIn = [bool]@($keys | Where-Object { Test-WayIn $_ }).Count
+            $shut = [bool]@($script:scan.Findings | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and $keys -contains $_.Id -and (Get-Prop $_ 'Kind') -in 'Notify', 'Hijack', 'Extension' }).Count
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
-            $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit takes the PC offline, removes these, checks it and opens the report. It asks before a restart.`n`nRemoving tools can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
+            $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit $(if ($wayIn) { 'takes the PC offline, ' })$(if ($shut) { 'closes the open browsers, ' })removes these, checks it and opens the report. It asks before a restart.`n`nRemoving programs can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
             # Working on this PC from afar? Then going offline would leave it without anybody
             $mine = @(Get-OwnConnection $script:scan)
-            if ($tools -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
+            if ($wayIn -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
+            if ($shut -and -not $tools) { $ask[1] = "Open browsers are closed for it: save what is typed there. $($ask[1])" }
+            $logins = @($script:scan.Tools | Where-Object { $_ -and $keys -contains $_.Key -and (Get-Prop $_ 'Passwords') } | ForEach-Object { $_.Name })
+            if ($logins) { $ask[1] = "PASSWORDS may be saved in $($logins -join ' and '). They go with it: have the customer write them down first. The bookmarks are saved to the desktop.`n`n$($ask[1])" }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
             $script:kept = @(Get-KeptKeys -Picked $script:picked -Unticked (@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] })))
             $script:job = New-OneClickJob -Keys $keys -Kept $script:kept
@@ -467,7 +471,7 @@ function Invoke-Step([string]$Action) {
             Start-Next
         }
         'Restart' {
-            $then = if ($script:job) { 'Then sign in again: the toolkit opens by itself, Windows asks for administrator rights, and the job goes on. Leave the stick in.' } elseif (@($script:guide.Cleaned | Where-Object { $_ -notlike 'fix:*' }).Count) { 'Leave the network off, then start Launch.bat again and verify.' } else { 'Then start Launch.bat again and verify.' }
+            $then = if ($script:job) { 'Then sign in again: the toolkit opens by itself, Windows asks for administrator rights, and the job goes on. Leave the stick in.' } elseif (@($script:guide.Cleaned | Where-Object { Test-WayIn $_ }).Count) { 'Leave the network off, then start Launch.bat again and verify.' } else { 'Then start Launch.bat again and verify.' }
             if ((Show-Message "Restart this PC now?`n`nSave open work first. $then" 'OKCancel' 'Warning') -ne 'OK') { return }
             if ($script:job) { try { Set-OpenAgain -Launcher (Join-Path $PSScriptRoot 'Launch.bat') } catch { Add-LogLine "Windows won't open the toolkit by itself, start Launch.bat: $($_.Exception.Message)" } }
             $script:restarting = $true
