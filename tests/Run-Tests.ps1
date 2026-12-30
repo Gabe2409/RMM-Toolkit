@@ -1353,6 +1353,7 @@ $reg = @{ 'HKLM\SOFTWARE\Policies\Google\Chrome' = @{ DefaultSearchProviderSearc
 $p48 = @(Get-BrowserPolicyFindings -Read $read -Keys { param($h, $p) if ($p -like '*Chrome\ExtensionSettings') { 'b' * 32 } } -Hive HKLM)
 Assert-Equal (@($p48 | ForEach-Object { "$($_.Title -replace ' \(all users\)'): $($_.Fix.Data.Changes.Count)" }) -join '; ') "Chrome is forced to keep an extension: $('b' * 32): 2; Chrome always opens these pages: http://y.test: 2; Chrome has a fixed search engine: http://x.test: 3" 'policies: everything that belongs to it goes, so that the browser is not "managed" any more'
 
+Assert-Equal "$(@(Get-BrowserList | Where-Object { $_[0] -eq 'Edge' })[0][2])" 'msedge' 'browser: the list gives one browser at a time'
 # 49. The sheet for a PC with adware only
 $ad49 = @{ Tools = @([pscustomobject]@{ Key = 'ad-wavebrowser'; Name = 'Wave Browser'; Severity = 'Medium'; Trusted = $false; Pick = $true; Why = 'running now'; InstalledOn = ''; Controller = '' }, [pscustomobject]@{ Key = 'ad-pccleaner'; Name = 'PC Cleaner'; Severity = 'Medium'; Trusted = $false; Pick = $false; Why = ''; InstalledOn = ''; Controller = '' }) }
 $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49)) -Computer 'PC1'

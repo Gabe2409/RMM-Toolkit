@@ -263,7 +263,7 @@ function Edit-JsonMember {
     return ($Text.Substring(0, $start) -replace ',\s*$', '') + $Text.Substring($after)
 }
 
-function Get-BrowserList { ,$script:Browsers }
+function Get-BrowserList { $script:Browsers }
 
 function Test-BrowserOpen([string]$Root) {
     # Chromium keeps "lockfile" open for as long as it runs, also in the background. A power cut can leave one behind that nobody holds.

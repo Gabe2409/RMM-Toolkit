@@ -13,10 +13,10 @@ else { $exe = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"; 
 $proc = [IO.Path]::GetFileNameWithoutExtension($exe)
 $real = "$env:LOCALAPPDATA\$maker\User Data"; $lab = "C:\rmmtk-lab\$Only"; $prefs = "$real\Default\Preferences"
 Get-Process $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
-Remove-Item $real, $lab, $outRoot -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $lab, (Split-Path $real) -Force | Out-Null
-# The browser refuses to be driven in its usual folder, so it is moved there and back
+if (Test-Path $lab) { [IO.Directory]::Delete($lab) }; Remove-Item $real, $outRoot -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $real, (Split-Path $lab) -Force | Out-Null
+# The browser refuses to be driven in its usual folder, so it gets there by another name
+New-Item -ItemType Junction $lab -Target $real | Out-Null
 $ask = { param([string[]]$What, $Stay = 0) $env:STAY = "$Stay"; $t = "$(& node $js $exe $lab @What)"; Write-Host "  $t"; for ($i = 0; $i -lt 20 -and (Get-Process $proc -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }; Get-Process $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 1; if ($t -match '^\{') { $t | ConvertFrom-Json } }
-$move = { param($From, $To) for ($i = 0; ; $i++) { try { [IO.Directory]::Move($From, $To); return } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 500 } } }
 $show = { param($t, $cat = 'Browser') $f = @($t.Result.Findings | Where-Object { $_.Category -eq $cat }); $f | ForEach-Object { Write-Host "  $($_.Severity) $(if ($_.Fix -and $_.Fix.On) { '[x]' } elseif ($_.Fix) { '[ ]' } else { '   ' }) $($_.Title)" }; $f }
 
 # ---- Hijack
@@ -25,7 +25,6 @@ $list = Join-Path $root 'config\bad-extensions.txt'; $listBefore = [IO.File]::Re
 $a = & $ask 'set', $fake, $ext 45
 $b = & $ask 'show', $fake, $ext
 Check ($b.extension -and "$($b.startTabs)" -match 'quick-search' -and ($Only -eq 'Edge' -or ($b.engine -eq 'Quick Search' -and $b.newtab -match 'third-party'))) 'hijacked: start page, extension, and in Chrome the search and the new tab'
-& $move $lab $real
 $ed = [IO.File]::ReadAllText($prefs); Import-Module (Join-Path $root 'lib\RMMToolkit.Common.psm1'), (Join-Path $root 'lib\RMMToolkit.Settings.psm1'), (Join-Path $root 'lib\RMMToolkit.Browser.psm1') -DisableNameChecking
 foreach ($s in 'https://pop1.example.test:443,*', 'https://pop2.example.test:443,*', 'https://mail.google.com:443,*') { $ed = Edit-JsonMember $ed 'profile', 'content_settings', 'exceptions', 'notifications', $s -To '{"last_modified":"13442693423014008","setting":1}' -Add }
 [IO.File]::WriteAllText($prefs, $ed, (New-Object Text.UTF8Encoding $false))
@@ -36,6 +35,7 @@ Start-Process $exe -ArgumentList '--no-first-run', '--no-default-browser-check',
 for ($i = 0; $i -lt 60 -and -not (Test-BrowserOpen $real); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 5
 Check (Test-BrowserOpen $real) "$Only is open"
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
+foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Write-Host "  $n while open: start $(Get-Node $o 'session' 'restore_on_startup') $(Get-Node $o 'session' 'startup_urls'), home $(Get-Node $o 'homepage') $(Get-Node $o 'homepage_is_newtabpage'), search $(Get-Node $o 'default_search_provider_data' 'template_url_data' 'url'), reset $(Get-Node $o 'prefs' 'preference_reset_time') $(Get-Node $o 'prefs' 'tracked_preferences_reset'), extension $([bool](Get-Node $o 'extensions' 'settings' $ext))" }
 $f = @(& $show $t); $on = @($f | Where-Object { $_.Fix -and $_.Fix.On })
 foreach ($x in @(if ($Only -eq 'Chrome') { 'searches with Quick Search \(quick-search\.example\.test\)' }) + 'opens at start: quick-search\.example\.test', 'has the start page quick-search\.example\.test', 'extension known to be malicious', 'notifications: https://pop1', 'notifications: https://pop2', 'lets every site ask') {
     # Without the search as proof, a page is only a question
@@ -49,7 +49,6 @@ Check (-not (Test-Path $order)) 'the order to install the extension again is gon
 $v = Invoke-Toolkit 'RMM-Fix.ps1' "-VerifyOnly -Id $($ids -join ',')"; Check ($v.Exit -eq 0) 'check: all of it is gone'
 
 # ---- What does the browser say?
-& $move $real $lab
 $c = & $ask 'show', $fake, $ext 25; $c = & $ask 'show', $fake, $ext
 Check ("$($c.startTabs)$($c.newtab)$($c.prefs.homepage)" -notmatch 'quick-search|third-party' -and $c.newtab) 'the browser: its own new tab and start page, also the second time'
 Check ($c.extension -eq $false) 'the browser: extension is gone and does not come back'
@@ -58,7 +57,6 @@ if ($Only -eq 'Chrome') {
     Check ($c.notify -eq 'block') 'the browser: no site can ask for notifications'
     Check ($c.passwords -eq 'pat') 'the browser: saved password is still there'
 }
-& $move $lab $real
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'; Check (-not @(& $show $t | Where-Object { $_.Fix -and $_.Fix.On }).Count) 'a new scan finds nothing to remove'
 
 # ---- The last resort
@@ -66,7 +64,7 @@ $last = @(& $show $t 'Last resort'); Check ($last.Count -eq 1 -and $last[0].Fix 
 [IO.File]::WriteAllText("$real\Default\old-one.txt", 'x')
 $x = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($last[0].Fix.Id) -Force"; $x.Text | Where-Object { $_ -match '\[(ERROR|WARN|ACTION) *\]' } | ForEach-Object { Write-Host "  $_" }
 Check ($x.Exit -eq 0 -and -not (Test-Path "$real\Default\old-one.txt") -and @(Get-ChildItem $real -Directory -Filter 'Old Default *').Count -eq 1) 'fresh profile: made, the old one is kept'
-& $move $real $lab; $c = & $ask 'show', $fake, $ext; & $move $lab $real
+$c = & $ask 'show', $fake, $ext
 Check ([IO.File]::ReadAllText("$real\Default\Bookmarks") -match 'kept\.example\.test' -and ($Only -eq 'Edge' -or $c.passwords -eq 'pat')) 'fresh profile: bookmarks and saved passwords are there'
 $u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $($last[0].Fix.Id) -Force"; Check ($u.Exit -eq 0 -and (Test-Path "$real\Default\old-one.txt")) 'undo: the old profile is back'
 [IO.File]::WriteAllBytes($list, $listBefore)

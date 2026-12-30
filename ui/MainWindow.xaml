@@ -219,7 +219,7 @@
 
     <!-- Results -->
     <TabControl Grid.Row="3" x:Name="Tabs" Margin="24,12,24,0" Background="Transparent" BorderThickness="0" Padding="0">
-      <TabItem x:Name="TabTools" Header="Remote tools">
+      <TabItem x:Name="TabTools" Header="Programs">
         <Border Background="White" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1" Margin="0,8,0,0">
           <DockPanel>
             <Border DockPanel.Dock="Top" Padding="16,10" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
