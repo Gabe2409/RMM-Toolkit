@@ -46,11 +46,11 @@ $fast = {
 # The first look comes from the disk, later ones from memory. So each way gets its own part of the folders for the first look.
 $sub = { param($l) foreach ($d in $l) { try { foreach ($x in (New-Object IO.DirectoryInfo $d).GetDirectories()) { if (-not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $x.FullName } } } catch { } } }
 $third = @(& $sub @(& $sub @(& $sub @(Get-UserProfileFolders)))) | Get-Random -Count 1000000 -SetSeed 1
-$a = @(for ($i = 0; $i -lt $third.Count; $i += 3) { $third[$i] }); $b = @(for ($i = 1; $i -lt $third.Count; $i += 3) { $third[$i] }); $c = @(for ($i = 2; $i -lt $third.Count; $i += 3) { $third[$i] })
+$part1 = @(for ($i = 0; $i -lt $third.Count; $i += 3) { $third[$i] }); $part2 = @(for ($i = 1; $i -lt $third.Count; $i += 3) { $third[$i] }); $part3 = @(for ($i = 2; $i -lt $third.Count; $i += 3) { $third[$i] })
 $rate = { param($x, $clock) '{0} files in {1} folders, {2:n0} files a second' -f $x.Files, $x.Folders, ($x.Files / [Math]::Max(0.001, $clock.Elapsed.TotalSeconds)) }
-Get-Time 'first look, as it is' { $k = [Diagnostics.Stopwatch]::StartNew(); $h = $arg.Clone(); $h.Roots = $a; $h.Depth = 3; & $rate (Invoke-FileSweep @h) $k }
-Get-Time 'first look, compiled, 4 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $b 4 3) $k }
-Get-Time 'first look, compiled, 16 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $c 16 3) $k }
+Get-Time 'first look, as it is' { $k = [Diagnostics.Stopwatch]::StartNew(); $h = $arg.Clone(); $h.Roots = $part1; $h.Depth = 3; & $rate (Invoke-FileSweep @h) $k }
+Get-Time 'first look, compiled, 4 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $part2 4 3) $k }
+Get-Time 'first look, compiled, 16 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $part3 16 3) $k }
 foreach ($n in 1, 2) { Get-Time "everything as it is, round $n" { $script:old = Invoke-FileSweep @arg; & $say $old } }
 foreach ($t in 1, 2, 4, 8) { Get-Time "everything compiled, $t threads" { $script:new = & $fast $roots $t 6; & $say $new } }
 foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'Drivers') {
