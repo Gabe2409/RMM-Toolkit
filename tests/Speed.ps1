@@ -52,16 +52,18 @@ if ($Old -and $Fill) {
     & $newMod { Import-FileTools }
     $down = @(Get-ChildItem "$env:USERPROFILE\Downloads" -Filter *.exe | ForEach-Object { $_.FullName })
     $ways = [ordered]@{ 'search, before' = { [void](& $oldMod { param($a) Invoke-FileSweep @a } $sw) } }
-    foreach ($t in 1, 2, 4, 8) { foreach ($l in 2, 0) { $ways["search, $t threads, fetch $l"] = [scriptblock]::Create("
+    foreach ($t in 1, 2, 4, 8) { $ways["search, $t threads"] = [scriptblock]::Create("
         `$w = New-Object RmmToolkit.FileSweep; `$none = [regex]'(?!)'; `$w.Hide = `$none; `$w.Program = [regex]'\.exe`$'; `$w.Browser = `$none; `$w.Exclude = `$none; `$w.Drop = `$none; `$w.Exe = `$none; `$w.OwnBrowser = `$none
         `$w.Prune = [regex]'^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)`$'
-        `$w.Since = (Get-Date).AddDays(-14); `$w.Depth = 6; `$w.MaxFolders = 200000; `$w.MaxSeconds = 600; `$w.Fetch = $l; `$w.Threads = $t; `$w.Run([string[]]`$sw.Roots)") } }
+        `$w.Since = (Get-Date).AddDays(-14); `$w.Depth = 6; `$w.MaxFolders = 200000; `$w.MaxSeconds = 600; `$w.Threads = $t; `$w.Run([string[]]`$sw.Roots)") }
     $ways['who made 300 downloads, before'] = { foreach ($f in $down) { [void](& $oldMod { param($f) $script:IdentityCache = @{}; Get-FileIdentity $f } $f) } }
+    Add-Type -TypeDefinition 'public static class OneFile { public static void All(string[] f) { System.Threading.Tasks.Parallel.For(0, f.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, i => { try { System.Diagnostics.FileVersionInfo.GetVersionInfo(f[i]); } catch { } try { System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(f[i]); } catch { } }); } }'
+    $ways['the same, at once, Windows way'] = { [OneFile]::All([string[]]$down) }
     $ways['who made 300 downloads, now'] = { [void][RmmToolkit.FileReader]::Makers([string[]]$down) }
     $times = @{}; $names = @($ways.Keys)
     foreach ($n in 0..2) { for ($i = 0; $i -lt $names.Count; $i++) { $w0 = $names[($i * 7 + $n * 4) % $names.Count]; $e = [Rmmtk.Memory]::Forget(); $k = [Diagnostics.Stopwatch]::StartNew(); & $ways[$w0]; $times[$w0] = @($times[$w0]) + @($k.Elapsed.TotalSeconds) } }
     foreach ($x in $names) { Say ('  {0,-34} {1}' -f $x, (($times[$x] | Where-Object { $_ } | ForEach-Object { '{0,6:n2}' -f $_ }) -join ' ')) }
-    $diff = 0; $mk = [RmmToolkit.FileReader]::Makers([string[]]$down); for ($i = 0; $i -lt $down.Count; $i++) { $o = ''; try { $o = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($down[$i]).Subject } catch { }; if ($o -cne "$($mk[$i][4])") { $diff++; if ($diff -lt 5) { Say "  signer differs: '$o' / '$($mk[$i][4])'" } } }
+    $diff = 0; $mk = [RmmToolkit.FileReader]::Makers([string[]]$down); for ($i = 0; $i -lt $down.Count; $i++) { $o = ''; try { $o = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($down[$i]).Subject } catch { }; if ($o -cne "$($mk[$i][4])") { $diff++; if ($diff -lt 5) { Say "  signer differs: '$o' / '$($mk[$i][4])', $((Get-AuthenticodeSignature $down[$i]).Status), $(Split-Path $down[$i] -Leaf)" } } }
     Say "  signers that differ between Windows' function and the short way: $diff of $($down.Count)"
 }
 

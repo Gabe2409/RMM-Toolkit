@@ -74,7 +74,7 @@ namespace RmmToolkit {
 
         // What to look for; set before Run
         public Regex Hide, Program, Browser, Exclude, Prune, Drop, Exe, OwnBrowser;
-        public DateTime Since; public int Depth, MaxFolders, MaxSeconds, Threads, Fetch = 2;
+        public DateTime Since; public int Depth, MaxFolders, MaxSeconds, Threads;
         // What was found: full paths
         public List<string> Hiding = new List<string>(), NewPrograms = new List<string>(), DropPrograms = new List<string>(), Archives = new List<string>(), BrowserData = new List<string>(), Drivers = new List<string>();
         public int Folders, Files; public bool Truncated;
@@ -118,7 +118,7 @@ namespace RmmToolkit {
         void Read(string dir, List<string> down) {
             FindData f; int files = 0;
             // 1 = no short names, 2 = large portions. \\?\ also reads paths over 260 characters.
-            IntPtr h = FindFirstFileExW((dir.Length > 1 && dir[1] == ':' ? @"\\?\" : "") + dir + @"\*", 1, out f, 0, IntPtr.Zero, Fetch);
+            IntPtr h = FindFirstFileExW((dir.Length > 1 && dir[1] == ':' ? @"\\?\" : "") + dir + @"\*", 1, out f, 0, IntPtr.Zero, 2);
             if (h == new IntPtr(-1)) return;                    // not readable, or gone meanwhile
             try {
                 bool drop = Drop.IsMatch(dir), excluded = Exclude.IsMatch(dir + "\\"), own = OwnBrowser.IsMatch(dir);
