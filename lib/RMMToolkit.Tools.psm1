@@ -606,15 +606,14 @@ function Get-LoggedScripts {
     # Windows marks scripts with something odd in them as a warning and always keeps those. The rest only where a company switched that on.
     param([Parameter(Mandatory)][datetime]$Since)
     $log = 'Microsoft-Windows-PowerShell/Operational'; $names = @{}
-    $read = { param($level) try { Get-WinEvent -FilterHashtable @{ LogName = $log; Id = 4104; Level = $level; StartTime = $Since } -MaxEvents 3000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatching(Events|Logs)Found') { throw } } }
     $policy = Get-RegValues HKLM 'SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'
-    $events = @(& $read 3) + @(if ($policy -and $policy['EnableScriptBlockLogging'] -eq 1) { & $read 5 | Where-Object { "$($_.Properties[4].Value)" -match $script:VisitorFolder } })
+    $events = @(Read-LogEvent $log 4104 3 $Since) + @(if ($policy -and $policy['EnableScriptBlockLogging'] -eq 1) { Read-LogEvent $log 4104 5 $Since | Where-Object { "$($_.Properties[4].Value)" -match $script:VisitorFolder } })
     Join-ScriptPart @(foreach ($e in $events) {
-        if (@($e.Properties).Count -lt 4) { continue }
-        $path = if (@($e.Properties).Count -gt 4) { [string]$e.Properties[4].Value } else { '' }
+        $p = @($e.Properties); if ($p.Count -lt 4) { continue }      # asked once: Windows reads them anew every time
+        $path = if ($p.Count -gt 4) { [string]$p[4].Value } else { '' }
         if ($path -match $script:OwnScript) { continue }
         $sid = [string]$e.UserId; if (-not $names.ContainsKey($sid)) { $names[$sid] = $(try { $e.UserId.Translate([Security.Principal.NTAccount]).Value -replace '^.*\\' } catch { $sid }) }
-        [pscustomobject]@{ Time = $e.TimeCreated; User = $names[$sid]; Part = [int]$e.Properties[0].Value; Of = [int]$e.Properties[1].Value; Text = [string]$e.Properties[2].Value; Id = [string]$e.Properties[3].Value; Path = $path }
+        [pscustomobject]@{ Time = $e.TimeCreated; User = $names[$sid]; Part = [int]$p[0].Value; Of = [int]$p[1].Value; Text = [string]$p[2].Value; Id = [string]$p[3].Value; Path = $path }
     })
 }
 
@@ -627,8 +626,7 @@ function Get-StartedCommand([string]$Detail) {
 function Get-StartedCommands {
     # Command lines PowerShell was started with. This log is always on, but doesn't say by whom.
     param([Parameter(Mandatory)][datetime]$Since)
-    $events = try { Get-WinEvent -FilterHashtable @{ LogName = 'Windows PowerShell'; Id = 400; StartTime = $Since } -MaxEvents 5000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatching(Events|Logs)Found') { throw } }
-    foreach ($e in $events) {
+    foreach ($e in (Read-LogEvent 'Windows PowerShell' 400 -Since $Since -Max 5000)) {
         $p = @($e.Properties); $line = if ($p.Count -gt 2) { Get-StartedCommand ([string]$p[2].Value) } else { '' }
         if ($line) { [pscustomobject]@{ Time = $e.TimeCreated; User = ''; Path = ''; Text = $line; Missing = 0; From = 'command line in Windows'' PowerShell log' } }
     }

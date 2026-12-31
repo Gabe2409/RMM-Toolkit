@@ -75,6 +75,12 @@ Get-Time "who made $($programs.Count / 4) programs, one by one" { foreach ($p in
 Get-Time 'the same number of others at once' { Read-IdentitiesAhead (& $part 1) }
 Get-Time "signature of $($programs.Count / 4) programs, one by one" { foreach ($p in (& $part 2)) { [void](Get-SignatureSummary $p) } }
 Get-Time 'the same number of others at once' { Read-SignaturesAhead (& $part 3) }
+$logs = @('Windows PowerShell', 400, 4), @('Microsoft-Windows-PowerShell/Operational', 4104, 3); $from = (Get-Date).AddDays(-30)
+foreach ($n in 1, 2) {
+    Get-Time "log of what PowerShell ran, with Get-WinEvent, round $n" { $script:slow = @(foreach ($l in $logs) { foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $l[0]; Id = $l[1]; Level = $l[2]; StartTime = $from } -MaxEvents 5000 -ErrorAction SilentlyContinue)) { "$($e.RecordId) $(@($e.Properties)[2].Value)" } }); "$($slow.Count) entries" }
+    Get-Time "the same without the messages, round $n" { $script:quick = @(foreach ($l in $logs) { foreach ($e in @(Read-LogEvent $l[0] $l[1] $l[2] $from 5000)) { "$($e.RecordId) $(@($e.Properties)[2].Value)" } }); "$($quick.Count) entries, in one list only: $(@(Compare-Object $slow $quick).Count)" }
+}
+Get-Time 'scripts that ran' { "$(@(Get-ScriptRuns -Since $from -Watchlist (Get-Content (Join-Path $root 'config\ioc-watchlist.json') -Raw | ConvertFrom-Json)).Count) worth telling" }
 $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
 $c = $null; Get-Time 'services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
 $snap = New-ToolSnapshot -Collected $c -Files @(Get-LooseProgramPaths | Select-Object -First 300)

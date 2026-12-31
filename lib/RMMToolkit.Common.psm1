@@ -1358,6 +1358,15 @@ function New-FileIdentity {
     [pscustomobject][ordered]@{ Path = $File.FullName; Created = $File.CreationTime; Size = $File.Length; Product = $m[0]; Description = $m[1]; OriginalName = $m[2]; Company = $m[3]; Signer = [string](Get-CommonName $m[4]) }
 }
 
+function Read-LogEvent {
+    # Entries of one Windows log, newest first. Get-WinEvent writes out the message of every entry, which takes far longer than reading it.
+    param([Parameter(Mandatory)][string]$Log, [Parameter(Mandatory)][int]$Id, [int]$Level, [Parameter(Mandatory)][datetime]$Since, [int]$Max = 3000)
+    $where = "*[System[EventID=$Id$(if ($Level) { " and Level=$Level" }) and TimeCreated[@SystemTime>='$($Since.ToUniversalTime().ToString('s')).000Z']]]"
+    $query = New-Object Diagnostics.Eventing.Reader.EventLogQuery $Log, ([Diagnostics.Eventing.Reader.PathType]::LogName), $where; $query.ReverseDirection = $true
+    try { $reader = New-Object Diagnostics.Eventing.Reader.EventLogReader $query } catch { if ($_.Exception.GetBaseException() -is [Diagnostics.Eventing.Reader.EventLogNotFoundException]) { return }; throw }
+    try { while ($Max-- -gt 0 -and ($e = $reader.ReadEvent())) { $e } } finally { $reader.Dispose() }
+}
+
 function Import-FileTools {
     # Compiles lib\FileSweep.cs once. Two collectors may ask at the same moment.
     $lock = [AppDomain]::CurrentDomain; [Threading.Monitor]::Enter($lock)

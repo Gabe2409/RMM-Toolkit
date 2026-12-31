@@ -1461,4 +1461,11 @@ $name50 = @{}; foreach ($m in [regex]::Matches($line50, "(\w+) = '([^']+)'")) { 
 $work50 = @((Get-ToolSnapshotWork).Keys) + @([regex]::Matches($src50, "\`$work\['(\w+)'\]") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
 Assert-Equal "$($work50.Count -gt 30) $(@($work50 | Where-Object { -not $name50[$_] }) -join ' ') $(@($name50.Values | Select-Object -Unique).Count -eq $name50.Count)" 'True  True' 'scan: every part that is read has its own name'
 
+# 51. Reading a Windows log without the messages gives the same entries as Get-WinEvent, and nothing for a log that isn't there
+if ($env:OS -eq 'Windows_NT') {
+    $from51 = (Get-Date).AddDays(-30); $a51 = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7036, 7040, 6005, 6013, 1; StartTime = $from51 } -MaxEvents 200 -ErrorAction SilentlyContinue | Group-Object Id | Sort-Object Count)[-1].Group
+    $b51 = @(Read-LogEvent 'System' $a51[0].Id -Since $from51 -Max $a51.Count)
+    Assert-Equal "$($a51.Count -gt 0) $(($b51 | ForEach-Object { $_.RecordId }) -join ' ') $(@(Read-LogEvent 'No-Such-Log/Here' 1 -Since $from51).Count) $(@(Read-LogEvent 'System' $a51[0].Id -Since (Get-Date).AddDays(1)).Count)" "True $(($a51 | ForEach-Object { $_.RecordId }) -join ' ') 0 0" 'log entries without their messages: the same ones, newest first'
+}
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
