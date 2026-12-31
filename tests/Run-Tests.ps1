@@ -1117,12 +1117,19 @@ $m43 = ConvertFrom-SafetyScannerLog $log43
 Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count) $($m43.Found[0].Name) $($m43.Found[0].Items -join ',') $($m43.Found[0].Running)" 'True 7 1 Trojan:Win32/Gracing.I C:\Users\Pat\AppData\Local\Temp\setup.exe True' 'second opinion: Safety Scanner, what and where, only the last run'
 $m43 = ConvertFrom-SafetyScannerLog "Started On Sat Dec 26 05:54:07 2026`nNo infection found.`nReturn code: 0 (0x0)"
 Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count)" 'True 0 0' 'second opinion: Safety Scanner, nothing found'
-$def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false }
+$def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true; Made = (Get-Date).AddDays(-2) }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false; Made = (Get-Date) }; $old43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true; Made = (Get-Date).AddDays(-11) }
 Assert-Equal ((@((Get-ScannerChoice (& $def43 'Normal') $good43), (Get-ScannerChoice (& $def43 'Passive Mode') $null), (Get-ScannerChoice (& $def43 'Not running' $false) $good43), (Get-ScannerChoice $null $good43), (Get-ScannerChoice (& $def43 'Normal') $good43 'SafetyScanner')) |
     ForEach-Object { $_.Name }) -join ',') 'Defender,Defender,SafetyScanner,SafetyScanner,SafetyScanner' 'second opinion: which scanner'
 Assert-Equal ((@((Get-ScannerChoice $null $null), (Get-ScannerChoice $null $fake43), (Get-ScannerChoice (& $def43 'Normal') $null 'SafetyScanner'), (Get-ScannerChoice (& $def43 'Normal') $fake43 'SafetyScanner')) | ForEach-Object { "$($_.Name)|$($_.Why -match 'not signed by Microsoft')" }) -join ',') '|False,|True,|False,|True' 'second opinion: a msert.exe of somebody else is never started'
 $other43 = [pscustomobject]@{ Available = $false; AMRunningMode = ''; Others = @([pscustomobject]@{ Name = 'Sample Antivirus'; On = $true }) }
-Assert-Equal ((Get-ScannerChoice $other43 $null).Why -match '^Sample Antivirus is in charge .* Run a full scan with Sample Antivirus, or: Download') $true 'second opinion: names the virus protection in charge'
+Assert-Equal ((Get-ScannerChoice $other43 $null).Why -match '^Sample Antivirus is in charge .* Put this PC online: the toolkit then downloads') $true 'second opinion: names the virus protection in charge'
+$both43 = [pscustomobject]@{ Available = $true; AMServiceEnabled = $true; AMRunningMode = 'Passive Mode'; Others = @([pscustomobject]@{ Name = 'Sample Antivirus'; On = $true }) }
+Assert-Equal ((@((Get-ScannerChoice $both43 $good43), (Get-ScannerChoice $both43 $null 'Auto' $true), (Get-ScannerChoice $both43 $old43 'Auto' $true), (Get-ScannerChoice $both43 $fake43 'Auto' $true), (Get-ScannerChoice $both43 $null), (Get-ScannerChoice $other43 $old43), (Get-ScannerChoice (& $def43 'Normal') $null 'Auto' $true)) | ForEach-Object { "$($_.Name) $($_.Fetch)" }) -join ',') `
+    'SafetyScanner False,SafetyScanner True,SafetyScanner True,SafetyScanner True,Defender False, False,Defender False' 'second opinion: with another virus protection the Safety Scanner, fetched when there is none that works'
+Assert-Equal ((Get-FoundFiles @('C:\a\x.exe', 'C:\a\mail.zip->inside.exe', 'C:\a\box.pst->mail->x.exe', 'pid:12,ProcessStart:1', 'HKLM\SOFTWARE\x', 'C:\gone.exe', 'C:\a\x.exe') { param($p) $p -notlike '*gone*' }) -join ',') 'C:\a\x.exe,C:\a\mail.zip' 'second opinion: which files can be moved away, never a whole mailbox'
+Assert-Equal ((@('C:\Program Files\App\a.exe', 'C:\Windows\a.exe', 'C:\Program Files (x86)\App\sub\b.dll') | ForEach-Object { [bool](Test-FixFile $_ { $true } -Programs) }) -join ',') 'False,True,False' 'virus find: a file of a program may go, one of Windows never'
+Assert-Equal ([bool](Test-FixFile 'C:\Program Files\App' { $false } -Programs)) $true 'virus find: never the folder of a program'
+Assert-Equal ((New-Fix -Kind File -Target 'C:\x\a.exe' -Value 'virus AA' -Text t).Id -ne (New-Fix -Kind File -Target 'C:\x\a.exe' -Value 'virus BB' -Text t).Id) $true 'virus find: another content is another item'
 $t43 = @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found 1 threats.`r`n`r`n<===LIST OF DETECTED THREATS===>`r`n----- Threat information -----`r`nThreat                  : Virus:DOS/EICAR_Test_File`r`nResources               : 2 total`r`n    file                : C:\x\a b.com`r`n    containerfile       : C:\x\c.zip`r`n-----`r`n")
 Assert-Equal "$($t43.Count) $($t43[0].Name) $($t43[0].Items -join '|')" '1 Virus:DOS/EICAR_Test_File C:\x\a b.com|C:\x\c.zip' 'second opinion: reads Defender''s list'
 Assert-Equal @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found no threats.").Count 0 'second opinion: nothing found'
@@ -1132,6 +1139,17 @@ Assert-Equal @(Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-20') |
 $job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
 Assert-Equal "$((New-JobReport -Results $job43) -match 'Virus scan</h2><ul class=''dash''>\s*<li><span>Microsoft Defender found nothing')" 'True' 'second opinion: in the report'
 Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
+# Something found: with a tick in the next scan, and the sheet says when it is dealt with
+$fix43 = New-Fix -Kind File -Target 'C:\Users\Pat\a.exe' -Value 'virus AA' -Text 'Stop it and move it to the evidence folder'
+$see43 = [pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T11:30:00'; Verdict = 'Amber'; Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Virus scan'; Title = 'Trojan:Win32/Sample.A in C:\Users\Pat\a.exe'; Fix = $fix43 }); Tools = @(); Instances = @(); Sessions = @(); Connections = @() }
+$hit43 = [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Red'; ExitCode = 2; Targets = @('Microsoft Safety Scanner', $fix43.Id); NextStep = 'Microsoft Safety Scanner found 1 thing that needs your attention.' }
+$gone43 = [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T12:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @($fix43.Id); Findings = @() }
+Assert-Equal (Get-JobSummary -Results @($hit43, $see43)).Scanner.Text $hit43.NextStep 'virus find: open until somebody deals with it'
+$j43 = Get-JobSummary -Results @($hit43, $see43, $gone43); Assert-Equal "$($j43.Scanner.Text) $(Format-FixedList $j43.Fixed)" 'Microsoft Safety Scanner found 1 file, removed. Malware removed: a.exe (Trojan:Win32/Sample.A)' 'virus find: removed, on the sheet'
+Assert-Equal (Get-JobSummary -Results @($hit43, $see43) -Marks @{ 'Virus scan|Trojan:Win32/Sample.A in C:\Users\Pat\a.exe' = 'wrong' }).Scanner.Text 'Microsoft Safety Scanner found nothing harmful.' 'virus find: a false alarm is not on the customer''s sheet'
+$one43 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk43-$PID"; [void][IO.Directory]::CreateDirectory($one43); Save-OneClickJob -OutputRoot $one43 -Job (New-OneClickJob -Keys 'anydesk' -VirusScan $true)
+Assert-Equal (Get-OneClickJob -OutputRoot $one43).VirusScan $true 'one-click: the virus scan at the end is remembered across a restart'
+Remove-Item $one43 -Recurse -Force
 
 # ---------------------------------------------------------------------------
 # Version 2.5: the toolkit updates itself
@@ -1354,6 +1372,45 @@ $p48 = @(Get-BrowserPolicyFindings -Read $read -Keys { param($h, $p) if ($p -lik
 Assert-Equal (@($p48 | ForEach-Object { "$($_.Title -replace ' \(all users\)'): $($_.Fix.Data.Changes.Count)" }) -join '; ') "Chrome is forced to keep an extension: $('b' * 32): 2; Chrome always opens these pages: http://y.test: 2; Chrome has a fixed search engine: http://x.test: 3" 'policies: everything that belongs to it goes, so that the browser is not "managed" any more'
 
 Assert-Equal "$(@(Get-BrowserList | Where-Object { $_[0] -eq 'Edge' })[0][2])" 'msedge' 'browser: the list gives one browser at a time'
+# 43b. Remote tools without a known name
+$pr = { param($id, $path, $parent = 4) [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; ExecutablePath = $path } }; $co = { param($id, $to, $state = 'Established') [pscustomobject]@{ OwningProcess = $id; State = $state; RemoteAddress = $to; RemotePort = 9500 } }
+$u43 = @(Select-UnknownRemote -Processes @((& $pr 10 'C:\ProgramData\X\a.exe'), (& $pr 11 'C:\ProgramData\X\sub\b.exe' 10), (& $pr 12 'C:\Other\c.exe' 10), (& $pr 13 'C:\Tool\known.exe'), (& $pr 14 'C:\App\d.exe'), (& $pr 15 'C:\App\e.exe')) `
+    -Connections @((& $co 10 '203.0.113.5'), (& $co 10 '203.0.113.6'), (& $co 11 '203.0.113.5'), (& $co 12 '203.0.113.5'), (& $co 13 '203.0.113.5'), (& $co 14 '192.168.1.5'), (& $co 15 '203.0.113.5' 'Listen'), (& $co 99 '203.0.113.5')) `
+    -Starts @([pscustomobject]@{ Path = 'c:\programdata\x\A.exe'; What = "service 'X'" }, [pscustomobject]@{ Path = 'C:\Tool\known.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\d.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\e.exe'; What = 't' }) -Known 13)
+Assert-Equal (($u43 | ForEach-Object { "$($_.Path) $($_.What)" }) -join '; ') "C:\ProgramData\X\a.exe service 'X'; C:\ProgramData\X\sub\b.exe service 'X'" 'unknown remote tool: starts by itself and is connected to the internet, also through a helper next to it'
+Assert-Equal "$(Format-FixedList 'Virus protection (Defender real-time) is OFF')" 'Virus protection switched back on' 'sheet: says what was done, not what was wrong'
+Assert-Equal "$(Format-FixedList 'Possible remote tool in C:\ProgramData\X\a.exe')" 'Unknown remote tool removed: a.exe' 'unknown remote tool: on the sheet'
+Assert-Equal (@(foreach ($h in '139.59.32.221', '139.59.32.22', 'dr.updateeasy.online', 'updateeasy.online.example') { Test-HostListed $h @($cfg.Watchlist.knownBadHosts) }) -join ' ') 'True False True False' 'known-bad: servers of InfraSync'
+
+# 48b. Firefox: the same rules, other files
+$pj = "// Mozilla User Preferences`r`nuser_pref(`"a.b`", `"x\`"y`");`r`nuser_pref(`"browser.startup.homepage`", `"http://quick-search.example.test/|https://mail.google.com/`");`r`nuser_pref(`"c`", 3);`r`n"
+$p = ConvertFrom-FirefoxPrefs $pj; Assert-Equal "$($p['a.b']) $($p['c']) $($p['browser.startup.homepage'])" 'x"y 3 http://quick-search.example.test/|https://mail.google.com/' 'firefox: settings read'
+Assert-Equal (Edit-FirefoxPref $pj 'browser.startup.homepage') ($pj -replace '(?m)^user_pref\("browser.*\r\n') 'firefox: takes one line out and nothing else'
+Assert-Equal (Edit-FirefoxPref (Edit-FirefoxPref $pj 'x.y' '2') 'x.y') $pj 'firefox: a setting put in and taken out again leaves the file as it was'
+Assert-Equal "$(Edit-FirefoxPref $pj 'nope')|$(Edit-FirefoxPref $pj 'a')" '|' 'firefox: nothing to change'
+# A block with a repeat that reaches into itself: "ab" + 8 more of it, then the last letters as they are
+$lz = [Text.Encoding]::ASCII.GetBytes("mozLz40`0") + [BitConverter]::GetBytes([uint32]15) + [byte[]](0x24, 97, 98, 2, 0, 0x50) + [Text.Encoding]::ASCII.GetBytes('END:)')
+Assert-Equal (ConvertFrom-MozLz4 $lz) 'ababababababEND:)'.Substring(2) 'firefox: unpacks its own format'
+$bad48 = foreach ($b in [byte[]](1, 2, 3), ([byte[]]($lz[0..12] + 97, 98, 9, 0, 0x50)), ([byte[]]$lz[0..15])) { try { [void](ConvertFrom-MozLz4 $b); 'read' } catch { 'refused' } }; Assert-Equal "$bad48" 'refused refused refused' 'firefox: a damaged file is refused'
+$eng = ConvertFrom-JsonText '{"version":13,"engines":[{"id":"google","_name":"Google","_isConfigEngine":true},{"id":"abc","_name":"Quick Search","_loadPath":"[user]","_urls":[{"type":"application/x-suggestions+json","template":"https://www.google.com/x"},{"template":"http://quick-search.example.test/s?q={searchTerms}"}]}],"metaData":{"defaultEngineId":"abc"}}'
+$s48 = @(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $eng $p)); Assert-Equal (($s48 | ForEach-Object { "$($_.Kind) $($_.Name) $($_.Severity) $($_.On)" }) -join '; ') 'search Quick Search (quick-search.example.test) Medium True; startup quick-search.example.test Medium True' 'firefox: hijacked search and start page'
+$eng['metaData']['defaultEngineId'] = 'google'; Assert-Equal "$(@(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $eng @{})).Count) $(@(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $null @{})).Count)" '0 0' 'firefox: its own search, or none known: fine'
+$fd = 'C:\Users\Pat\AppData\Roaming\Mozilla\Firefox\Profiles\ab.default-release'
+$ff48 = foreach ($x in @('search', 'search.json.mozlz4', ''), @('startup', 'prefs.js', ''), @('quiet', 'prefs.js', ''), @('notifications', 'permissions.sqlite', ''), @('extension', 'extensions.json', "$fd\extensions\a@b.xpi"), @('extension', 'extensions.json', 'C:\Program Files\X\a.xpi'), @('extension', 'extensions.json', "$fd\extensions\..\..\a.xpi")) {
+    $i = New-BrowserItem -Kind $x[0] -Id 'x' -Severity 'Medium' -Path $x[2] -On $true; $i.Browser = 'Firefox'; $i.Root = $fd; $i.File = "$fd\$($x[1])"; $g = Get-BrowserFix $i; if ($g) { "$($g.Kind) $($g.Final)" } else { 'none' } }
+Assert-Equal ($ff48 -join ',') 'Browser True,Browser True,Browser False,Notify False,Browser True,none,none' 'firefox: fixes, extensions only out of the profile itself'
+
+# 48c. Fake virus alerts in the history. Articles about them and Microsoft's own pages are none.
+$alert48 = @(
+    @('https://werrx01usa0887.web.core.windows.net/index.html?ph0n=+1-888-555-0100', 'Security Center'), @('https://d1a2b3.cloudfront.net/Win/index.html', 'Microsoft Windows Virus Alert - Error #0x268d3'),
+    @('http://192.0.2.7/x/', 'Your computer has been locked'), @('https://alert.example.test/', 'Call Microsoft Support (855) 555-0100'), @('https://x9.ondigitalocean.app/?phone=%2B1%20(877)%20555-0100', ''))
+$fine48 = @(@('https://support.microsoft.com/en-us/windows/protect-yourself', 'Protect yourself from tech support scams - Microsoft Support'), @('https://www.google.com/search?q=microsoft+virus+alert+888-555-0100', 'microsoft virus alert 888-555-0100 - Google Search'),
+    @('https://www.example.com/blog/how-to-remove-virus-alert', 'How to remove "Microsoft Virus Alert" pop-ups'), @('https://shop.example.com/contact', 'Contact us 800-555-0100'), @('https://docs.github.io/guide', 'Getting started'), @('https://myapp.azurewebsites.net/login', 'Sign in'), @('file:///C:/x.html', 'Virus alert 800-555-0100'), @('', ''))
+Assert-Equal "$(@($alert48 | Where-Object { Test-FakeAlert $_[0] $_[1] }).Count) $(@($fine48 | Where-Object { Test-FakeAlert $_[0] $_[1] } | ForEach-Object { $_[0] }))" '5 ' 'fake alerts: the pages, but no articles, searches or ordinary sites'
+$at48 = [datetime]'2026-12-01T10:00:00'; $fa48 = New-TimelineEntry -Time $at48 -Source 'Fake virus alert' -User 'Pat' -Item 'Edge' -From 'x.web.core.windows.net' -Message 'Virus' -Key
+$st48 = @(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'UltraViewer'; Time = $at48.AddMinutes(20) }) -Timeline @($fa48)); Assert-Equal "$($st48.Count) $($st48[0])" "2 2026-12-01 10:00: a page that looks like a fake virus alert was open in Edge on Pat's account (x.web.core.windows.net). Ask whether somebody called the number on it." 'fake alerts: first in the story'
+Assert-Equal "$(@(Get-IncidentStory -Timeline @($fa48)).Count) $(@(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'UltraViewer'; Time = $at48.AddDays(9) }) -Timeline @($fa48)).Count)" '1 1' 'fake alerts: one long before the tool is not the reason'
+
 # 49. The sheet for a PC with adware only
 $ad49 = @{ Tools = @([pscustomobject]@{ Key = 'ad-wavebrowser'; Name = 'Wave Browser'; Severity = 'Medium'; Trusted = $false; Pick = $true; Why = 'running now'; InstalledOn = ''; Controller = '' }, [pscustomobject]@{ Key = 'ad-pccleaner'; Name = 'PC Cleaner'; Severity = 'Medium'; Trusted = $false; Pick = $false; Why = ''; InstalledOn = ''; Controller = '' }) }
 $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49)) -Computer 'PC1'

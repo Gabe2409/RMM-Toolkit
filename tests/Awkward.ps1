@@ -103,6 +103,32 @@ $signIn = Start-Process cmd.exe -ArgumentList '/c exit 7' -Credential $cred -Loa
 Check ($signIn.ExitCode -eq 7) 'held registry: that user can still sign in'
 
 # ---------------------------------------------------------------------------
+Write-Host "`n##### A remote tool that nobody knows, and InfraSync with the tasks that bring it back"
+$new = "$env:ProgramData\Desk Helper\deskhelper.exe"; $sync = "$env:ProgramData\InfraSync\infra-sync-agent.exe"
+foreach ($x in $new, $sync) { New-Item -ItemType Directory (Split-Path $x) -Force | Out-Null }
+Add-Type -OutputType ConsoleApplication -ReferencedAssemblies System.ServiceProcess -OutputAssembly $new -TypeDefinition @'
+using System.Net.Sockets; using System.Threading;
+public class Helper : System.ServiceProcess.ServiceBase {
+    static void Work() { for (;;) { try { using (var c = new TcpClient("github.com", 443)) Thread.Sleep(20000); } catch { Thread.Sleep(500); } } }
+    protected override void OnStart(string[] a) { var t = new Thread(Work); t.IsBackground = true; t.Start(); }
+    public static void Main() { Run(new Helper()); } }
+'@
+Copy-Item $env:SystemRoot\System32\PING.EXE $sync
+New-Service deskhelper -BinaryPathName "`"$new`"" -StartupType Automatic | Out-Null; & sc.exe failure deskhelper reset= 0 actions= restart/500 | Out-Null; Start-Service deskhelper
+foreach ($x in 'Maintenance', 'Recovery') { Register-ScheduledTask $x -Action (New-ScheduledTaskAction -Execute $sync -Argument '-t 127.0.0.1') -Trigger (New-ScheduledTaskTrigger -Daily -At 3am) -User SYSTEM -Force | Out-Null }; Start-ScheduledTask Recovery; Start-Sleep 3
+$r = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'; $r.Result.Findings | Where-Object { $_.Category -eq 'Possible remote tool' } | ForEach-Object { Write-Host "  $($_.Severity) $($_.Title) | $($_.Detail)" }
+$f = @($r.Result.Findings | Where-Object { $_.Category -eq 'Possible remote tool' -and $_.Title -like '*deskhelper.exe' })[0]
+Check ($f -and $f.Severity -eq 'Medium' -and $f.Fix -and -not $f.Fix.On -and $f.Detail -match "service 'deskhelper'") 'unknown remote tool: shown, not ticked'
+$t = $r.Result.Tools | Where-Object { $_.Key -eq 'infrasync' }; Check ($t -and $t.Pick -and "$($t.Items)" -match 'Maintenance' -and "$($t.Items)" -match 'Recovery') 'InfraSync: found with both tasks, ticked'
+$r = Invoke-Toolkit 'RMM-Cleanup.ps1' '-Tool infrasync -Force'; Show-Steps $r
+Check ($r.Exit -eq 0 -and -not (Test-Path (Split-Path $sync)) -and -not (Get-ScheduledTask Maintenance, Recovery -ErrorAction SilentlyContinue)) "InfraSync: gone, and nothing brings it back (exit $($r.Exit))"
+Stop-Service deskhelper; $r = Invoke-Toolkit 'RMM-Triage.ps1' '-SkipFileSweep'; Check (@($r.Result.Findings | Where-Object { $_.Title -eq $f.Title }).Count -eq 1) 'unknown remote tool: still shown when it is not connected any more'; Start-Service deskhelper
+$r = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $($f.Fix.Id) -Force"; Show-Steps $r; Start-Sleep 2
+Check ($r.Exit -eq 0 -and -not (Test-Path $new) -and -not (Get-Process deskhelper -ErrorAction SilentlyContinue)) "unknown remote tool: stopped and moved away (exit $($r.Exit))"
+$r = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $($f.Fix.Id) -Force"; Check ($r.Exit -eq 0 -and (Test-Path $new)) 'unknown remote tool: undo brings it back'
+& sc.exe stop deskhelper *> $null; & sc.exe delete deskhelper *> $null; Start-Sleep 1; Get-Process deskhelper -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item (Split-Path $new) -Recurse -Force -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------------------
 Write-Host "`n##### Windows Management Instrumentation broken"
 $p = New-Fake
 & sc.exe config winmgmt start= disabled | Out-Null; Stop-Service winmgmt -Force -ErrorAction SilentlyContinue; Get-Process WmiPrvSE -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

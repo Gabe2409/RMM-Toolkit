@@ -39,7 +39,8 @@ holds the next step:
 A step that fails doesn't stop the job: the rest is finished, a second try follows, and the report says what is
 left. While an unwanted tool is still there, the PC stays offline.
 
-If you want more: **Second opinion** lets Microsoft's virus scanner look over the PC as well. **Save job file** makes
+If you want more: tick **Virus scan at the end** below the red button, and Microsoft's scanner looks over the PC when
+everything else is done. **Second opinion** starts the same scan by itself. **Save job file** makes
 one zip for your records with the report, logs and saved registry entries, and a checksum for each file; it holds
 private details of the customer. The **[improvement file](#improvement-file)** says what worked and what didn't,
 without anything about the customer.
@@ -88,7 +89,7 @@ PC never looks clean by accident.
 
 ## Adware and hijacked browsers
 
-**Programs.** About 30 are known by name and removed whole. Rogue browsers (Wave Browser, OneLaunch, OneStart and
+**Programs.** About 40 are known by name and removed whole. Rogue browsers (Wave Browser, OneLaunch, OneStart and
 others) and fake cleaners start ticked. Shift, PC Cleaner, Driver Support and the like may have been paid for and start unticked: ask. If only
 adware was found, the PC stays online and needs a restart only if a file is in use. Bookmarks of a rogue browser are saved as a web
 page on the customer's desktop, which Chrome and Edge can import. Passwords are **not** saved; the window warns if there are any.
@@ -107,7 +108,21 @@ Rogue browsers are kept from being installed again.
 
 The toolkit closes the browser for this, after your one yes. It sets no policy, so the browser doesn't say it is
 "managed by your organization". If the customer is signed in to the browser on other devices, the extension has to go there as well,
-or the sync may bring it back; the report says so. In Firefox, extensions are checked, but not search and notifications.
+or the sync may bring it back; the report says so.
+
+**Firefox.** The same rules for search, start page, extensions and pop-up sites. If the search was hijacked, Firefox starts again
+with its own list of search engines, so one that the customer added by hand has to be added again. There is no fresh profile here.
+
+**Fake virus alerts.** Many jobs begin with a page that looks like a Microsoft warning and shows a phone number. The scan looks for such
+pages in the history of the last 30 days, in every browser. Likely ones appear under **What happened**, with the time. They are not on
+the customer's sheet and not in the improvement file, and nothing else from the history is written down.
+
+## Remote tools without a known name
+
+New scam tools appear faster than any list. So the scan also shows every program that isn't signed, starts by itself and
+is connected to the internet at that moment as a **Possible remote tool**. It starts unticked, because home-made and small programs
+look the same: ask the customer. One tick stops it and moves it to the evidence folder, and **Undo fixes** brings it back. Only a
+program that talks to an address on the known-bad list starts ticked. It stays in the list when the PC goes offline.
 
 ## What can be fixed
 
@@ -176,10 +191,15 @@ or the keyboard depend on it.
 
 **Second opinion.** The toolkit knows remote tools, a virus scanner knows malware. The button starts a scan with
 Microsoft Defender, updates it first if the PC is online, and also looks into the folders that Defender was told
-to ignore. If another virus protection is in charge, put
-[Microsoft Safety Scanner](https://learn.microsoft.com/en-us/defender-endpoint/safety-scanner-download) (`msert.exe`, works for
-10 days after the download) next to `Launch.bat`; the toolkit starts it only if Microsoft signed it. The toolkit downloads nothing by itself.
-Defender deals with what it finds as always; the Safety Scanner and the scan of ignored folders only list it.
+to ignore. If another virus protection such as Bitdefender is in charge, the toolkit fetches
+[Microsoft Safety Scanner](https://learn.microsoft.com/en-us/defender-endpoint/safety-scanner-download) (about 230 MB) from
+Microsoft once the PC is online, starts it only if Microsoft signed it, and keeps it as `msert.exe` next to `Launch.bat` for the next PC. After
+10 days it gets a new one. Nothing else is downloaded.
+
+Defender deals with what it finds as always. What the Safety Scanner finds, and what lies in ignored folders, is listed under **Findings**.
+Nothing there is ticked by itself, because the scanner flags harmless programs too: look at the name and the place. What you tick is
+moved to the evidence folder and can be undone. Files in places the toolkit doesn't touch are listed without a tick box: start
+`msert.exe` by hand for those.
 
 ## Staying up to date
 
@@ -476,7 +496,9 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 - **What happened** is put together from what Windows and the tools recorded. If a download is named as the
   way in, it is the likely one, not proof.
 - Device management: the toolkit reads which server manages the PC, it doesn't disconnect it.
-- Firefox: extensions and policies are checked, search, start pages and sites that may send notifications are not.
+- A **Possible remote tool** has to be connected during a scan. One that was asleep is only noticed by where it starts from.
+- After an unknown tool was moved away, its startup entry may stay behind, pointing to nothing.
+- The Safety Scanner next to another virus protection was tested with a stand-in for that protection, not with a real Bitdefender.
 - A block stops programs. It can't stop a customer from being talked into another remote tool.
 
 ## Credits

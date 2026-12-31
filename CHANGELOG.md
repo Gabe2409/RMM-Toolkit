@@ -1,5 +1,21 @@
 # Changes
 
+## 2.12.0
+
+- **The second opinion works next to Bitdefender and others.** The toolkit fetches Microsoft's Safety Scanner itself once the
+  PC is online, starts it only if Microsoft signed it, and keeps it on the stick for 10 days. Not yet tried next to a real Bitdefender.
+- **Virus scan at the end.** A tick below the red button adds the scan to the job. The window remembers your choice.
+- **What the scan finds can be removed.** Each file is listed with a tick box, unticked, because the scanner flags harmless
+  files too. What you tick is moved to the evidence folder and can be undone.
+- **Firefox, the same as Chrome.** A hijacked search, start page and pop-up sites are found, ticked and taken out.
+- **Fake virus alerts.** The scan looks for pages of the "call Microsoft" kind in the browser history of the last 30 days
+  and shows them under What happened, never on the customer's sheet.
+- **Possible remote tools.** A program without a signature that starts by itself and is connected to the internet is shown even if nobody
+  has a name for it. Unticked; one tick stops it and moves it away, with undo.
+- **New names:** InfraSync / SysCore Agent with its servers and the scheduled tasks that bring it back, and nine programs of
+  the TamperedChef kind, such as S3-Forge, ManualFinder and JustAskJacky.
+- Firefox's own parts are no longer listed as extensions that were added lately.
+
 ## 2.11.0
 
 - **Adware goes by name.** Wave Browser, OneLaunch, OneStart, WebDiscover, fake cleaners and about 30 others are removed

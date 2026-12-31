@@ -7,11 +7,13 @@
 .DESCRIPTION
     Microsoft Defender when it runs on this PC. Its signatures are updated first if the PC is online. Folders that
     Defender was told to ignore are looked at as well: attackers add such exceptions.
-    When another virus protection is in charge: Microsoft Safety Scanner, if msert.exe lies next to
-    the toolkit. Nothing is downloaded, and only a copy signed by Microsoft is started.
+    When another virus protection is in charge: Microsoft Safety Scanner (msert.exe). The toolkit downloads
+    it from Microsoft (about 230 MB) and keeps it next to itself; a copy older than 10 days no longer works
+    and is fetched again. Only a copy signed by Microsoft is started.
 
     Defender treats what it finds the way it always does, normally by moving it to its quarantine.
-    In ignored folders, and with the Safety Scanner, things are only listed.
+    In ignored folders, and with the Safety Scanner, things are only listed: the next scan of the toolkit
+    offers each of these files with a tick, and what is ticked goes to the evidence folder.
 
 .PARAMETER Scan
     Quick (places where malware usually sits, some minutes) or Full (every file, can take hours).
@@ -40,18 +42,32 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-foreach ($m in 'Common', 'Scanner') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
+foreach ($m in 'Common', 'Settings', 'Scanner') { Import-Module (Join-Path $PSScriptRoot "lib\RMMToolkit.$m.psm1") -Force -DisableNameChecking }
 $out = Initialize-TriageOutput -Root $OutputRoot -Label 'second-opinion' -ProgressFile $ProgressFile
 Write-TriageLog "Second-Opinion | Host $env:COMPUTERNAME | Scan=$Scan | Scanner=$Scanner"
 if (-not (Test-IsAdmin)) { Write-TriageLog 'Must be run as Administrator. Nothing was scanned.' -Level ERROR; exit 10 }
 
 $findings = [System.Collections.Generic.List[object]]::new(); $notes = [System.Collections.Generic.List[string]]::new()
 function Add-Found($Severity, $Title, $Detail) { $findings.Add((New-Finding -Severity $Severity -Category 'Virus scan' -Title $Title -Detail $Detail)); Write-TriageLog "[$Severity] $Title $Detail" -Level $(if ($Severity -eq 'High') { 'HIGH' } elseif ($Severity -eq 'Medium') { 'WARN' } else { 'INFO' }) }
+# The files among it that can be moved away: the next scan of the toolkit offers them with a tick
+$finds = [System.Collections.Generic.List[object]]::new(); $script:byHand = $false
+function Add-Files($Name, $Items) {
+    # Returns whether all of it can be ticked
+    $files = @(Get-FoundFiles $Items); $can = 0
+    foreach ($p in $files) { $sha = Get-FileHashSafe $p; if (New-VirusFix $p $sha) { $can++ }; if (@($finds | Where-Object { $_.Path -eq $p }).Count -eq 0 -and $sha) { $finds.Add([pscustomobject]@{ Name = $Name; Path = $p; Sha = $sha }) } }
+    $all = $files.Count -gt 0 -and $can -eq $files.Count; if (-not $all) { $script:byHand = $true }
+    return $all
+}
 
 Write-ToolkitProgress 2 'Looking for a scanner'
 $status = Get-DefenderStatus; $stick = Find-SafetyScanner $PSScriptRoot
-$use = Get-ScannerChoice -Status $status -Stick $stick -Wanted $Scanner
+$use = Get-ScannerChoice -Status $status -Stick $stick -Wanted $Scanner -Online ([bool]@(Get-OnlineAdapters).Count)
 if (-not $use.Name) { Write-TriageLog $use.Why -Level ERROR; exit 17 }
+if ($use.Fetch) {
+    Write-TriageLog "Another virus protection is in charge here, or Defender does not run. Downloading Microsoft Safety Scanner (about 230 MB)"
+    try { $stick = Save-SafetyScanner -Folder $PSScriptRoot } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; Write-TriageLog "Microsoft's scanner could not be downloaded: $($e.Message)" -Level ERROR; exit 17 }
+    Write-TriageLog "Downloaded: $($stick.Path)"
+}
 $name = if ($use.Name -eq 'Defender') { 'Microsoft Defender' } else { 'Microsoft Safety Scanner' }
 $start = Get-Date; $done = $false; $limit = if ($MaxMinutes) { $MaxMinutes } elseif ($Scan -eq 'Full') { 600 } else { 90 }; $kind = $Scan.ToLowerInvariant()
 
@@ -79,7 +95,7 @@ if ($use.Name -eq 'Defender') {
     foreach ($p in ($skip | Where-Object { $_ -match '^[A-Za-z]:\\[^"*?]*[^"*?\\]\\?$' } | Select-Object -First 20)) {
         $x = Invoke-Scanner -Path $exe -Arguments "-Scan -ScanType 3 -File `"$($p.TrimEnd('\'))`" -DisableRemediation" -Minutes 30 -What "Scanning a folder Defender ignores: $p" -From 80 -To 95
         $x.Text | Add-Content (Join-Path $out 'defender-output.txt') -Encoding UTF8
-        $list = @(ConvertFrom-DefenderText $x.Text); foreach ($f in $list) { Add-Found 'High' "$name found $($f.Name) in a place it was told to ignore" "$(($f.Items | Select-Object -First 5) -join '; '). Nothing was removed: take the exception away first (see the scan), then scan again." }
+        $list = @(ConvertFrom-DefenderText $x.Text); foreach ($f in $list) { $can = Add-Files $f.Name $f.Items; Add-Found 'High' "$name found $($f.Name) in a place it was told to ignore" "$(($f.Items | Select-Object -First 5) -join '; '). Nothing was removed$(if ($can) { ' yet: scan with the toolkit and tick it. Take the exception away, too' } else { ': take the exception away first (see the scan), then scan again' })." }
         if ($x.Code -eq 2 -and -not $list) { Add-Found 'High' "$name found something in $p, which it was told to ignore" 'See defender-output.txt.' } elseif ($x.Code -notin 0, 2) { $notes.Add("Could not be scanned: $p") }
     }
     $blind = @(@($skip | Where-Object { $_ -notmatch '^[A-Za-z]:\\[^"*?]*[^"*?\\]\\?$' }) + @($status.ExclusionProcess | ForEach-Object { "files opened by $_" }) + @($status.ExclusionExtension | ForEach-Object { "all .$("$_".TrimStart('.')) files" }))
@@ -93,11 +109,12 @@ if ($use.Name -eq 'Defender') {
     $text = if ([IO.File]::Exists($log) -and [IO.File]::GetLastWriteTime($log) -ge $start) { [IO.File]::ReadAllText($log) } else { '' }
     $r = ConvertFrom-SafetyScannerLog $text; $r.Lines | Set-Content (Join-Path $out 'msert-output.txt') -Encoding UTF8
     $done = $r.Finished -and $r.Code -in 0, 6, 7, 8, 9, 10, 11, 12, 13
-    foreach ($f in $r.Found) { Add-Found 'High' "$name found $($f.Name)" "$(if ($f.Items) { "$(($f.Items | Select-Object -First 5) -join '; '). " })$(if ($f.Running) { 'It is running. ' })Nothing was removed. Start $($stick.Path) by hand to have it removed." }
+    foreach ($f in $r.Found) { $can = Add-Files $f.Name $f.Items; Add-Found 'High' "$name found $($f.Name)" "$(if ($f.Items) { "$(($f.Items | Select-Object -First 5) -join '; '). " })$(if ($f.Running) { 'It is running. ' })Nothing was removed$(if ($can) { ' yet: scan with the toolkit and tick it' } else { ". Start $($stick.Path) by hand to have it removed" })." }
     if ($done -and $r.Code -ne 0 -and -not $r.Found) { Add-Found 'High' "$name found something (code $($r.Code))" "See msert-output.txt. Start $($stick.Path) by hand to have it removed." }
-    if ($null -eq $s.Code) { $notes.Add("The scan was stopped after $limit minutes.") } elseif (-not $done) { $notes.Add("It ended with code $($s.Code). A copy older than 10 days no longer works: download it again.") }
+    if ($null -eq $s.Code) { $notes.Add("The scan was stopped after $limit minutes.") } elseif (-not $done) { $notes.Add("It ended with code $($s.Code). See msert-output.txt.") }
 }
 
+if ($done -or $finds.Count) { Save-VirusFinds -OutputRoot $OutputRoot -Scanner $name -Finds $finds }
 $bad = @($findings | Where-Object { $_.Severity -eq 'High' }); $hits = @($findings | Where-Object { $_.Title -match ' found ' })
 $minutes = [Math]::Max(1, [int]((Get-Date) - $start).TotalMinutes)
 $next = if ($bad) { "$name found $($bad.Count) thing$(if ($bad.Count -ne 1) { 's' }) that need$(if ($bad.Count -eq 1) { 's' }) your attention." } elseif ($hits) { "$name found $($hits.Count) thing$(if ($hits.Count -ne 1) { 's' }) and dealt with $(if ($hits.Count -eq 1) { 'it' } else { 'them' }). Scan once more to be sure." }
@@ -107,6 +124,6 @@ foreach ($n in $notes) { $findings.Add((New-Finding -Severity 'Info' -Category '
 $sum = @("SECOND OPINION - $name", '==============', "Computer name : $env:COMPUTERNAME", "Date/time     : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')", "Scan          : $kind, $minutes min", '', "Result: $next", '') + @($findings | ForEach-Object { "  [$($_.Severity)] $($_.Title) $($_.Detail)" })
 $sum | Set-Content (Join-Path $out 'second-opinion.txt') -Encoding UTF8
 Write-TriageLog $next -Level $(if ($bad) { 'HIGH' } elseif ($code) { 'WARN' } else { 'OK' })
-Write-ToolkitResult -Folder $out -Tool Scanner -ExitCode $code -Verdict $(if ($bad) { 'Red' } elseif ($code -or @($findings | Where-Object { $_.Severity -eq 'Medium' }).Count) { 'Amber' } else { 'Green' }) -Targets $name -Findings $findings -NextStep $next -SummaryPath (Join-Path $out 'second-opinion.txt')
+Write-ToolkitResult -Folder $out -Tool Scanner -ExitCode $code -Verdict $(if ($bad) { 'Red' } elseif ($code -or @($findings | Where-Object { $_.Severity -eq 'Medium' }).Count) { 'Amber' } else { 'Green' }) -Targets (@($name) + @(if (-not $script:byHand) { $finds | ForEach-Object { (New-VirusFix $_.Path $_.Sha).Id } })) -Findings $findings -NextStep $next -SummaryPath (Join-Path $out 'second-opinion.txt')
 Write-ToolkitProgress 100 'Finished'
 exit $code

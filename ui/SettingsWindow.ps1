@@ -23,7 +23,7 @@ function Show-SettingsWindow {
     $state = @{ Saved = $false }
     $c.BtnSave.Add_Click({
         try {
-            $new = New-MySettings
+            $new = New-MySettings; $new.virusScan = $old.virusScan
             $new.company.name = $c.TxtName.Text.Trim(); $new.company.phone = $c.TxtPhone.Text.Trim(); $new.company.email = $c.TxtEmail.Text.Trim(); $new.company.website = $c.TxtSite.Text.Trim()
             foreach ($x in @('TxtHosts', 'trustedTenantHosts'), @('TxtBad', 'knownBadHosts')) { $new.($x[1]) = @($c[$x[0]].Text -split '[\r\n,;]+' | Where-Object { $_.Trim() } | ForEach-Object { ConvertTo-HostEntry $_ } | Select-Object -Unique) }
             $wrong = @(Test-MySettings $new)

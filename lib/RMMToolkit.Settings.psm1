@@ -370,10 +370,11 @@ function Test-FixFile {
         places where users and their downloads live, and never through a link:
         a folder that points to System32 must not make Windows' files a target.
         Directly in C:\Users are the folders of the users, but a file there was put there by somebody.
+        Programs = a single file of an installed program may go too: a virus scanner named it.
     #>
-    param([string]$Path, [scriptblock]$IsFile = { param($p) [IO.File]::Exists($p) })
+    param([string]$Path, [scriptblock]$IsFile = { param($p) [IO.File]::Exists($p) }, [switch]$Programs)
     if ($Path -notmatch '^[A-Za-z]:\\' -or $Path -match '(^|\\)\.\.?(\\|$)|[*?"<>|]') { return 'not a full path' }
-    if ($Path -match '^[A-Za-z]:\\(Windows|Program Files|Program Files \(x86\)|Recovery|Boot|EFI|\$[^\\]+)(\\|$)') { return 'in a folder of Windows or of installed programs' }
+    if ($Path -match '^[A-Za-z]:\\(Windows|Program Files|Program Files \(x86\)|Recovery|Boot|EFI|\$[^\\]+)(\\|$)' -and -not ($Programs -and $Matches[1] -like 'Program Files*' -and (& $IsFile $Path))) { return 'in a folder of Windows or of installed programs' }
     if ($Path -match '^[A-Za-z]:\\(Users(\\[^\\]+(\\(AppData(\\(Local|LocalLow|Roaming)(\\(Temp|Microsoft|Programs))?)?|Desktop|Documents|Downloads|Pictures|Music|Videos))?)?|ProgramData(\\Microsoft)?|PerfLogs)?\\?$' -and -not (& $IsFile $Path)) { return 'a main folder' }
     $p = $Path
     while ($p -and $p.Length -gt 3) {
@@ -394,6 +395,55 @@ function New-FileFix {
     param([string]$Path, [string]$Text = 'Move it to the evidence folder', [switch]$On)
     if (Test-FixFile $Path) { return $null }
     New-Fix -Kind 'File' -Target $Path -Text $Text -Data @{ Path = $Path } -On:$On
+}
+
+function New-VirusFix {
+    # A file that a virus scanner named. Its content is part of the id: another file at the same place is not what was found.
+    param([string]$Path, [string]$Sha)
+    if (-not $Sha -or (Test-FixFile $Path -Programs)) { return $null }
+    New-Fix -Kind 'File' -Target $Path -Value "virus $Sha" -Text 'Stop it and move it to the evidence folder' -Data @{ Path = $Path; Virus = $true }
+}
+
+function Save-VirusFinds {
+    # What the last virus scan found, for later scans and for the removal. Only administrators can change it: a fix moves what it names. Finds = Name, Path, Sha
+    # possible-tools.json holds what Select-UnknownRemote found: once the PC is offline nothing is connected any more.
+    param([Parameter(Mandatory)][string]$OutputRoot, [string]$Scanner, $Finds = @(), [string]$File = 'virus-finds.json')
+    Save-AdminFile -Path (Join-Path $OutputRoot $File) -Text (ConvertTo-Json -Depth 4 -InputObject ([pscustomobject][ordered]@{ Computer = $env:COMPUTERNAME; Time = (Get-Date).ToString('o'); Scanner = $Scanner; Finds = @($Finds) }))
+}
+
+function Get-VirusFinds {
+    # Those of them that are still here unchanged, each with its Fix ($null where only the scanner itself should touch it)
+    param([Parameter(Mandatory)][string]$OutputRoot, [string]$File = 'virus-finds.json')
+    $x = Read-AdminFile (Join-Path $OutputRoot $File)
+    foreach ($f in @(Get-Prop $x 'Finds')) {
+        if (-not $f -or -not [IO.File]::Exists([string]$f.Path) -or (Get-FileHashSafe $f.Path) -ne $f.Sha) { continue }
+        [pscustomobject]@{ Name = [string]$f.Name; Path = [string]$f.Path; Sha = [string]$f.Sha; Note = [string](Get-Prop $f 'Note'); Scanner = [string]$x.Scanner; Title = "$($f.Name) in $($f.Path)"; Fix = (New-VirusFix $f.Path $f.Sha) }
+    }
+}
+
+function Select-UnknownRemote {
+    <#
+        Pure. Programs that start by themselves and are connected to the internet right now, and are none of the
+        tools already known: what a remote tool that nobody has a name for looks like. Whether they are signed
+        is asked afterwards. Starts = Path and What for everything that starts by itself. Known = process ids.
+    #>
+    param($Processes = @(), $Connections = @(), $Starts = @(), [int[]]$Known = @())
+    $by = @{}; foreach ($p in $Processes) { if ($p) { $by[[int]$p.ProcessId] = $p } }
+    $what = @{}; foreach ($s in $Starts) { if ($s -and $s.Path -and -not $what[[string]$s.Path]) { $what[[string]$s.Path] = [string]$s.What } }
+    $seen = @{}
+    foreach ($c in $Connections) {
+        if (-not $c -or $c.State -ne 'Established' -or (Test-PrivateAddress $c.RemoteAddress) -or $Known -contains [int]$c.OwningProcess) { continue }
+        $p = $by[[int]$c.OwningProcess]; if (-not $p -or -not $p.ExecutablePath -or $seen[$p.ExecutablePath]) { continue }
+        # Itself, or started by a program next to it that does
+        $why = $what[$p.ExecutablePath]; $q = $p
+        for ($i = 0; -not $why -and $i -lt 3; $i++) {
+            $q = $by[[int]$q.ParentProcessId]; if (-not $q -or -not $q.ExecutablePath) { break }
+            if ($p.ExecutablePath.StartsWith(($q.ExecutablePath -replace '[^\\]+$'), [StringComparison]::OrdinalIgnoreCase)) { $why = $what[$q.ExecutablePath] }
+        }
+        if (-not $why) { continue }
+        $seen[$p.ExecutablePath] = $true
+        [pscustomobject]@{ Path = [string]$p.ExecutablePath; What = $why; To = [string]$c.RemoteAddress; Port = [int]$c.RemotePort }
+    }
 }
 
 function Get-HelperKind {

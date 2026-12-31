@@ -31,6 +31,13 @@ foreach ($s in 'https://pop1.example.test:443,*', 'https://pop2.example.test:443
 [IO.File]::WriteAllText($prefs, $ed, (New-Object Text.UTF8Encoding $false))
 if (-not (Test-Path "$real\Default\Bookmarks")) { [IO.File]::WriteAllText("$real\Default\Bookmarks", '{"roots":{"bookmark_bar":{"children":[{"id":"5","name":"Kept","type":"url","url":"https://kept.example.test/"}],"id":"1","name":"Bookmarks bar","type":"folder"},"other":{"children":[],"id":"2","name":"Other","type":"folder"},"synced":{"children":[],"id":"3","name":"Mobile","type":"folder"}},"version":1}') }
 
+# A visit to a fake virus alert, and one that is nobody's business
+$now = [long]([datetime]::UtcNow.ToFileTimeUtc() / 10)
+foreach ($v in @(901, 'https://werrx01.web.core.windows.net/index.html?ph0n=1-888-555-0100', 'Microsoft Virus Alert'), @(902, 'https://private.example.test/diary', 'My diary')) {
+    [void](Invoke-Sqlite "$real\Default\History" "INSERT INTO urls (id, url, title, visit_count, typed_count, last_visit_time, hidden) VALUES ($($v[0]), ?, ?, 1, 0, $now, 0)" $v[1], $v[2] -Write)
+    [void](Invoke-Sqlite "$real\Default\History" "INSERT INTO visits (id, url, visit_time, from_visit, transition, segment_id, visit_duration) VALUES ($($v[0]), $($v[0]), $now, 0, 805306368, 0, 0)" -Write)
+}
+
 # ---- Scan, clean while it is open
 # With the same folder name as before: under another one the browser has another key and throws out all protected settings
 Start-Process $exe -ArgumentList "--user-data-dir=$lab", '--no-first-run', '--no-default-browser-check', 'about:blank'
@@ -39,6 +46,7 @@ Check (Test-BrowserOpen $real) "$Only is open"
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'
 $resets = { @(foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Get-Node $o 'prefs' 'tracked_preferences_reset' }) }; $reset = @(& $resets)
 foreach ($n in 'Secure Preferences', 'Preferences') { $o = ConvertFrom-JsonText (Read-SharedText "$real\Default\$n"); Write-Host "  $n while open: start $(Get-Node $o 'session' 'restore_on_startup') $(Get-Node $o 'session' 'startup_urls'), home $(Get-Node $o 'homepage') $(Get-Node $o 'homepage_is_newtabpage'), search $(Get-Node $o 'default_search_provider_data' 'template_url_data' 'url'), reset $(Get-Node $o 'prefs' 'preference_reset_time'), extension $([bool](Get-Node $o 'extensions' 'settings' $ext))" }
+$story = @($t.Result.Timeline | Where-Object { $_.Source -eq 'Fake virus alert' }); Check ($story.Count -eq 1 -and $story[0].Message -match "werrx01.*in $Only") "the fake virus alert is part of what happened: $(@($story)[0].Message)"
 $f = @(& $show $t); $on = @($f | Where-Object { $_.Fix -and $_.Fix.On })
 foreach ($x in @(if ($Only -eq 'Chrome') { 'searches with Quick Search \(quick-search\.example\.test\)' }) + 'opens at start: quick-search\.example\.test', 'has the start page quick-search\.example\.test', 'extension known to be malicious', 'notifications: https://pop1', 'notifications: https://pop2', 'lets every site ask') {
     # Without the search as proof, a page is only a question

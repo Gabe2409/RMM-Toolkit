@@ -125,7 +125,7 @@ $work['Events']      = {
     try { & $get @{ LogName = 'Security'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 1102; StartTime = $Since } | ForEach-Object {
         $v = @($_.Properties | ForEach-Object { [string]$_.Value }); [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Log emptied'; Id = 1102; User = $(if ($v.Count -gt 1) { $v[1] } else { '' }); Message = 'Security'; Values = $v } } } catch { }
 }
-if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems } }
+if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems }; $work['Alerts'] = { param($DetectDays) Get-FakeAlerts -Since (Get-Date).AddDays(-$DetectDays) } }
 if (-not $SkipFileSweep) {
     $work['Files'] = {
         param($Since, $Hiding, $Programs, $BrowserData, $Exclude)
@@ -291,8 +291,9 @@ if ($rules) {
 }
 
 # What Microsoft's scanner said about this PC lately (Second-Opinion.ps1)
-$opinion = Get-ScannerSummary -Results $earlier
-if ($opinion) { Add-Finding $(if ($opinion.Verdict -eq 'Red') { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($opinion.Verdict -eq 'Red') { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
+$opinion = Get-ScannerSummary -Results $earlier; $virus = @(Get-VirusFinds -OutputRoot $OutputRoot)
+foreach ($v in $virus) { Add-Finding 'Medium' 'Virus scan' $v.Title "Found by $($v.Scanner). $(if ($v.Fix) { 'Nothing is ticked by itself: it now and then flags harmless programs too. Look at the name and the place, or ask the customer. Can be undone.' } else { "The toolkit does not touch this place. Start msert.exe next to the toolkit by hand to have it removed." })" -Fix $v.Fix }
+if ($opinion) { $open = $opinion.Verdict -eq 'Red' -and -not $opinion.Watched; Add-Finding $(if ($open) { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($open) { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
 
 # Remote access that is part of Windows
 foreach ($b in $d['BuiltIn']) { Add-Finding $b.Severity 'Windows remote access' $b.Title $b.Detail -Fix $b.Fix }
@@ -418,6 +419,20 @@ foreach ($h in $d['Hidden']) {
     Add-Finding $h.Severity 'Startup' (Get-HiddenStartTitle $h) "It $(if ($h.Why -match '^(runs|fetches)') { $h.Why } else { "stands out: $($h.Why)" }). Where: $(if ($h.Hive) { "$($h.Hive)\" })$($h.Path)$(if ($h.Name) { ", $($h.Name)" })$user" -Fix (New-HiddenStartFix $h -On:($h.Severity -eq 'High'))
 }
 Save-Csv 'autostart' $autoRows.ToArray()
+
+# A remote tool that nobody has a name for yet: not signed, starts by itself, connected right now
+$starts = @($auto | ForEach-Object { [pscustomobject]@{ Path = (Get-CommandTargetPath $_.Command); What = "$($_.Kind.ToLowerInvariant()) '$($_.Name)'" } }) + @($services | Where-Object { $_.StartMode -like 'Auto*' } | ForEach-Object { [pscustomobject]@{ Path = (Get-CommandTargetPath $_.PathName); What = "service '$($_.Name)'" } })
+$knownIds = @($found | ForEach-Object { $_.Processes } | ForEach-Object { $_.ProcessId }) + @($scInstances | ForEach-Object { Get-Prop $_ 'ProcessId' } | Where-Object { $_ })
+$new = @(foreach ($x in (Select-UnknownRemote -Processes $processes -Connections $d['Connections'] -Starts $starts -Known $knownIds)) {
+    if ((Get-SignatureSummary $x.Path).Status -eq 'Valid') { continue }
+    [pscustomobject][ordered]@{ Name = 'Possible remote tool'; Path = $x.Path; Sha = (Get-FileHashSafe $x.Path); Note = "It starts by itself ($($x.What)) and was connected to $($x.To), port $($x.Port)."; Bad = (Test-HostListed $x.To @($wl.knownBadHosts)) }
+})
+$seen = @(Get-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' | Where-Object { $p = $_.Path; -not @($new | Where-Object { $_.Path -eq $p }).Count })      # connected at an earlier scan
+if ($isAdmin -and ($new -or $seen)) { try { Save-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' -Finds (@($new) + @($seen | Select-Object Name, Path, Sha, Note)) } catch { Write-TriageLog "The list of possible remote tools could not be saved: $($_.Exception.Message)" -Level WARN } }
+foreach ($x in $new + $seen) {
+    $bad = [bool](Get-Prop $x 'Bad'); $fix = New-VirusFix $x.Path $x.Sha; if ($fix) { $fix.On = $bad }
+    Add-Finding $(if ($bad) { 'High' } else { 'Medium' }) 'Possible remote tool' "Possible remote tool in $($x.Path)" "$($x.Note) It is not signed, and none of the tools the toolkit knows.$(if ($bad) { ' That address is on the known-bad list.' } else { ' Home-made and small programs look the same: ask the customer. Can be undone.' })" -Fix $fix
+}
 
 $wmi = @($d['Wmi'])[0]
 foreach ($c in @(if ($wmi) { $wmi.Consumers })) {
@@ -545,6 +560,7 @@ if ($IncludeBrowser) {
         if ($x.Kind -eq 'fresh') { if ($fix) { Add-Finding 'Info' 'Last resort' (Get-BrowserTitle $x) 'Only when the wrong page still comes up after everything else is gone. The old profile is kept, and Undo brings it back.' -Fix $fix }; continue }
         Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' (Get-BrowserTitle $x) $why -Fix $fix
     }
+    foreach ($x in $d['Alerts']) { if ($x -and -not $x.Time) { Add-Finding 'Low' 'Not checked' "Could not read the history of $($x.Browser) ($($x.User))" "$($x.Site): $($x.Title)" } }
 }
 
 # ---------------------------------------------------------------------------
@@ -553,7 +569,7 @@ if ($IncludeBrowser) {
 Write-ToolkitProgress 97 'Writing the reports'
 if (-not $files) { $downloads = @() }
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
-$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Adware = 5; Startup = 6; 'Last resort' = 99 }
+$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; 'Possible remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Adware = 5; Startup = 6; 'Last resort' = 99 }
 $toolRows = $toolRows.ToArray()
 foreach ($t in $toolRows) { $t | Add-Member Pick (Test-ToolPick -Tool $t -Vendor @($cfg.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0] -Managed $managed) }
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)
@@ -587,13 +603,14 @@ $timeline = @(
     foreach ($x in $scripts) { if ($x.Visitor -and -not $x.Told) { New-TimelineEntry -Time $x.Time -Source 'ScreenConnect command' -User $x.Who -Message "ran a script: $($x.Headline)" -Item (($x.Path -split '\\')[-1]) -Key:(-not $x.Own) } elseif (-not $x.Visitor) { New-TimelineEntry -Time $x.Time -Source 'Script' -User $x.User -Message $x.Headline -Item 'PowerShell' -Key:($x.Severity -eq 'High') } }
     foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source $(if ($x.Adware) { 'Adware arrived' } else { 'Remote tool arrived' }) -Message $x.Name -Key:$x.Bad } }
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
+    if ($IncludeBrowser) { foreach ($x in $d['Alerts']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Fake virus alert' -User $x.User -Message "$($x.Title) ($($x.Site), in $($x.Browser))" -Item $x.Browser -From $x.Site -Key } } }
     foreach ($x in $d['Management']) { if ($x -and $x.Added) { New-TimelineEntry -Time $x.Added -Source 'Device management set up' -Message $x.Server -Key:($x.Severity -in 'High', 'Medium') } }
     foreach ($x in $d['Typed']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Typed command' -User $x.User -Message "$($x.Where): $($x.Command)" -Item $x.Where -Key:($x.Severity -eq 'High') } }
     foreach ($x in $d['Detections']) { New-TimelineEntry -Time $x.InitialDetectionTime -Source 'Defender found something' -Message ([string]$x.Resources) -Key }
     foreach ($x in $ran) { if ($x.Time -and -not @($sent | Where-Object { $_.Kind -and $_.Name -eq $x.Name }).Count) { New-TimelineEntry -Time $x.Time -Source $x.Source -User $x.User -Message $(if ($x.Tool -and $x.Tool -ne $x.Name) { "$($x.Tool) ($($x.Name))" } else { $x.Name }) -Item $x.Name -Key:$x.Key } }
     foreach ($x in $opened) { if (Test-PatternMatch -Text "$($x.Item) $($x.Target)" -Patterns @($wl.sensitiveFileNames)) { New-TimelineEntry -Time $x.Opened -Source 'Private file opened' -User $x.User -Message $x.Item } }
 )
-$timeline = @($timeline | Where-Object { $_.Time -ge $since } | Sort-Object Time)
+$timeline = @($timeline | Where-Object { $_.Time -ge $since -or $_.Source -eq 'Fake virus alert' } | Sort-Object Time)
 Save-Csv 'timeline' ($timeline | Select-Object Time, Source, User, Message)
 $story = @(Get-IncidentStory -Arrivals @($arrivals | Where-Object { $_.Bad -and $_.Time -ge $since }) -Timeline $timeline)
 
