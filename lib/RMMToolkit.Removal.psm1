@@ -20,6 +20,11 @@ $script:Actions = [System.Collections.Generic.List[object]]::new()
 $script:RegCount = 0
 $script:AtRestart = [System.Collections.Generic.List[string]]::new()     # in use now, Windows deletes them while it starts
 
+function Invoke-Patiently([scriptblock]$Do, [int]$Wait = 2) {
+    # Defender gives no answer while it updates itself: five tries, then the error counts
+    for ($try = 1; ; $try++) { try { & $Do; return } catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds $Wait } }
+}
+
 function Initialize-Removal {
     param([bool]$DryRun, [bool]$Force, [Parameter(Mandatory)][string]$EvidenceFolder)
     $script:DryRun = $DryRun; $script:ApproveAll = $Force; $script:Evidence = $EvidenceFolder
@@ -676,7 +681,7 @@ function Remove-OneTrace {
         'Firewall rule'       { Remove-NetFirewallRule -Name $Trace.Value -ErrorAction Stop }
         'Antivirus exclusion' {
             $a = @{ $Trace.Value = $Trace.Name }
-            for ($try = 1; ; $try++) { try { Remove-MpPreference @a -ErrorAction Stop; break } catch { if ($try -ge 5) { throw }; Start-Sleep -Seconds 2 } }      # no answer while Defender updates itself
+            Invoke-Patiently { Remove-MpPreference @a -ErrorAction Stop }
         }
         'Driver package'      { $r = & "$env:SystemRoot\System32\pnputil.exe" /delete-driver $Trace.Value /uninstall /force 2>&1; if ($LASTEXITCODE -notin 0, 3010, 259) { throw "pnputil exit $LASTEXITCODE $((@($r) -join ' ').Trim())" } }
         'Driver'              { & "$env:SystemRoot\System32\sc.exe" stop $Trace.Name *> $null; $r = & "$env:SystemRoot\System32\sc.exe" delete $Trace.Name 2>&1; if ($LASTEXITCODE -notin 0, 1060, 1072) { throw "$r" }; if ($LASTEXITCODE -eq 1072 -or (Test-TracePresent $Trace)) { $script:AtRestart.Add("service:$($Trace.Name)") } }
@@ -885,7 +890,7 @@ function Invoke-FixAction {
         'Exclusion' { $Back.State = @{ Kind = $d.Kind; Name = $d.Name }; & $Save; Remove-OneTrace ([pscustomobject]@{ Kind = 'Antivirus exclusion'; Name = $d.Name; Value = $d.Kind }) }
         'Defender' {
             $Back.State = @{ Registry = $before }; & $Save; & $registry
-            Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+            Invoke-Patiently { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop }
             # It needs a moment; after it was switched off by policy, a restart
             for ($i = 0; $i -lt 20; $i++) { if ((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled) { return }; Start-Sleep -Seconds 1 }
             $script:AtRestart.Add('Defender'); return 'Comes on with the restart; if not, open Windows Security'
@@ -1128,7 +1133,7 @@ function Undo-Fix {
                 $r = & "$env:SystemRoot\System32\sc.exe" config $s.Name start= $mode 2>&1; if ($LASTEXITCODE) { throw "$r" }
                 if ($s.Running) { try { Start-Service -Name $s.Name -ErrorAction Stop } catch { $note = '; it starts with the next restart' } }
             }
-            'Exclusion' { $a = @{ $s.Kind = $s.Name }; Add-MpPreference @a -ErrorAction Stop }
+            'Exclusion' { $a = @{ $s.Kind = $s.Name }; Invoke-Patiently { Add-MpPreference @a -ErrorAction Stop } }
             'Firewall' { if (-not @($s.Registry | Where-Object { $_ -and $_.Existed }).Count) { Set-NetFirewallProfile -Name $s.Profile -Enabled False -ErrorAction Stop } }
             'Dns' { Set-DnsList $s.Guid $s.Family @($s.Servers) }
             'Hosts' { Edit-Hosts $s.Path { param($lines) @($lines) + @($s.Lines | Where-Object { $lines -notcontains $_ }) } }

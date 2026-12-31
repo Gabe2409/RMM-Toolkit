@@ -1468,4 +1468,9 @@ if ($env:OS -eq 'Windows_NT') {
     Assert-Equal "$($a51.Count -gt 0) $(($b51 | ForEach-Object { $_.RecordId }) -join ' ') $(@(Read-LogEvent 'No-Such-Log/Here' 1 -Since $from51).Count) $(@(Read-LogEvent 'System' $a51[0].Id -Since (Get-Date).AddDays(1)).Count)" "True $(($a51 | ForEach-Object { $_.RecordId }) -join ' ') 0 0" 'log entries without their messages: the same ones, newest first'
 }
 
+# 52. Defender may not answer for a moment
+$n52 = @{ A = 0; B = 0 }; Invoke-Patiently { $n52.A++; if ($n52.A -lt 3) { throw 'busy' } } 0
+$e52 = try { Invoke-Patiently { $n52.B++; throw 'gone' } 0; '' } catch { "$_" }
+Assert-Equal "$($n52.A) $($n52.B) $e52" '3 5 gone' 'Defender: tried again until it answers, five times at most'
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
