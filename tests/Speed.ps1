@@ -33,18 +33,26 @@ Say "`nSearching the user folders"
 $roots = @(Get-UserProfileFolders) + @('C:\Users\Public', "$env:ProgramData", "$env:SystemRoot\Temp")
 $arg = @{ Roots = $roots; HidingNames = @(Get-HelperPatterns $wl); ProgramNames = @($wl.recentProgramFileNames); BrowserDataNames = @($wl.browserDataFileNames); ExcludePattern = $wl.recentProgramExcludePattern; Since = $since; MaxSeconds = 600 }
 $say = { param($x) "$($x.Files) files in $($x.Folders) folders; $($x.Hiding.Count) hiding, $($x.NewPrograms.Count) new, $($x.DropPrograms.Count) downloads, $($x.Archives.Count) zips, $($x.BrowserData.Count) browser, $($x.Drivers.Count) drivers" }
-foreach ($n in 1, 2) { Get-Time "as it is, round $n" { $script:old = Invoke-FileSweep @arg; & $say $old } }
 Get-Time 'compiling' { Add-Type -TypeDefinition ([IO.File]::ReadAllText("$lib\FileSweep.cs")) }
 $rx = { param($l, $o = 'IgnoreCase, CultureInvariant, Compiled') New-Object regex($(if ($l) { ($l | ForEach-Object { "(?:$_)" }) -join '|' } else { '(?!)' }), [Text.RegularExpressions.RegexOptions]$o) }
-foreach ($t in 1, 2, 4, 8) {
-    Get-Time "compiled, $t threads" {
-        $w = New-Object RmmToolkit.FileSweep
-        $w.Hide = & $rx $arg.HidingNames; $w.Program = & $rx $arg.ProgramNames; $w.Browser = & $rx $arg.BrowserDataNames; $w.Exclude = & $rx $arg.ExcludePattern
-        $w.Prune = & $rx '^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$'
-        $w.Drop = & $rx '\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)'; $w.Exe = & $rx '\.(exe|msi|com|scr)$'; $w.OwnBrowser = & $rx '\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)'
-        $w.Since = $since; $w.Depth = 6; $w.MaxFolders = 200000; $w.MaxSeconds = 600; $w.Threads = $t; $w.Run($roots); $script:new = $w; & $say $w
-    }
+$fast = {
+    param($Where, $Threads, $Depth)
+    $w = New-Object RmmToolkit.FileSweep
+    $w.Hide = & $rx $arg.HidingNames; $w.Program = & $rx $arg.ProgramNames; $w.Browser = & $rx $arg.BrowserDataNames; $w.Exclude = & $rx $arg.ExcludePattern
+    $w.Prune = & $rx '^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$'
+    $w.Drop = & $rx '\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)'; $w.Exe = & $rx '\.(exe|msi|com|scr)$'; $w.OwnBrowser = & $rx '\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)'
+    $w.Since = $since; $w.Depth = $Depth; $w.MaxFolders = 200000; $w.MaxSeconds = 600; $w.Threads = $Threads; $w.Run([string[]]$Where); $w
 }
+# The first look comes from the disk, later ones from memory. So each way gets its own part of the folders for the first look.
+$sub = { param($l) foreach ($d in $l) { try { foreach ($x in (New-Object IO.DirectoryInfo $d).GetDirectories()) { if (-not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $x.FullName } } } catch { } } }
+$third = @(& $sub @(& $sub @(& $sub @(Get-UserProfileFolders)))) | Get-Random -Count 1000000 -SetSeed 1
+$a = @(for ($i = 0; $i -lt $third.Count; $i += 3) { $third[$i] }); $b = @(for ($i = 1; $i -lt $third.Count; $i += 3) { $third[$i] }); $c = @(for ($i = 2; $i -lt $third.Count; $i += 3) { $third[$i] })
+$rate = { param($x, $clock) '{0} files in {1} folders, {2:n0} files a second' -f $x.Files, $x.Folders, ($x.Files / [Math]::Max(0.001, $clock.Elapsed.TotalSeconds)) }
+Get-Time 'first look, as it is' { $k = [Diagnostics.Stopwatch]::StartNew(); $h = $arg.Clone(); $h.Roots = $a; $h.Depth = 3; & $rate (Invoke-FileSweep @h) $k }
+Get-Time 'first look, compiled, 4 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $b 4 3) $k }
+Get-Time 'first look, compiled, 16 threads' { $k = [Diagnostics.Stopwatch]::StartNew(); & $rate (& $fast $c 16 3) $k }
+foreach ($n in 1, 2) { Get-Time "everything as it is, round $n" { $script:old = Invoke-FileSweep @arg; & $say $old } }
+foreach ($t in 1, 2, 4, 8) { Get-Time "everything compiled, $t threads" { $script:new = & $fast $roots $t 6; & $say $new } }
 foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'Drivers') {
     $d = @(Compare-Object @($old.$p | ForEach-Object { $_.FullName } | Sort-Object) @($new.$p) | Select-Object -First 5); if ($d) { Say "  different, ${p}: $($d.Count) or more$(if ($Fill) { ': ' + (($d | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; ') })" }
 }
@@ -53,6 +61,9 @@ Say "`nIdentifying remote tools"
 Get-Time 'reading services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
 $loose = @($old.DropPrograms | Sort-Object CreationTime -Descending | Select-Object -First 300 | ForEach-Object { $_.FullName })
 $snap = New-ToolSnapshot -Collected $c -Files $loose
+# Who made these downloads? One after the other, and several at once; again each with its own files
+Add-Type -TypeDefinition 'using System.Threading.Tasks; public static class Makers { public static void Run(string[] files, int threads) { Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = threads }, f => { try { System.Diagnostics.FileVersionInfo.GetVersionInfo(f); } catch { } try { System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(f); } catch { } }); } }'
+foreach ($n in 0, 1, 2) { $threads = (1, 4, 12)[$n]; $mine = [string[]]@(for ($i = $n; $i -lt $loose.Count; $i += 3) { $loose[$i] }); if ($mine) { Get-Time "first look into $($mine.Count) downloads, $threads at once" { [Makers]::Run($mine, $threads) } } }
 Say "  $($snap.Services.Count) services, $($snap.Processes.Count) running, $($snap.Uninstall.Count) installed, $($snap.Msi.Count) installer records, $($snap.Tasks.Count) tasks, $($snap.RunKeys.Count) startup entries, $($loose.Count) downloads"
 Get-Time 'known folders' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
 $time = @{ N = 0; Clock = New-Object Diagnostics.Stopwatch }
