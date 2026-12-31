@@ -1455,4 +1455,10 @@ $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49), $
 Assert-Equal "$($l -match 'Verify to be sure\.') $($l -match 'Verify the removal\.') $($l -match 'Bookmarks of Wave Browser are on the desktop') $($l -match 'offline|estart')" 'True True True False' 'sheet: adware removed, no restart, where the bookmarks are'
 Assert-Equal ((Format-FixedList @('Chrome lets this site send notifications: https://a.test (pat)', 'Chrome lets this site send notifications: https://b.test (pat)', 'Chrome lets every site ask to send notifications (pat)', 'Chrome extension sends every search to q.test: Quick: Find (pat)', 'Edge searches with Quick (q.test) (pat)', 'Proxy set')) -join ' / ') 'Chrome extension removed: Quick: Find (pat) / Hijacked search in Edge removed: Quick (q.test) (pat) / Proxy set / 2 pop-up sites removed / Website notifications turned off in Chrome' 'sheet: one line per extension, only a number for the sites'
 
+# 50. Everything the scan reads has a name of its own: progress, log and result.json use it, and Windows PowerShell can't read a result with an empty name
+$src50 = [IO.File]::ReadAllText((Join-Path $root 'RMM-Triage.ps1')); $line50 = [regex]::Match($src50, '(?ms)^\$labels = @\{(.+?)^Write-ToolkitProgress').Groups[1].Value
+$name50 = @{}; foreach ($m in [regex]::Matches($line50, "(\w+) = '([^']+)'")) { $name50[$m.Groups[1].Value] = $m.Groups[2].Value }
+$work50 = @((Get-ToolSnapshotWork).Keys) + @([regex]::Matches($src50, "\`$work\['(\w+)'\]") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+Assert-Equal "$($work50.Count -gt 30) $(@($work50 | Where-Object { -not $name50[$_] }) -join ' ') $(@($name50.Values | Select-Object -Unique).Count -eq $name50.Count)" 'True  True' 'scan: every part that is read has its own name'
+
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }
