@@ -62,7 +62,7 @@ if ($server) {
         # Defender runs here next to the made-up protection and is switched off, so the job puts that right and wants a restart
         $title = & $wait '^Virus scan|^Restart' 400; if ($title -match '^Restart') { & $click 'BtnAlso'; $title = & $wait '^Virus scan' 400 }
         Check ($title -match '^Virus scan') "window: the virus scan starts by itself after the job ($title)"; if ($title -notmatch '^Virus scan') { & $show; return }
-        for ($k = 0; $k -lt 60 -and (& $text 'TxtBusy') -notmatch 'Downloading'; $k++) { Start-Sleep -Milliseconds 500 }; Check ((& $text 'TxtBusy') -match 'Downloading Microsoft') "window: $(& $text 'TxtBusy')"
+        for ($k = 0; $k -lt 60 -and ($busy = & $text 'TxtBusy') -notmatch 'Downloading Microsoft|Safety Scanner is scanning'; $k++) { Start-Sleep -Milliseconds 500 }; Check ($busy -match 'Downloading Microsoft|Safety Scanner is scanning') "window: $busy"      # a fast connection has it in 3 seconds
         $title = & $wait '^Scanning|^Check with|^No unwanted|^Action' 1700; Check ($title -match '^Scanning') "window: what it found gets a new scan ($title)"
         $title = & $wait '^Check with|^No unwanted|^Action|^Unwanted' 400; Write-Host "  at the end: $title, $(& $text 'BtnMain')"
     }
