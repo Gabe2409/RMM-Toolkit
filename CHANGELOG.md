@@ -2,7 +2,8 @@
 
 ## 2.12.1
 
-- **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file and portable browsers no longer
+- **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file, portable browsers and a Spotify
+  that was just installed no longer
   count as stolen passwords, so the sheet no longer tells the customer to change them all because of that.
 - Hidden accounts that Codex and Odoo make for their own parts are only mentioned, unless one is an administrator or may use
   Remote Desktop.

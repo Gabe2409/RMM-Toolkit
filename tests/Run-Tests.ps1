@@ -355,6 +355,7 @@ Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Seve
 $t0 = Join-Path "$env:SystemDrive\" "rmmtk-$([guid]::NewGuid().ToString('N'))"
 if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
     $live = "$t0\AppData\Local\Player\Default"; [void](New-Item -ItemType Directory "$live\GPUCache" -Force); [void](New-Item -ItemType Directory "$t0\AppData\Local\Loot" -Force)
+    [void](New-Item -ItemType Directory "$t0\AppData\Local\Fresh\Default\DawnGraphiteCache" -Force); Assert-Equal (Get-BrowserDataPlace "$t0\AppData\Local\Fresh\Default") 'Own' 'password file of a browser that ran for the first time: no alarm'
     Assert-Equal (Get-BrowserDataPlace $live) 'Own' 'password file of a browser inside another program: no alarm'
     Assert-Equal (Get-BrowserDataPlace "$t0\AppData\Local\Loot") 'Loose' 'loose copy of a password file: alarm'
     # Thunderbird, a portable Chrome, a loose copy and a whole copy in Downloads

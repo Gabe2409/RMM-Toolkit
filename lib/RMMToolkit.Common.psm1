@@ -1081,7 +1081,8 @@ function Get-BrowserDataPlace([string]$Folder) {
     # Whose password file is in this folder? Spotify, Discord, Teams, Thunderbird and many others have one of their own, in AppData ('Own').
     # Portable browsers and developer tools keep a whole profile anywhere ('Profile'). A stolen copy is a loose file, or lies in Temp or Downloads ('Loose').
     $whole = [IO.File]::Exists("$Folder\prefs.js")      # Firefox, Thunderbird and relatives
-    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage') { if ([IO.Directory]::Exists("$Folder\$n")) { $whole = $true } }
+    # What a browser makes while it runs and nobody steals; a profile that is minutes old has only some of it
+    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage', 'Cache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'shared_proto_db', 'blob_storage', 'Shared Dictionary') { if ([IO.Directory]::Exists("$Folder\$n")) { $whole = $true } }
     if (-not $whole -or $Folder -match '\\AppData\\[^\\]+\\Temp(\\|$)|\\Downloads(\\|$)|^[A-Za-z]:\\(Users\\Public|Windows|Temp)(\\|$)') { return 'Loose' }
     if ($Folder -match '\\AppData\\(Local|LocalLow|Roaming)\\[^\\]+') { return 'Own' }
     'Profile'
