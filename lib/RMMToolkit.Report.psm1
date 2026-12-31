@@ -51,7 +51,10 @@ function Get-IncidentStory {
     # Two clients of the same tool are one line, unless they report to different places
     $place = { param($a) [string](Get-Prop $a 'To') }
     $seen = @{}; $list = @($Arrivals | Where-Object { $_ -and $_.Time } | Sort-Object Time | Where-Object { $k = "$($_.Name)|$(& $place $_)"; -not $seen[$k]; $seen[$k] = $true })
+    $alerts = @($Timeline | Where-Object { $_.Source -eq 'Fake virus alert' } | Sort-Object Time)
+    $warn = { param($c) "$(& $on $c.Time): a page that looks like a fake virus alert was open in $($c.Item)$(if ($c.User) { " on $($c.User)'s account" }) ($($c.From)). Ask whether somebody called the number on it." }
     if (-not $list) {
+        if ($alerts) { $say.Add((& $warn $alerts[-1])) }
         foreach ($c in ($causes | Where-Object { $_.Key } | Sort-Object Time | Select-Object -First 3)) { $say.Add((& $tell $c)) }
         return $say.ToArray()
     }
@@ -61,6 +64,7 @@ function Get-IncidentStory {
     # Suspicious ones first; among equals the one closest to the arrival
     $cause = @($near | Sort-Object { -not $_.Key }, { [Math]::Abs(($first.Time - $_.Time).TotalSeconds) })[0]
     if ($cause) { & $note $cause.Time (& $tell $cause) }
+    $alert = @($alerts | Where-Object { $_.Time -ge $from -and $_.Time -le $to })[-1]; if ($alert) { & $note $alert.Time (& $warn $alert) }
     # More clients of the same tool: attackers put in several, so that one stays when another is found. One line for all of them.
     $lines = @($list | Group-Object Name | ForEach-Object { $_.Group[0] } | Sort-Object Time)
     foreach ($a in ($lines | Select-Object -First 4)) {

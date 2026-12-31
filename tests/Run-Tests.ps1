@@ -1372,6 +1372,35 @@ $p48 = @(Get-BrowserPolicyFindings -Read $read -Keys { param($h, $p) if ($p -lik
 Assert-Equal (@($p48 | ForEach-Object { "$($_.Title -replace ' \(all users\)'): $($_.Fix.Data.Changes.Count)" }) -join '; ') "Chrome is forced to keep an extension: $('b' * 32): 2; Chrome always opens these pages: http://y.test: 2; Chrome has a fixed search engine: http://x.test: 3" 'policies: everything that belongs to it goes, so that the browser is not "managed" any more'
 
 Assert-Equal "$(@(Get-BrowserList | Where-Object { $_[0] -eq 'Edge' })[0][2])" 'msedge' 'browser: the list gives one browser at a time'
+# 48b. Firefox: the same rules, other files
+$pj = "// Mozilla User Preferences`r`nuser_pref(`"a.b`", `"x\`"y`");`r`nuser_pref(`"browser.startup.homepage`", `"http://quick-search.example.test/|https://mail.google.com/`");`r`nuser_pref(`"c`", 3);`r`n"
+$p = ConvertFrom-FirefoxPrefs $pj; Assert-Equal "$($p['a.b']) $($p['c']) $($p['browser.startup.homepage'])" 'x"y 3 http://quick-search.example.test/|https://mail.google.com/' 'firefox: settings read'
+Assert-Equal (Edit-FirefoxPref $pj 'browser.startup.homepage') ($pj -replace '(?m)^user_pref\("browser.*\r\n') 'firefox: takes one line out and nothing else'
+Assert-Equal (Edit-FirefoxPref (Edit-FirefoxPref $pj 'x.y' '2') 'x.y') $pj 'firefox: a setting put in and taken out again leaves the file as it was'
+Assert-Equal "$(Edit-FirefoxPref $pj 'nope')|$(Edit-FirefoxPref $pj 'a')" '|' 'firefox: nothing to change'
+# A block with a repeat that reaches into itself: "ab" + 8 more of it, then the last letters as they are
+$lz = [Text.Encoding]::ASCII.GetBytes("mozLz40`0") + [BitConverter]::GetBytes([uint32]15) + [byte[]](0x24, 97, 98, 2, 0, 0x50) + [Text.Encoding]::ASCII.GetBytes('END:)')
+Assert-Equal (ConvertFrom-MozLz4 $lz) 'ababababababEND:)'.Substring(2) 'firefox: unpacks its own format'
+$bad48 = foreach ($b in [byte[]](1, 2, 3), ([byte[]]($lz[0..12] + 97, 98, 9, 0, 0x50)), ([byte[]]$lz[0..15])) { try { [void](ConvertFrom-MozLz4 $b); 'read' } catch { 'refused' } }; Assert-Equal "$bad48" 'refused refused refused' 'firefox: a damaged file is refused'
+$eng = ConvertFrom-JsonText '{"version":13,"engines":[{"id":"google","_name":"Google","_isConfigEngine":true},{"id":"abc","_name":"Quick Search","_loadPath":"[user]","_urls":[{"type":"application/x-suggestions+json","template":"https://www.google.com/x"},{"template":"http://quick-search.example.test/s?q={searchTerms}"}]}],"metaData":{"defaultEngineId":"abc"}}'
+$s48 = @(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $eng $p)); Assert-Equal (($s48 | ForEach-Object { "$($_.Kind) $($_.Name) $($_.Severity) $($_.On)" }) -join '; ') 'search Quick Search (quick-search.example.test) Medium True; startup quick-search.example.test Medium True' 'firefox: hijacked search and start page'
+$eng['metaData']['defaultEngineId'] = 'google'; Assert-Equal "$(@(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $eng @{})).Count) $(@(ConvertFrom-ChromiumStart @(ConvertTo-ChromiumStart $null @{})).Count)" '0 0' 'firefox: its own search, or none known: fine'
+$fd = 'C:\Users\Pat\AppData\Roaming\Mozilla\Firefox\Profiles\ab.default-release'
+$ff48 = foreach ($x in @('search', 'search.json.mozlz4', ''), @('startup', 'prefs.js', ''), @('quiet', 'prefs.js', ''), @('notifications', 'permissions.sqlite', ''), @('extension', 'extensions.json', "$fd\extensions\a@b.xpi"), @('extension', 'extensions.json', 'C:\Program Files\X\a.xpi'), @('extension', 'extensions.json', "$fd\extensions\..\..\a.xpi")) {
+    $i = New-BrowserItem -Kind $x[0] -Id 'x' -Severity 'Medium' -Path $x[2] -On $true; $i.Browser = 'Firefox'; $i.Root = $fd; $i.File = "$fd\$($x[1])"; $g = Get-BrowserFix $i; if ($g) { "$($g.Kind) $($g.Final)" } else { 'none' } }
+Assert-Equal ($ff48 -join ',') 'Browser True,Browser True,Browser False,Notify False,Browser True,none,none' 'firefox: fixes, extensions only out of the profile itself'
+
+# 48c. Fake virus alerts in the history. Articles about them and Microsoft's own pages are none.
+$alert48 = @(
+    @('https://werrx01usa0887.web.core.windows.net/index.html?ph0n=+1-888-555-0100', 'Security Center'), @('https://d1a2b3.cloudfront.net/Win/index.html', 'Microsoft Windows Virus Alert - Error #0x268d3'),
+    @('http://192.0.2.7/x/', 'Your computer has been locked'), @('https://alert.example.test/', 'Call Microsoft Support (855) 555-0100'), @('https://x9.ondigitalocean.app/?phone=%2B1%20(877)%20555-0100', ''))
+$fine48 = @(@('https://support.microsoft.com/en-us/windows/protect-yourself', 'Protect yourself from tech support scams - Microsoft Support'), @('https://www.google.com/search?q=microsoft+virus+alert+888-555-0100', 'microsoft virus alert 888-555-0100 - Google Search'),
+    @('https://www.example.com/blog/how-to-remove-virus-alert', 'How to remove "Microsoft Virus Alert" pop-ups'), @('https://shop.example.com/contact', 'Contact us 800-555-0100'), @('https://docs.github.io/guide', 'Getting started'), @('https://myapp.azurewebsites.net/login', 'Sign in'), @('file:///C:/x.html', 'Virus alert 800-555-0100'), @('', ''))
+Assert-Equal "$(@($alert48 | Where-Object { Test-FakeAlert $_[0] $_[1] }).Count) $(@($fine48 | Where-Object { Test-FakeAlert $_[0] $_[1] } | ForEach-Object { $_[0] }))" '5 ' 'fake alerts: the pages, but no articles, searches or ordinary sites'
+$at48 = [datetime]'2026-12-01T10:00:00'; $fa48 = New-TimelineEntry -Time $at48 -Source 'Fake virus alert' -User 'Pat' -Item 'Edge' -From 'x.web.core.windows.net' -Message 'Virus' -Key
+$st48 = @(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'UltraViewer'; Time = $at48.AddMinutes(20) }) -Timeline @($fa48)); Assert-Equal "$($st48.Count) $($st48[0])" "2 2026-12-01 10:00: a page that looks like a fake virus alert was open in Edge on Pat's account (x.web.core.windows.net). Ask whether somebody called the number on it." 'fake alerts: first in the story'
+Assert-Equal "$(@(Get-IncidentStory -Timeline @($fa48)).Count) $(@(Get-IncidentStory -Arrivals @([pscustomobject]@{ Name = 'UltraViewer'; Time = $at48.AddDays(9) }) -Timeline @($fa48)).Count)" '1 1' 'fake alerts: one long before the tool is not the reason'
+
 # 49. The sheet for a PC with adware only
 $ad49 = @{ Tools = @([pscustomobject]@{ Key = 'ad-wavebrowser'; Name = 'Wave Browser'; Severity = 'Medium'; Trusted = $false; Pick = $true; Why = 'running now'; InstalledOn = ''; Controller = '' }, [pscustomobject]@{ Key = 'ad-pccleaner'; Name = 'PC Cleaner'; Severity = 'Medium'; Trusted = $false; Pick = $false; Why = ''; InstalledOn = ''; Controller = '' }) }
 $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49)) -Computer 'PC1'

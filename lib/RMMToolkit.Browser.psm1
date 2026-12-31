@@ -3,7 +3,8 @@
     RMMToolkit.Browser.psm1
     -----------------------
     READ-ONLY. Browser extensions, the search engine, the pages a browser opens
-    and sites that may send notifications, for every user. No history, no cookies.
+    and sites that may send notifications, for every user. Of the history only
+    pages that look like a fake virus alert. No cookies.
     Needs RMMToolkit.Common.psm1 and RMMToolkit.Settings.psm1 to be imported first.
 
     The browsers keep a list of their extensions with where each one came from.
@@ -160,6 +161,164 @@ function ConvertFrom-FirefoxExtensions {
     }
 }
 
+function ConvertFrom-FirefoxPrefs([string]$Text) {
+    # Pure: the settings in a prefs.js or user.js, as name and value
+    $all = @{}
+    foreach ($m in [regex]::Matches($Text, '(?m)^\s*user_pref\("([^"\\]+)",\s*("(?:[^"\\]|\\.)*"|[^\s")]+)\s*\);')) {
+        $v = $m.Groups[2].Value; $all[$m.Groups[1].Value] = if ($v[0] -eq '"') { try { [regex]::Unescape($v.Substring(1, $v.Length - 2)) } catch { $v } } else { $v }
+    }
+    $all
+}
+
+function Edit-FirefoxPref([string]$Text, [string]$Name, [string]$To = '') {
+    # Pure: takes one setting out, or gives it another value. Nothing when there is nothing to change. Every other line stays as it is.
+    $new = [regex]::Replace($Text, "(?m)^[ \t]*user_pref\(`"$([regex]::Escape($Name))`",.*(\r?\n|\z)", '')
+    if ($To) { $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }; $new = $new + $(if ($new -and -not $new.EndsWith("`n")) { $nl }) + "user_pref(`"$Name`", $To);$nl" }
+    if ($new -cne $Text) { if ($new) { $new } else { "`n" } }
+}
+
+function ConvertFrom-MozLz4([byte[]]$Bytes) {
+    # Pure: the text in one of Firefox's packed files: "mozLz40", the size, then one LZ4 block. Throws when it is damaged.
+    if ($Bytes.Length -lt 13 -or [Text.Encoding]::ASCII.GetString($Bytes, 0, 7) -ne 'mozLz40') { throw 'not a packed Firefox file' }
+    $size = [BitConverter]::ToUInt32($Bytes, 8); if ($size -gt 20MB) { throw 'too large' }
+    $out = New-Object byte[] $size; $i = 12; $o = 0
+    while ($i -lt $Bytes.Length) {
+        $token = $Bytes[$i++]; $n = $token -shr 4
+        if ($n -eq 15) { do { $x = $Bytes[$i++]; $n += $x } while ($x -eq 255) }
+        [Array]::Copy($Bytes, $i, $out, $o, $n); $i += $n; $o += $n
+        if ($i -ge $Bytes.Length) { break }
+        $back = $Bytes[$i] + 256 * $Bytes[$i + 1]; $i += 2; $n = $token -band 15
+        if ($n -eq 15) { do { $x = $Bytes[$i++]; $n += $x } while ($x -eq 255) }
+        $n += 4; if (-not $back -or $back -gt $o -or $o + $n -gt $size) { throw 'damaged' }
+        # What is repeated may reach into what is being written
+        while ($n) { $k = [Math]::Min($n, $back); [Array]::Copy($out, $o - $back, $out, $o, $k); $o += $k; $n -= $k }
+    }
+    if ($o -ne $size) { throw 'damaged' }
+    [Text.Encoding]::UTF8.GetString($out, 0, $o)
+}
+
+function ConvertTo-ChromiumStart($Search, $Prefs) {
+    <#
+        Pure: Firefox's search settings and prefs in the shape that ConvertFrom-ChromiumStart reads, so that the same rules apply.
+        Engines that came with Firefox have no address in there.
+    #>
+    $id = Get-Node $Search 'metaData' 'defaultEngineId'
+    $e = @(Get-Node $Search 'engines' | ForEach-Object { $_ } | Where-Object { $id -and (Get-Node $_ 'id') -eq $id })[0]
+    $url = @(Get-Node $e '_urls' | ForEach-Object { $_ } | Where-Object { $_ -and (Get-Node $_ 'type') -ne 'application/x-suggestions+json' } | ForEach-Object { Get-Node $_ 'template' })[0]
+    $o = @{ default_search_provider_data = @{ template_url_data = @{ url = [string]$url; short_name = [string](Get-Node $e '_name') } } }
+    $first = @("$($Prefs['browser.startup.homepage'])" -split '\|' | Where-Object { $_ -match '^https?://' })
+    if ($first) { $o.session = @{ restore_on_startup = 4; startup_urls = $first } }
+    $o
+}
+
+function Get-PackedManifest([string]$File) {
+    # The manifest inside an extension of Firefox (.xpi, a zip)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($File)
+    try {
+        $e = $zip.GetEntry('manifest.json'); if (-not $e -or $e.Length -gt 5MB) { return }
+        $r = New-Object IO.StreamReader($e.Open(), [Text.Encoding]::UTF8); try { return (ConvertFrom-JsonText $r.ReadToEnd()) } finally { $r.Dispose() }
+    } finally { $zip.Dispose() }
+}
+
+function Invoke-Sqlite {
+    <#
+        One command to a database of a browser, with the SQLite that is a part of Windows 10 and later. Rows as lists of text;
+        with -Write the number of rows changed. Reading works while the browser is open and never touches the file.
+    #>
+    param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][string]$Sql, [string[]]$With = @(), [switch]$Write)
+    if (-not ('RmmTk.Sqlite' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+namespace RmmTk { public static class Sqlite {
+    const string L = "winsqlite3";
+    [DllImport(L)] static extern int sqlite3_open_v2(byte[] f, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport(L)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr st, IntPtr tail);
+    [DllImport(L)] static extern int sqlite3_bind_text(IntPtr st, int i, byte[] v, int n, IntPtr free);
+    [DllImport(L)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+    [DllImport(L)] static extern int sqlite3_step(IntPtr st);
+    [DllImport(L)] static extern int sqlite3_column_count(IntPtr st);
+    [DllImport(L)] static extern IntPtr sqlite3_column_text(IntPtr st, int i);
+    [DllImport(L)] static extern int sqlite3_column_bytes(IntPtr st, int i);
+    [DllImport(L)] static extern int sqlite3_changes(IntPtr db);
+    [DllImport(L)] static extern int sqlite3_finalize(IntPtr st);
+    [DllImport(L)] static extern int sqlite3_close(IntPtr db);
+    static byte[] Z(string s) { return Encoding.UTF8.GetBytes(s + "\0"); }
+    public static List<string[]> Run(string name, string sql, string[] with, bool write) {
+        IntPtr db, st = IntPtr.Zero; var rows = new List<string[]>();
+        // 2 = read and write, 1 = read, 0x40 = the name is an address
+        int r = sqlite3_open_v2(Z(name), out db, write ? 2 : 0x41, IntPtr.Zero);
+        try {
+            if (r != 0) throw new Exception("could not open the database, code " + r);
+            sqlite3_busy_timeout(db, 3000);
+            if ((r = sqlite3_prepare_v2(db, Z(sql), -1, out st, IntPtr.Zero)) != 0) throw new Exception("could not read the database, code " + r);
+            for (int i = 0; i < with.Length; i++) { var b = Encoding.UTF8.GetBytes(with[i]); sqlite3_bind_text(st, i + 1, b, b.Length, new IntPtr(-1)); }
+            while ((r = sqlite3_step(st)) == 100) {
+                var row = new string[sqlite3_column_count(st)];
+                for (int i = 0; i < row.Length; i++) { IntPtr p = sqlite3_column_text(st, i); var b = new byte[p == IntPtr.Zero ? 0 : sqlite3_column_bytes(st, i)]; if (b.Length > 0) Marshal.Copy(p, b, 0, b.Length); row[i] = Encoding.UTF8.GetString(b); }
+                rows.Add(row);
+            }
+            if (r != 101) throw new Exception("the database gave code " + r);
+            if (write) rows.Add(new[] { sqlite3_changes(db).ToString() });
+            return rows;
+        } finally { sqlite3_finalize(st); sqlite3_close(db); }
+    }
+} }
+'@
+    }
+    if ($Write) { return [int][RmmTk.Sqlite]::Run($File, $Sql, $With, $true)[0][0] }
+    $tmp = ''
+    try {
+        $wal = "$File-wal"
+        if ([IO.File]::Exists($wal) -and (New-Object IO.FileInfo $wal).Length) {
+            # The newest entries are still in a second file: a copy of both puts them together, the original stays as it is
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-$([guid]::NewGuid().ToString('N'))"; [void][IO.Directory]::CreateDirectory($tmp)
+            foreach ($x in '', '-wal') {
+                $in = New-Object IO.FileStream("$File$x", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+                try { $to = [IO.File]::Create((Join-Path $tmp "db$x")); try { $in.CopyTo($to) } finally { $to.Dispose() } } finally { $in.Dispose() }
+            }
+            $name = ([Uri](Join-Path $tmp 'db')).AbsoluteUri
+        } else { $name = "$(([Uri]$File).AbsoluteUri)?immutable=1" }      # immutable: no locks, so also while the browser is open
+        foreach ($row in [RmmTk.Sqlite]::Run($name, $Sql, $With, $false)) { ,$row }
+    } finally { if ($tmp) { [IO.Directory]::Delete($tmp, $true) } }
+}
+
+function Get-FirefoxItems([string]$Dir) {
+    # One profile. Same kinds and rules as for Chromium. File = what a fix changes.
+    $bad = { param($f) New-BrowserItem -Kind 'unreadable' -Name $f -Why $_.Exception.Message }
+    $at = { param($name, $items) foreach ($i in $items) { $i.File = Join-Path $Dir $name; $i } }
+    $prefs = @{}; $search = $null
+    foreach ($n in 'prefs.js', 'user.js') {      # user.js wins
+        $f = Join-Path $Dir $n; if (-not [IO.File]::Exists($f)) { continue }
+        try { $p = ConvertFrom-FirefoxPrefs (Read-SharedText $f); foreach ($k in $p.Keys) { $prefs[$k] = $p[$k] } } catch { & $bad $f }
+    }
+    $f = Join-Path $Dir 'search.json.mozlz4'
+    if ([IO.File]::Exists($f)) { try { $search = ConvertFrom-JsonText (ConvertFrom-MozLz4 ([IO.File]::ReadAllBytes($f))) } catch { & $bad $f } }
+    $start = ConvertTo-ChromiumStart $search $prefs
+    foreach ($i in @(ConvertFrom-ChromiumStart @($start))) { & $at $(if ($i.Kind -eq 'search') { 'search.json.mozlz4' } else { 'prefs.js' }) $i }
+
+    $f = Join-Path $Dir 'extensions.json'
+    if ([IO.File]::Exists($f)) {
+        try {
+            & $at 'extensions.json' @(foreach ($i in (ConvertFrom-FirefoxExtensions (ConvertFrom-JsonText (Read-SharedText $f)))) {
+                if ($i.Path) { try { Set-ExtensionTakeover $i $(if ([IO.Directory]::Exists($i.Path)) { ConvertFrom-JsonText (Read-SharedText (Join-Path $i.Path 'manifest.json')) } else { Get-PackedManifest $i.Path }) } catch { } }
+                $i
+            })
+        } catch { & $bad $f }
+    }
+    $f = Join-Path $Dir 'permissions.sqlite'
+    if ([IO.File]::Exists($f)) {
+        try {
+            $sites = @{}; foreach ($r in (Invoke-Sqlite $f "SELECT origin FROM moz_perms WHERE type = 'desktop-notification' AND permission = 1")) { $sites[$r[0]] = @{ setting = 1 } }
+            $n = @(ConvertFrom-ChromiumNotifications $sites); & $at 'permissions.sqlite' $n
+            if (@($n | Where-Object { $_.On }).Count -and $prefs['permissions.default.desktop-notification'] -ne '2') { & $at 'prefs.js' (New-QuietItem) }
+        } catch { & $bad $f }
+    }
+}
+
+function New-QuietItem { New-BrowserItem -Kind 'quiet' -Id 'quiet' -Name 'any site may ask' -Severity 'Low' -On $true -Why 'It has let pop-up sites in, so the next one is only a click away. Afterwards no site can ask any more; well-known ones that are allowed stay allowed.' }
+
 function Get-ExtensionName([string]$Folder) {
     # From the extension's own manifest; "__MSG_x__" stands for a translated text
     try {
@@ -207,16 +366,59 @@ function Get-BrowserItems {
                 if (-not $read) { continue }
                 & $give @(ConvertFrom-ChromiumStart $read) $b[0] $prof
                 $f = Join-Path $dir 'Preferences'
-                if ($sites -and -not $quiet) { & $give (New-BrowserItem -Kind 'quiet' -Id 'quiet' -Name 'any site may ask' -Severity 'Low' -On $true -Why 'It has let pop-up sites in, so the next one is only a click away. Afterwards no site can ask any more; well-known ones that are allowed stay allowed.') $b[0] $prof }
+                if ($sites -and -not $quiet) { & $give (New-QuietItem) $b[0] $prof }
                 & $give (New-BrowserItem -Kind 'fresh' -Id "fresh$([IO.Directory]::GetCreationTimeUtc($dir).Ticks)" -Name $prof -Severity 'Info') $b[0] $prof
             }
         }
         $ff = Join-Path $user 'AppData\Roaming\Mozilla\Firefox\Profiles'
         if ([IO.Directory]::Exists($ff)) {
             foreach ($dir in [IO.Directory]::GetDirectories($ff)) {
-                $f = Join-Path $dir 'extensions.json'; $prof = ($dir -split '\\')[-1]
-                if (-not [IO.File]::Exists($f)) { continue }
-                try { & $give @(ConvertFrom-FirefoxExtensions (ConvertFrom-JsonText (Read-SharedText $f))) 'Firefox' $prof } catch { & $give (New-BrowserItem -Kind 'unreadable' -Name $f -Why $_.Exception.Message) 'Firefox' $prof }
+                foreach ($i in (Get-FirefoxItems $dir)) { $f = $i.File; $root = $dir; & $give $i 'Firefox' (($dir -split '\\')[-1]) }
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Fake virus alerts: pages that lock the screen and tell people to call "Microsoft"
+# ---------------------------------------------------------------------------
+# Where anybody can put up a page for free or for an hour
+$script:CheapHosts = '\.(web\.core\.windows\.net|blob\.core\.windows\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|azurestaticapps\.net|cloudapp\.azure\.com|cloudfront\.net|amazonaws\.com|awsapprunner\.com|ondigitalocean\.app|digitaloceanspaces\.com|linodeobjects\.com|pages\.dev|workers\.dev|r2\.dev|netlify\.app|vercel\.app|herokuapp\.com|firebaseapp\.com|web\.app|run\.app|onrender\.com|glitch\.me|github\.io|gitlab\.io|surge\.sh|ngrok(-free)?\.(app|io)|trycloudflare\.com|b-cdn\.net|backblazeb2\.com|weebly\.com|wixsite\.com|000webhostapp\.com|xyz|top|click|online|site|icu|cfd|sbs|shop|live|club|buzz|rest|monster|quest|space|website|fun)$'
+$script:AlertWords = '(virus|trojan|spyware|malware|threat|pornographic) ?(alert|warning|detected|found|activity)|security (alert|warning|center|error)|(windows|microsoft|mac|apple|defender|firewall) (\w+ )?(alert|warning|security|support|help ?desk|help ?line|locked|blocked|error|helpline)|(computer|pc|system|device|windows) (has been |is |was )?(locked|blocked|infected)|error ?(code)?:? ?(#|0x|dw)\w+|call (microsoft|windows|apple|support)|do not (close|shut|restart|ignore)'
+$script:HelpNumber = '(?<![\d/])(\+?1[-. ]?)?\(?8(00|33|44|55|66|77|88)\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)'
+
+function Test-FakeAlert([string]$Url, [string]$Title) {
+    # Pure: likely one of those pages? A frightening title alone is also the title of every article about them, so it takes two signs.
+    $h = Get-UrlHost $Url
+    if (-not $h -or $Url -notmatch '^https?:' -or $h -match $script:GoodSearch -or $h -match $script:GoodSites) { return $false }
+    $plain = try { [Uri]::UnescapeDataString($Url) } catch { $Url }
+    $scary = $Title -match $script:AlertWords
+    $cheap = ".$h" -match $script:CheapHosts -or $h -match '^\d+(\.\d+){3}$'
+    $number = $Title -match $script:HelpNumber -or $plain -match "[?&#](ph[o0]n\w*|ph|tel\w*|num\w*|call|bcda|tfn|helpline)=\+?$($script:HelpNumber)"
+    ($scary -and ($cheap -or $number)) -or ($number -and $cheap)
+}
+
+function Get-FakeAlerts {
+    # The visits to such pages since then, of every user: Time, User, Browser, Site, Title. Nothing else of the history leaves this function.
+    param([Parameter(Mandatory)][datetime]$Since)
+    $us = [long](($Since.ToUniversalTime() - (New-Object datetime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc))).TotalMilliseconds) * 1000; $shift = 11644473600000000
+    foreach ($user in (Get-UserProfileFolders)) {
+        $files = @(foreach ($b in $script:Browsers) {
+            $root = Join-Path $user $b[1]; if (-not [IO.Directory]::Exists($root)) { continue }
+            foreach ($dir in @($root) + @([IO.Directory]::GetDirectories($root))) { $f = Join-Path $dir 'History'; if ([IO.File]::Exists($f)) { ,@($b[0], $f, $shift, "SELECT v.visit_time, u.url, u.title FROM visits v JOIN urls u ON u.id = v.url WHERE v.visit_time > $($us + $shift)") } }
+        })
+        $ff = Join-Path $user 'AppData\Roaming\Mozilla\Firefox\Profiles'
+        if ([IO.Directory]::Exists($ff)) { $files += @(foreach ($dir in [IO.Directory]::GetDirectories($ff)) { $f = Join-Path $dir 'places.sqlite'; if ([IO.File]::Exists($f)) { ,@('Firefox', $f, 0, "SELECT v.visit_date, p.url, p.title FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id WHERE v.visit_date > $us") } }) }
+        foreach ($x in $files) {
+            $seen = @{}; $judged = @{}
+            try { $rows = @(Invoke-Sqlite $x[1] $x[3]) } catch { [pscustomobject]@{ Time = $null; User = ($user -split '\\')[-1]; Browser = $x[0]; Site = $x[1]; Title = $_.Exception.Message }; continue }
+            foreach ($r in $rows) {
+                $k = "$($r[1])|$($r[2])"; if (-not $judged.ContainsKey($k)) { $judged[$k] = Test-FakeAlert $r[1] $r[2] }
+                if (-not $judged[$k]) { continue }
+                $t = (New-Object datetime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).AddMilliseconds(([long]$r[0] - $x[2]) / 1000).ToLocalTime(); $h = Get-UrlHost $r[1]
+                # Such a page opens itself again and again
+                $k = "$h|$($t.ToString('yyyyMMddHH'))"; if ($seen[$k]) { continue }; $seen[$k] = $true
+                [pscustomobject]@{ Time = $t; User = ($user -split '\\')[-1]; Browser = $x[0]; Site = $h; Title = $(if ($r[2]) { $r[2].Substring(0, [Math]::Min(120, $r[2].Length)) } else { 'a page with a phone number to call' }) }
             }
         }
     }
@@ -266,15 +468,15 @@ function Edit-JsonMember {
 function Get-BrowserList { $script:Browsers }
 
 function Test-BrowserOpen([string]$Root) {
-    # Chromium keeps "lockfile" open for as long as it runs, also in the background. A power cut can leave one behind that nobody holds.
-    $f = Join-Path $Root 'lockfile'
-    if (-not [IO.File]::Exists($f)) { return $false }
+    # Chromium keeps "lockfile" open for as long as it runs, also in the background, Firefox "parent.lock" in each profile. A power cut can leave one behind that nobody holds.
+    $f = @('lockfile', 'parent.lock' | ForEach-Object { Join-Path $Root $_ } | Where-Object { [IO.File]::Exists($_) })[0]
+    if (-not $f) { return $false }
     try { (New-Object IO.FileStream($f, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]'ReadWrite, Delete')).Dispose(); return $false } catch { return $true }
 }
 
 function New-NotifyFix($Item) {
     # Blocked, not forgotten: a forgotten site may ask again
-    if ($Item.Kind -ne 'notifications' -or -not $Item.Root -or $Item.File -notmatch '\\Preferences$' -or (Test-FixFile $Item.File)) { return $null }
+    if ($Item.Kind -ne 'notifications' -or -not $Item.Root -or $Item.File -notmatch '\\(Preferences|permissions\.sqlite)$' -or (Test-FixFile $Item.File)) { return $null }
     New-Fix -Kind 'Notify' -Target $Item.File -Value $Item.Id -Text "Block its notifications (closes $($Item.Browser))" -Data @{ File = $Item.File; Site = $Item.Id; Root = $Item.Root; Browser = $Item.Browser } -On:$Item.On
 }
 
@@ -286,7 +488,7 @@ function New-BrowserFix($Item) {
         a hijack, and none for an undo either.
     #>
     $text = switch ($Item.Kind) {
-        'search'    { "Take it out; the browser's own search engine comes back" }
+        'search'    { if ($Item.Browser -eq 'Firefox') { "Take it out; Firefox starts again with its own list of search engines" } else { "Take it out; the browser's own search engine comes back" } }
         'startup'   { 'Take it out; the browser opens with a new tab' }
         'home'      { 'Take it out; the start page is the new tab' }
         'quiet'     { 'Turn off: no site can ask to send notifications any more' }
@@ -295,9 +497,11 @@ function New-BrowserFix($Item) {
     }
     $dir = $Item.File -replace '\\[^\\]+$'
     if (-not $text -or -not $dir -or -not $Item.Root -or (Test-FixFile $dir)) { return $null }
-    if ($Item.Kind -eq 'extension' -and ($Item.Id -notmatch '^[a-p]{32}$' -or $Item.From -eq 'a policy' -or $Item.Severity -in '', 'Info')) { return $null }
+    # Firefox keeps each extension as one file in the profile; what lies elsewhere came with a program
+    $own = if ($Item.Browser -eq 'Firefox') { "$($Item.Path)".StartsWith("$dir\extensions\", [StringComparison]::OrdinalIgnoreCase) -and $Item.Path -like '*.xpi' -and -not (Test-FixFile $Item.Path) } else { $Item.Id -match '^[a-p]{32}$' }
+    if ($Item.Kind -eq 'extension' -and (-not $own -or $Item.From -eq 'a policy' -or $Item.Severity -in '', 'Info')) { return $null }
     if ($Item.Kind -eq 'fresh' -and $dir -eq $Item.Root) { return $null }      # Opera has no folder of its own for the profile
-    New-Fix -Kind 'Browser' -Target $dir -Value "$($Item.Kind) $($Item.Id)" -Text "$text (closes $($Item.Browser))" -Data @{ What = $Item.Kind; Extension = $Item.Id; Dir = $dir; Root = $Item.Root; Browser = $Item.Browser } -On:$Item.On -Final:($Item.Kind -notin 'quiet', 'fresh')
+    New-Fix -Kind 'Browser' -Target $dir -Value "$($Item.Kind) $($Item.Id)" -Text "$text (closes $($Item.Browser))" -Data @{ What = $Item.Kind; Extension = $Item.Id; Path = $Item.Path; Dir = $dir; Root = $Item.Root; Browser = $Item.Browser } -On:$Item.On -Final:($Item.Kind -notin 'quiet', 'fresh')
 }
 
 function Get-BrowserFix($Item) {

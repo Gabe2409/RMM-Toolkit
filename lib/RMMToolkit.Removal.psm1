@@ -905,6 +905,10 @@ function Invoke-FixAction {
         }
         'Browser' {
             Close-Browser $d.Browser $d.Root
+            if ($d.Browser -eq 'Firefox') {
+                if ($d.What -eq 'quiet') { $Back.State = @{ What = 'quiet'; File = (Join-Path $d.Dir 'prefs.js'); Root = $d.Root; Browser = $d.Browser } }
+                & $Save; Edit-FirefoxProfile $d; return
+            }
             $prefs = Join-Path $d.Dir 'Preferences'; $both = @('Secure Preferences', 'Preferences' | ForEach-Object { Join-Path $d.Dir $_ } | Where-Object { [IO.File]::Exists($_) })
             if ($d.What -eq 'quiet') {
                 $Back.State = @{ What = 'quiet'; File = $prefs; Root = $d.Root; Browser = $d.Browser }; & $Save
@@ -997,7 +1001,7 @@ function Edit-BrowserFile([string]$File, [scriptblock]$Change) {
     $enc = [Text.Encoding]::GetEncoding(28591)
     $new = & $Change $enc.GetString([IO.File]::ReadAllBytes($File))
     if (-not $new) { return $false }
-    [void](ConvertFrom-JsonText $new)      # throws when it is no longer readable
+    if ($File -notlike '*.js') { [void](ConvertFrom-JsonText $new) }      # throws when it is no longer readable
     # Written next to it and swapped, so that a power cut leaves either the old or the new file. The swap keeps owner and permissions.
     $tmp = "$File.rmmtk"
     try { [IO.File]::WriteAllBytes($tmp, $enc.GetBytes($new)); [IO.File]::Replace($tmp, $File, [NullString]::Value) } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
@@ -1005,15 +1009,36 @@ function Edit-BrowserFile([string]$File, [scriptblock]$Change) {
 }
 
 function Set-SiteNotification([string]$File, [string]$Site, [int]$From, [int]$To) {
-    # 1 = allowed, 2 = blocked
+    # 1 = allowed, 2 = blocked, in every browser
+    if ($File -like '*.sqlite') {
+        $why = Test-FixFile $File; if ($why) { throw "left alone: $why" }
+        if (-not (Invoke-Sqlite $File "UPDATE moz_perms SET permission = $To WHERE type = 'desktop-notification' AND permission = $From AND origin = ?" $Site -Write)) { throw "the browser's settings changed meanwhile" }
+        return
+    }
     if (-not (Edit-BrowserFile $File { param($t) Edit-JsonMember -Text $t -Path 'profile', 'content_settings', 'exceptions', 'notifications', $Site, 'setting' -From "$From" -To "$To" })) { throw "the browser's settings changed meanwhile" }
+}
+
+function Edit-FirefoxProfile($Data) {
+    # Takes one thing out of a profile of Firefox, which is closed. What is a file of its own goes to the evidence folder.
+    $name = switch ($Data.What) { 'quiet' { 'permissions.default.desktop-notification' } 'startup' { 'browser.startup.homepage' } }
+    if ($name) {
+        $n = 0; $to = if ($Data.What -eq 'quiet') { '2' } else { '' }
+        # Firefox copies user.js over prefs.js at every start
+        foreach ($f in 'prefs.js', 'user.js') { $f = Join-Path $Data.Dir $f; if ([IO.File]::Exists($f) -and (Edit-BrowserFile $f { param($t) Edit-FirefoxPref $t $name $(if ($f -like '*prefs.js') { $to }) })) { $n++ } }
+        if (-not $n) { throw "the browser's settings changed meanwhile" }
+        return
+    }
+    # shortcut: search engines somebody added by hand go too, with the whole list. Taking one out would mean packing the file again; do that if a customer ever misses one.
+    $f = switch ($Data.What) { 'search' { Join-Path $Data.Dir 'search.json.mozlz4' } 'extension' { $Data.Path } default { throw "unknown: $($Data.What)" } }
+    $why = Test-FixFile $f; if ($why) { throw "left alone: $why" }
+    [void](Move-ToUndo $f); [IO.File]::Delete($f)
 }
 
 function Close-Browser([string]$Browser, [string]$Root) {
     # First the way a person does it, so that the open tabs are remembered; then the rest, which runs on next to the clock.
     # shortcut: closes it for everybody who is signed in, not only for the owner of this profile. Fine on a PC that is being cleaned.
     if (-not (Test-BrowserOpen $Root)) { return }
-    $exe = @(Get-BrowserList | Where-Object { $_[0] -eq $Browser })[0][2]
+    $exe = if ($Browser -eq 'Firefox') { 'firefox' } else { @(Get-BrowserList | Where-Object { $_[0] -eq $Browser })[0][2] }
     foreach ($p in (Get-Process -Name $exe -ErrorAction SilentlyContinue)) { try { [void]$p.CloseMainWindow() } catch { } }
     for ($i = 0; $i -lt 40 -and (Test-BrowserOpen $Root); $i++) {
         if ($i -eq 16) { Get-Process -Name $exe -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
@@ -1111,7 +1136,8 @@ function Undo-Fix {
             }
             'Browser' {
                 if (Test-BrowserOpen $s.Root) { throw "$($s.Browser) is open: close it first" }
-                if ($s.What -eq 'quiet') { [void](Edit-BrowserFile $s.File { param($t) $x = Edit-JsonMember -Text $t -Path 'profile', 'default_content_setting_values', 'notifications' -From '2'; $y = if ($x) { Edit-JsonMember -Text $x -Path 'profile', 'default_content_setting_values' -From '{}' }; if ($y) { $y } else { $x } }) }
+                if ($s.File -like '*.js') { [void](Edit-BrowserFile $s.File { param($t) Edit-FirefoxPref $t 'permissions.default.desktop-notification' }) }
+                elseif ($s.What -eq 'quiet') { [void](Edit-BrowserFile $s.File { param($t) $x = Edit-JsonMember -Text $t -Path 'profile', 'default_content_setting_values', 'notifications' -From '2'; $y = if ($x) { Edit-JsonMember -Text $x -Path 'profile', 'default_content_setting_values' -From '{}' }; if ($y) { $y } else { $x } }) }
                 elseif (-not [IO.Directory]::Exists($s.Old)) { throw 'the old profile is not there any more' }
                 else {
                     foreach ($x in $s.Dir, $s.Old) { $why = Test-FixFile $x; if ($why) { throw $why } }

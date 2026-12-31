@@ -125,7 +125,7 @@ $work['Events']      = {
     try { & $get @{ LogName = 'Security'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 1102; StartTime = $Since } | ForEach-Object {
         $v = @($_.Properties | ForEach-Object { [string]$_.Value }); [pscustomobject]@{ Time = $_.TimeCreated; Source = 'Log emptied'; Id = 1102; User = $(if ($v.Count -gt 1) { $v[1] } else { '' }); Message = 'Security'; Values = $v } } } catch { }
 }
-if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems } }
+if ($IncludeBrowser) { $work['Browser'] = { Get-BrowserItems }; $work['Alerts'] = { param($DetectDays) Get-FakeAlerts -Since (Get-Date).AddDays(-$DetectDays) } }
 if (-not $SkipFileSweep) {
     $work['Files'] = {
         param($Since, $Hiding, $Programs, $BrowserData, $Exclude)
@@ -546,6 +546,7 @@ if ($IncludeBrowser) {
         if ($x.Kind -eq 'fresh') { if ($fix) { Add-Finding 'Info' 'Last resort' (Get-BrowserTitle $x) 'Only when the wrong page still comes up after everything else is gone. The old profile is kept, and Undo brings it back.' -Fix $fix }; continue }
         Add-Finding $(if ($x.Severity) { $x.Severity } else { 'Low' }) 'Browser' (Get-BrowserTitle $x) $why -Fix $fix
     }
+    foreach ($x in $d['Alerts']) { if ($x -and -not $x.Time) { Add-Finding 'Low' 'Not checked' "Could not read the history of $($x.Browser) ($($x.User))" "$($x.Site): $($x.Title)" } }
 }
 
 # ---------------------------------------------------------------------------
@@ -588,13 +589,14 @@ $timeline = @(
     foreach ($x in $scripts) { if ($x.Visitor -and -not $x.Told) { New-TimelineEntry -Time $x.Time -Source 'ScreenConnect command' -User $x.Who -Message "ran a script: $($x.Headline)" -Item (($x.Path -split '\\')[-1]) -Key:(-not $x.Own) } elseif (-not $x.Visitor) { New-TimelineEntry -Time $x.Time -Source 'Script' -User $x.User -Message $x.Headline -Item 'PowerShell' -Key:($x.Severity -eq 'High') } }
     foreach ($x in $arrivals) { if ($x.Time -ge $since) { New-TimelineEntry -Time $x.Time -Source $(if ($x.Adware) { 'Adware arrived' } else { 'Remote tool arrived' }) -Message $x.Name -Key:$x.Bad } }
     foreach ($x in $downloads) { $user = if ($x.Path -match '^[A-Za-z]:\\Users\\([^\\]+)\\') { $Matches[1] } else { '' }; New-TimelineEntry -Time $x.Time -Source 'Download' -User $user -Message "$($x.Name)$(if ($x.From) { " from $($x.From)" })" -Item $x.Name -From (Get-SiteName $x.From) -Key:$x.Bad }
+    if ($IncludeBrowser) { foreach ($x in $d['Alerts']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Fake virus alert' -User $x.User -Message "$($x.Title) ($($x.Site), in $($x.Browser))" -Item $x.Browser -From $x.Site -Key } } }
     foreach ($x in $d['Management']) { if ($x -and $x.Added) { New-TimelineEntry -Time $x.Added -Source 'Device management set up' -Message $x.Server -Key:($x.Severity -in 'High', 'Medium') } }
     foreach ($x in $d['Typed']) { if ($x -and $x.Time) { New-TimelineEntry -Time $x.Time -Source 'Typed command' -User $x.User -Message "$($x.Where): $($x.Command)" -Item $x.Where -Key:($x.Severity -eq 'High') } }
     foreach ($x in $d['Detections']) { New-TimelineEntry -Time $x.InitialDetectionTime -Source 'Defender found something' -Message ([string]$x.Resources) -Key }
     foreach ($x in $ran) { if ($x.Time -and -not @($sent | Where-Object { $_.Kind -and $_.Name -eq $x.Name }).Count) { New-TimelineEntry -Time $x.Time -Source $x.Source -User $x.User -Message $(if ($x.Tool -and $x.Tool -ne $x.Name) { "$($x.Tool) ($($x.Name))" } else { $x.Name }) -Item $x.Name -Key:$x.Key } }
     foreach ($x in $opened) { if (Test-PatternMatch -Text "$($x.Item) $($x.Target)" -Patterns @($wl.sensitiveFileNames)) { New-TimelineEntry -Time $x.Opened -Source 'Private file opened' -User $x.User -Message $x.Item } }
 )
-$timeline = @($timeline | Where-Object { $_.Time -ge $since } | Sort-Object Time)
+$timeline = @($timeline | Where-Object { $_.Time -ge $since -or $_.Source -eq 'Fake virus alert' } | Sort-Object Time)
 Save-Csv 'timeline' ($timeline | Select-Object Time, Source, User, Message)
 $story = @(Get-IncidentStory -Arrivals @($arrivals | Where-Object { $_.Bad -and $_.Time -ge $since }) -Timeline $timeline)
 
