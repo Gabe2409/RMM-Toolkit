@@ -45,6 +45,14 @@ public static int Forget() { bool was; RtlAdjustPrivilege(13, true, false, out w
 Measure-Scan 'now, from memory'
 
 if ($Old -and $Fill) {
+    # The same PC, seconds apart: both versions have to find the same
+    $found = foreach ($n in 'beforefrommemory', 'nowfrommemory') {
+        $at = Join-Path $work $n; $r = [IO.File]::ReadAllText((Get-ChildItem $at -Recurse -Filter result.json | Select-Object -First 1).FullName) | ConvertFrom-Json
+        ,@(@($r.Findings | ForEach-Object { "$($_.Severity) $($_.Category): $($_.Title)" }) + @($r.Tools | ForEach-Object { "tool $($_.Name) $($_.Severity)" }) +
+            @(Get-ChildItem $at -Recurse -Filter *.csv | ForEach-Object { "$($_.Name): $(@([IO.File]::ReadAllLines($_.FullName)).Count) lines" }))
+    }
+    $d = @(Compare-Object $found[0] $found[1]); Say "`nFindings, tools and lists: $($found[0].Count) before, $($found[1].Count) now, $($d.Count) differ"; foreach ($x in $d) { Say "  $(if ($x.SideIndicator -eq '=>') { 'now only' } else { 'before only' }): $($x.InputObject)" }
+
     Say "`nPieces from the disk, seconds of three rounds, each time in another order"
     $cfg0 = Get-Content (Join-Path $root 'config\ioc-watchlist.json') -Raw | ConvertFrom-Json
     $sw = @{ Roots = @("$env:USERPROFILE", 'C:\Users\Public', $env:ProgramData, "$env:SystemRoot\Temp"); ProgramNames = @($cfg0.recentProgramFileNames); BrowserDataNames = @($cfg0.browserDataFileNames); ExcludePattern = $cfg0.recentProgramExcludePattern; Since = (Get-Date).AddDays(-14); MaxSeconds = 600 }
@@ -57,14 +65,10 @@ if ($Old -and $Fill) {
         `$w.Prune = [regex]'^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)`$'
         `$w.Since = (Get-Date).AddDays(-14); `$w.Depth = 6; `$w.MaxFolders = 200000; `$w.MaxSeconds = 600; `$w.Threads = $t; `$w.Run([string[]]`$sw.Roots)") }
     $ways['who made 300 downloads, before'] = { foreach ($f in $down) { [void](& $oldMod { param($f) $script:IdentityCache = @{}; Get-FileIdentity $f } $f) } }
-    Add-Type -TypeDefinition 'public static class OneFile { public static void All(string[] f) { System.Threading.Tasks.Parallel.For(0, f.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, i => { try { System.Diagnostics.FileVersionInfo.GetVersionInfo(f[i]); } catch { } try { System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(f[i]); } catch { } }); } }'
-    $ways['the same, at once, Windows way'] = { [OneFile]::All([string[]]$down) }
     $ways['who made 300 downloads, now'] = { [void][RmmToolkit.FileReader]::Makers([string[]]$down) }
     $times = @{}; $names = @($ways.Keys)
-    foreach ($n in 0..2) { for ($i = 0; $i -lt $names.Count; $i++) { $w0 = $names[($i * 7 + $n * 4) % $names.Count]; $e = [Rmmtk.Memory]::Forget(); $k = [Diagnostics.Stopwatch]::StartNew(); & $ways[$w0]; $times[$w0] = @($times[$w0]) + @($k.Elapsed.TotalSeconds) } }
+    foreach ($n in 0..2) { for ($i = 0; $i -lt $names.Count; $i++) { $w0 = $names[($i * 5 + $n * 3) % $names.Count]; $e = [Rmmtk.Memory]::Forget(); $k = [Diagnostics.Stopwatch]::StartNew(); & $ways[$w0]; $times[$w0] = @($times[$w0]) + @($k.Elapsed.TotalSeconds) } }
     foreach ($x in $names) { Say ('  {0,-34} {1}' -f $x, (($times[$x] | Where-Object { $_ } | ForEach-Object { '{0,6:n2}' -f $_ }) -join ' ')) }
-    $diff = 0; $mk = [RmmToolkit.FileReader]::Makers([string[]]$down); for ($i = 0; $i -lt $down.Count; $i++) { $o = ''; try { $o = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($down[$i]).Subject } catch { }; if ($o -cne "$($mk[$i][4])") { $diff++; if ($diff -lt 5) { Say "  signer differs: '$o' / '$($mk[$i][4])', $((Get-AuthenticodeSignature $down[$i]).Status), $(Split-Path $down[$i] -Leaf)" } } }
-    Say "  signers that differ between Windows' function and the short way: $diff of $($down.Count)"
 }
 
 Say "`nPieces"
