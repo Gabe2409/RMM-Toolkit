@@ -32,9 +32,28 @@ namespace RmmToolkit {
             Parallel.For(0, files.Length, Several, i => {
                 string[] r = new string[5]; all[i] = r;
                 try { FileVersionInfo v = FileVersionInfo.GetVersionInfo(files[i]); r[0] = v.ProductName; r[1] = v.FileDescription; r[2] = v.OriginalFilename; r[3] = v.CompanyName; } catch { }
-                try { r[4] = X509Certificate.CreateFromSignedFile(files[i]).Subject; } catch { }      // throws when unsigned
+                try { r[4] = Signer(files[i]); } catch { }
             });
             return all;
+        }
+
+        // Who signed a file. In a program the place of the signature stands in the header; Windows' own function goes through the whole file instead.
+        public static string Signer(string file) {
+            using (FileStream s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                byte[] h = Take(s, 0, 4096); int pe = h.Length > 64 && h[0] == 'M' && h[1] == 'Z' ? BitConverter.ToInt32(h, 60) : -1;
+                if (pe > 0 && pe + 184 <= h.Length && BitConverter.ToInt32(h, pe) == 0x4550) {
+                    int dir = pe + (BitConverter.ToUInt16(h, pe + 24) == 0x20B ? 168 : 152); uint at = BitConverter.ToUInt32(h, dir), size = BitConverter.ToUInt32(h, dir + 4);
+                    if (at == 0 || size == 0) return "";                               // not signed
+                    if (size > 8 && size < 1 << 24) { byte[] c = Take(s, at + 8, (int)size - 8); try { return new X509Certificate(c).Subject; } catch { } }
+                }
+            }
+            try { return X509Certificate.CreateFromSignedFile(file).Subject; } catch { return ""; }      // installers (msi) and anything odd
+        }
+
+        static byte[] Take(FileStream s, long at, int count) {
+            byte[] b = new byte[count]; int n = 0, got; s.Position = at;
+            while (n < count && (got = s.Read(b, n, count - n)) > 0) n += got;
+            Array.Resize(ref b, n); return b;
         }
     }
 
@@ -55,7 +74,7 @@ namespace RmmToolkit {
 
         // What to look for; set before Run
         public Regex Hide, Program, Browser, Exclude, Prune, Drop, Exe, OwnBrowser;
-        public DateTime Since; public int Depth, MaxFolders, MaxSeconds, Threads;
+        public DateTime Since; public int Depth, MaxFolders, MaxSeconds, Threads, Fetch = 2;
         // What was found: full paths
         public List<string> Hiding = new List<string>(), NewPrograms = new List<string>(), DropPrograms = new List<string>(), Archives = new List<string>(), BrowserData = new List<string>(), Drivers = new List<string>();
         public int Folders, Files; public bool Truncated;
@@ -99,7 +118,7 @@ namespace RmmToolkit {
         void Read(string dir, List<string> down) {
             FindData f; int files = 0;
             // 1 = no short names, 2 = large portions. \\?\ also reads paths over 260 characters.
-            IntPtr h = FindFirstFileExW((dir.Length > 1 && dir[1] == ':' ? @"\\?\" : "") + dir + @"\*", 1, out f, 0, IntPtr.Zero, 2);
+            IntPtr h = FindFirstFileExW((dir.Length > 1 && dir[1] == ':' ? @"\\?\" : "") + dir + @"\*", 1, out f, 0, IntPtr.Zero, Fetch);
             if (h == new IntPtr(-1)) return;                    // not readable, or gone meanwhile
             try {
                 bool drop = Drop.IsMatch(dir), excluded = Exclude.IsMatch(dir + "\\"), own = OwnBrowser.IsMatch(dir);

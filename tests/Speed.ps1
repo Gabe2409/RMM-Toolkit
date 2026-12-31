@@ -37,12 +37,33 @@ if ($Old -and $Fill) {
     Add-Type -Namespace Rmmtk -Name Memory -MemberDefinition @'
 [DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int what, ref int value, int length);
 [DllImport("ntdll.dll")] static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
-public static int Forget() { bool was; RtlAdjustPrivilege(13, true, false, out was); int purge = 4; return NtSetSystemInformation(80, ref purge, 4); }   // 13 = profile single process, 80/4 = purge the standby list
+public static int Forget() { bool was; RtlAdjustPrivilege(13, true, false, out was); RtlAdjustPrivilege(5, true, false, out was); int e = 0; foreach (int step in new[] { 2, 3, 4 }) { int x = step; e |= NtSetSystemInformation(80, ref x, 4); } return e; }   // 80: empty the working sets, write what changed, purge the standby list
 '@
-    foreach ($n in 1..3) { foreach ($v in @('before', $Old), @('now', $root)) { $e = [Rmmtk.Memory]::Forget(); if ($e) { throw "Windows' file memory could not be emptied: $e" }; Measure-Scan "$($v[0]), from the disk, round $n" $v[1] } }
+    foreach ($n in 1..2) { foreach ($v in @('before', $Old), @('now', $root)) { $e = [Rmmtk.Memory]::Forget(); if ($e) { throw "Windows' file memory could not be emptied: $e" }; Measure-Scan "$($v[0]), from the disk, round $n" $v[1] } }
     Measure-Scan 'before, from memory' $Old
 } else { Measure-Scan 'now' }
 Measure-Scan 'now, from memory'
+
+if ($Old -and $Fill) {
+    Say "`nPieces from the disk, seconds of three rounds, each time in another order"
+    $cfg0 = Get-Content (Join-Path $root 'config\ioc-watchlist.json') -Raw | ConvertFrom-Json
+    $sw = @{ Roots = @("$env:USERPROFILE", 'C:\Users\Public', $env:ProgramData, "$env:SystemRoot\Temp"); ProgramNames = @($cfg0.recentProgramFileNames); BrowserDataNames = @($cfg0.browserDataFileNames); ExcludePattern = $cfg0.recentProgramExcludePattern; Since = (Get-Date).AddDays(-14); MaxSeconds = 600 }
+    $oldMod = Import-Module "$Old\lib\RMMToolkit.Common.psm1" -Force -DisableNameChecking -PassThru -Prefix Old; $newMod = Import-Module "$lib\RMMToolkit.Common.psm1" -Force -DisableNameChecking -PassThru
+    & $newMod { Import-FileTools }
+    $down = @(Get-ChildItem "$env:USERPROFILE\Downloads" -Filter *.exe | ForEach-Object { $_.FullName })
+    $ways = [ordered]@{ 'search, before' = { [void](& $oldMod { param($a) Invoke-FileSweep @a } $sw) } }
+    foreach ($t in 1, 2, 4, 8) { foreach ($l in 2, 0) { $ways["search, $t threads, fetch $l"] = [scriptblock]::Create("
+        `$w = New-Object RmmToolkit.FileSweep; `$none = [regex]'(?!)'; `$w.Hide = `$none; `$w.Program = [regex]'\.exe`$'; `$w.Browser = `$none; `$w.Exclude = `$none; `$w.Drop = `$none; `$w.Exe = `$none; `$w.OwnBrowser = `$none
+        `$w.Prune = [regex]'^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)`$'
+        `$w.Since = (Get-Date).AddDays(-14); `$w.Depth = 6; `$w.MaxFolders = 200000; `$w.MaxSeconds = 600; `$w.Fetch = $l; `$w.Threads = $t; `$w.Run([string[]]`$sw.Roots)") } }
+    $ways['who made 300 downloads, before'] = { foreach ($f in $down) { [void](& $oldMod { param($f) $script:IdentityCache = @{}; Get-FileIdentity $f } $f) } }
+    $ways['who made 300 downloads, now'] = { [void][RmmToolkit.FileReader]::Makers([string[]]$down) }
+    $times = @{}; $names = @($ways.Keys)
+    foreach ($n in 0..2) { for ($i = 0; $i -lt $names.Count; $i++) { $w0 = $names[($i * 7 + $n * 4) % $names.Count]; $e = [Rmmtk.Memory]::Forget(); $k = [Diagnostics.Stopwatch]::StartNew(); & $ways[$w0]; $times[$w0] = @($times[$w0]) + @($k.Elapsed.TotalSeconds) } }
+    foreach ($x in $names) { Say ('  {0,-34} {1}' -f $x, (($times[$x] | Where-Object { $_ } | ForEach-Object { '{0,6:n2}' -f $_ }) -join ' ')) }
+    $diff = 0; $mk = [RmmToolkit.FileReader]::Makers([string[]]$down); for ($i = 0; $i -lt $down.Count; $i++) { $o = ''; try { $o = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($down[$i]).Subject } catch { }; if ($o -cne "$($mk[$i][4])") { $diff++; if ($diff -lt 5) { Say "  signer differs: '$o' / '$($mk[$i][4])'" } } }
+    Say "  signers that differ between Windows' function and the short way: $diff of $($down.Count)"
+}
 
 Say "`nPieces"
 Get-Time 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
