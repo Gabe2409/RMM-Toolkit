@@ -352,7 +352,7 @@ $hide = New-ToolRecord; $hide.HiddenTask = $true; $hide.Installed = $true
 Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Severity 'High' 'rating: a scheduled task that hides makes it High'
 
 # 20e. Everyday software
-$t0 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-$([guid]::NewGuid().ToString('N'))"
+$t0 = Join-Path "$env:SystemDrive\" "rmmtk-$([guid]::NewGuid().ToString('N'))"
 if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
     $live = "$t0\AppData\Local\Player\Default"; [void](New-Item -ItemType Directory "$live\GPUCache" -Force); [void](New-Item -ItemType Directory "$t0\AppData\Local\Loot" -Force)
     Assert-Equal (Get-BrowserDataPlace $live) 'Own' 'password file of a browser inside another program: no alarm'
