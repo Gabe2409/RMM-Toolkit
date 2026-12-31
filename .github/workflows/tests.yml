@@ -65,9 +65,12 @@ jobs:
       RMMTK_THROWAWAY_PC: 'yes'
     steps:
       - uses: actions/checkout@v4
+      - name: The published version, to compare with
+        shell: powershell
+        run: git fetch --depth 1 origin main; git worktree add C:\old FETCH_HEAD
       - name: Fill and measure
         shell: powershell
-        run: ./tests/Run-Guarded.ps1 Speed.ps1 -Fill -Result C:\speed-result.txt
+        run: ./tests/Run-Guarded.ps1 Speed.ps1 -Fill -Old C:\old -Result C:\speed-result.txt
 
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:

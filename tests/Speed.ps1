@@ -2,9 +2,10 @@
 <#
     Measures where the time of a scan goes. Reads only, changes nothing, except with
     -Fill: that makes a big user folder first, for THROW-AWAY machines.
+    -Old: folder of another version, scanned in turns with this one; empties Windows' file memory before each scan (needs -Fill).
     The result (-Result: also in this file) holds times and counts, no names from the PC.
 #>
-param([switch]$Fill, [int]$Folders = 45000, [string]$Result = '')
+param([switch]$Fill, [int]$Folders = 45000, [string]$Old = '', [string]$Result = '')
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
 $root = Split-Path -Parent $PSScriptRoot; $lib = Join-Path $root 'lib'; $work = Join-Path $env:TEMP 'rmmtk-speed'
 function Say([string]$Text) { Write-Host $Text; if ($Result) { [IO.File]::AppendAllText($Result, "$Text`r`n") } }      # at once, so that it stays when something ends this halfway
@@ -25,15 +26,23 @@ if ($Fill) {
     Get-Time "copied $($src.Count) programs to Downloads" { foreach ($f in $src) { $script:i++; Copy-Item $f.FullName "$env:USERPROFILE\Downloads\setup$i.exe" }; '{0:n0} MB' -f (($src | Measure-Object Length -Sum).Sum / 1MB) }
 }
 
-function Measure-Scan([string]$Name) {
+function Measure-Scan([string]$Name, [string]$Kit = $root) {
     $out = Join-Path $work ($Name -replace '\W')
-    Get-Time "the whole scan, $Name" { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $out); "exit $LASTEXITCODE" }
+    Get-Time "the whole scan, $Name" { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Kit\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $out); "exit $LASTEXITCODE" }
     $log = Get-ChildItem $out -Recurse -Filter technician-log.txt | Select-Object -First 1
     foreach ($l in [IO.File]::ReadAllLines($log.FullName)) { if ($l -match '\] (Read in|Looked through|Seconds:) ') { Say "              $($l.Substring($l.IndexOf(']') + 2))" } }
 }
-Say "`nThe whole scan (the first one also reads the files from the disk for the first time)"
-Measure-Scan 'first time'
-Measure-Scan 'again'
+Say "`nThe whole scan"
+if ($Old -and $Fill) {
+    Add-Type -Namespace Rmmtk -Name Memory -MemberDefinition @'
+[DllImport("ntdll.dll")] static extern int NtSetSystemInformation(int what, ref int value, int length);
+[DllImport("ntdll.dll")] static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
+public static int Forget() { bool was; RtlAdjustPrivilege(13, true, false, out was); int purge = 4; return NtSetSystemInformation(80, ref purge, 4); }   // 13 = profile single process, 80/4 = purge the standby list
+'@
+    foreach ($n in 1..3) { foreach ($v in @('before', $Old), @('now', $root)) { $e = [Rmmtk.Memory]::Forget(); if ($e) { throw "Windows' file memory could not be emptied: $e" }; Measure-Scan "$($v[0]), from the disk, round $n" $v[1] } }
+    Measure-Scan 'before, from memory' $Old
+} else { Measure-Scan 'now' }
+Measure-Scan 'now, from memory'
 
 Say "`nPieces"
 Get-Time 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
