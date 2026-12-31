@@ -109,7 +109,10 @@ if ($use.Name -eq 'Defender') {
     $text = if ([IO.File]::Exists($log) -and [IO.File]::GetLastWriteTime($log) -ge $start) { [IO.File]::ReadAllText($log) } else { '' }
     $r = ConvertFrom-SafetyScannerLog $text; $r.Lines | Set-Content (Join-Path $out 'msert-output.txt') -Encoding UTF8
     $done = $r.Finished -and $r.Code -in 0, 6, 7, 8, 9, 10, 11, 12, 13
-    foreach ($f in $r.Found) { $can = Add-Files $f.Name $f.Items; Add-Found 'High' "$name found $($f.Name)" "$(if ($f.Items) { "$(($f.Items | Select-Object -First 5) -join '; '). " })$(if ($f.Running) { 'It is running. ' })Nothing was removed$(if ($can) { ' yet: scan with the toolkit and tick it' } else { ". Start $($stick.Path) by hand to have it removed" })." }
+    foreach ($f in $r.Found) {
+        if (Test-DefenderSwitch $f $status) { $notes.Add("It also named the setting that keeps Microsoft Defender off. That is normal here: $(@($status.Others | Where-Object { $_.On })[0].Name) is in charge."); continue }
+        $can = Add-Files $f.Name $f.Items; Add-Found 'High' "$name found $($f.Name)" "$(if ($f.Items) { "$(($f.Items | Select-Object -First 5) -join '; '). " })$(if ($f.Running) { 'It is running. ' })Nothing was removed$(if ($can) { ' yet: scan with the toolkit and tick it' } else { ". Start $($stick.Path) by hand to have it removed" })."
+    }
     if ($done -and $r.Code -ne 0 -and -not $r.Found) { Add-Found 'High' "$name found something (code $($r.Code))" "See msert-output.txt. Start $($stick.Path) by hand to have it removed." }
     if ($null -eq $s.Code) { $notes.Add("The scan was stopped after $limit minutes.") } elseif (-not $done) { $notes.Add("It ended with code $($s.Code). See msert-output.txt.") }
 }

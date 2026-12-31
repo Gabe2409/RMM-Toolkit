@@ -1,5 +1,18 @@
 # Changes
 
+## 2.12.1
+
+- **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file, portable browsers and a freshly
+  installed Spotify no longer count as stolen passwords, so the sheet no longer tells the customer to change them all.
+- **Second opinion with Bitdefender:** works on a real PC with Bitdefender Total Security. The setting that keeps Microsoft Defender
+  off is no longer called a virus while another virus protection is on.
+- Hidden accounts that Codex and Odoo make for their own parts are only mentioned, unless one is an administrator or may use
+  Remote Desktop.
+- ZeroTier's usual folder and NordVPN's DNS servers are no longer called unusual. Pages on the PC itself (localhost) are no
+  longer ticked as pop-up sites.
+- Big PCs are searched further: up to 200,000 folders in user folders instead of 40,000, still for 90 seconds at most.
+- A scan made with another version of the toolkit says so: scan again.
+
 ## 2.12.0
 
 - **The second opinion works next to Bitdefender and others.** The toolkit fetches Microsoft's Safety Scanner itself once the

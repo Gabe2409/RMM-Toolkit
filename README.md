@@ -498,7 +498,7 @@ The split is deliberate: the scan only reads, and the removal scripts only touch
 - Device management: the toolkit reads which server manages the PC, it doesn't disconnect it.
 - A **Possible remote tool** has to be connected during a scan. One that was asleep is only noticed by where it starts from.
 - After an unknown tool was moved away, its startup entry may stay behind, pointing to nothing.
-- The Safety Scanner next to another virus protection was tested with a stand-in for that protection, not with a real Bitdefender.
+- The Safety Scanner next to another virus protection was tried on one real PC, with Bitdefender Total Security. Others were not tried.
 - A block stops programs. It can't stop a customer from being talked into another remote tool.
 
 ## Credits

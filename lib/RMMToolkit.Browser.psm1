@@ -99,7 +99,7 @@ function ConvertFrom-ChromiumNotifications {
     if ($Exceptions -isnot [Collections.IDictionary]) { return }
     foreach ($site in @($Exceptions.Keys)) {
         if ((Get-Node $Exceptions[$site] 'setting') -ne 1) { continue }
-        $good = (Get-UrlHost $site) -match $script:GoodSites
+        $good = (Get-UrlHost $site) -match "$($script:GoodSites)|^(localhost|127\.0\.0\.1)$"
         New-BrowserItem -Kind 'notifications' -Id $site -Name ($site -split ',')[0] -Severity $(if ($good) { 'Info' } else { 'Low' }) -On (-not $good) -Why $(if ($good) { 'A well-known site; the customer probably wants these messages.' } else { 'Fake virus warnings on the desktop arrive this way.' })
     }
 }

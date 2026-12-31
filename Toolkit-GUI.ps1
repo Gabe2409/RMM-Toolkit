@@ -226,7 +226,7 @@ function Show-Findings($list) {
         $r = $script:shown[0]
         $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.Tool -eq 'Scanner') { 'Second opinion' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
         $since = Get-Prop $r 'Since'
-        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })"
+        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })$(if ($isScan -and [string](Get-Prop $r 'Version') -ne (Get-ToolkitVersion)) { '. Made with another version of the toolkit: scan again' })"
     } else { $ui.TxtShown.Text = 'No results yet' }
     $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. The others need you: click one to mark it as dealt with or as a false alarm.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
     $ui.BtnBack.Visibility = if ($script:shown.Count -and -not $isScan -and $script:scan) { 'Visible' } else { 'Collapsed' }
@@ -404,7 +404,7 @@ function Complete-Run {
 function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
     $sc = @($Keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }); $tools = @($Keys | Where-Object { (Get-ResultGroup $_) -eq 'tools' }); $fixes = @($Keys | Where-Object { $_ -like 'fix:*' })
     $kind = if ($Preview) { 'Preview' } else { 'Remove' }; $step = if ($Preview) { 2 } else { 4 }
-    $title = if ($Preview) { 'Preparing the preview' } else { 'Removing' }
+    $title = if ($Preview) { 'Preparing the preview of' } else { 'Removing' }
     $note = if ($Preview) { 'Lists every step. Nothing is changed.' } elseif (@($Keys | Where-Object { Test-WayIn $_ }).Count) { 'Evidence is saved first. Leave the PC on and offline.' } else { 'Evidence is saved first. Leave the PC on.' }
     $mode = if ($Preview) { '-WhatIf' } else { '-Force' }
     $trust = if (@($tblTools.Rows | Where-Object { $Keys -contains $_.Key -and $_.Trusted }).Count) { ' -IncludeTrusted' } else { '' }

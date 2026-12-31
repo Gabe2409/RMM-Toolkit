@@ -101,7 +101,7 @@ $work['Defender']    = { Get-DefenderStatus }
 $work['Detections']  = { param($DetectDays) Get-RecentDefenderDetections -Days $DetectDays }
 $work['Sessions']    = { param($HistorySince) Get-RemoteSessions -Since $HistorySince }
 $work['Opened']      = { param($Since) Get-RecentOpenedItems -Since $Since }
-$work['BuiltIn']     = { Get-BuiltInRemoteAccess -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
+$work['BuiltIn']     = { param($Watchlist) Get-BuiltInRemoteAccess -ProgramAccounts @($Watchlist.programAccounts) -DomainJoined ([bool](Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain) }
 $work['Settings']    = { param($Watchlist) Get-SettingFindings -Watchlist $Watchlist }
 $work['Hidden']      = { param($Watchlist, $DetectDays) Get-HiddenStarts -Watchlist $Watchlist -Since (Get-Date).AddDays(-$DetectDays) }
 $work['Management']  = { param($Watchlist) Get-ManagementFindings -Watchlist $Watchlist }
@@ -460,7 +460,9 @@ foreach ($u in @(if ($admins) { $admins.LocalUsers })) {
     if ($member -and $u.Enabled -and $u.SID -notmatch '-500$') { Add-Finding $(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { 'Low' } else { 'Info' }) 'Accounts' "Administrator account: $($u.Name)$(if ($u.PasswordLastSet -and $u.PasswordLastSet -ge $since) { ' (password set recently)' })" "Last sign-in $($u.LastLogon); password set $($u.PasswordLastSet)" -Fix (New-AccountFix $u $inUse) }
 }
 # Numbers below 1000 are Windows' own accounts (WDAGUtilityAccount and the like), made while Windows is installed or updated
-foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 -and [string]$_.Values[2] -notmatch '-\d{3}$' })) { Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
+foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 4720 -and [string]$_.Values[2] -notmatch '-\d{3}$' })) {
+    if (Test-ProgramAccount $e.Message ([string]$e.Values[2]) @($wl.programAccounts)) { Add-Finding 'Info' 'Accounts' "Account created by a program $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" 'Codex and Odoo make such accounts for their own parts.'; continue }
+    Add-Finding 'Medium' 'Accounts' "Account created $($e.Time.ToString('yyyy-MM-dd HH:mm')): $($e.Message)" "Created by $($e.User). Ask the customer; attackers add accounts to get back in." -Fix $(if ($admins) { $admins.LocalUsers | Where-Object { $_.Name -eq $e.Message } | Select-Object -First 1 | ForEach-Object { New-AccountFix $_ $inUse } }) }
 $def = @($d['Defender'])[0]; $shield = @(Get-OtherProtectionFindings $def)
 if ($def -and $def.Available) {
     if (-not $def.RealTimeProtectionEnabled) {
@@ -524,6 +526,7 @@ if ($files) {
     if ($groups.Count -gt 10) { Add-Finding 'Info' 'New files' "New programs or scripts in $($groups.Count - 10) more folders" 'Listed in recent-programs.csv.' }
     foreach ($g in ($groups | Select-Object -First 10)) { Add-Finding 'Low' 'New files' "$($g.Count) new program$(if ($g.Count -ne 1) { 's' }) or script$(if ($g.Count -ne 1) { 's' }) without a signature in $($g.Name)" (($g.Group | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Created.ToString('yyyy-MM-dd HH:mm')))" }) -join '; ') }
     foreach ($b in $files.BrowserData) { Add-Finding 'High' 'Snooping' "Browser password data outside the browser: $($b.FullName)" "Created $($b.CreationTime.ToString('yyyy-MM-dd HH:mm')). Typical of a copy made to steal saved logins." }
+    foreach ($b in $files.BrowserProfiles) { Add-Finding 'Low' 'Snooping' "Whole browser profile in an unusual place: $b" 'Portable browsers and developer tools keep theirs like this. If nobody here knows it, it may be a copy made to steal saved logins.' }
 }
 
 # Programs that ran, even if they are deleted since. What this toolkit removed itself is no news.
