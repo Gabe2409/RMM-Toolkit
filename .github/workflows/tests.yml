@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fill and measure
         shell: powershell
-        run: ./tests/Run-Guarded.ps1 Speed.ps1 -Fill
+        run: ./tests/Run-Guarded.ps1 Speed.ps1 -Fill -Result C:\speed-result.txt
 
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:

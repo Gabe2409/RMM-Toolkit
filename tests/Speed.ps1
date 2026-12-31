@@ -2,15 +2,18 @@
 <#
     Measures where the time of a scan goes. Reads only, changes nothing, except with
     -Fill: that makes a big user folder first, for THROW-AWAY machines.
+    The result (-Result: also in this file) holds times and counts, no names from the PC.
 #>
-param([switch]$Fill, [int]$Folders = 45000, [string]$Out = (Join-Path $env:TEMP 'rmmtk-speed'))
+param([switch]$Fill, [int]$Folders = 45000, [string]$Out = (Join-Path $env:TEMP 'rmmtk-speed'), [string]$Result = '')
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
 $root = Split-Path -Parent $PSScriptRoot; $lib = Join-Path $root 'lib'
+function Say([string]$Text) { Write-Host $Text; if ($Result) { [IO.File]::AppendAllText($Result, "$Text`r`n") } }      # at once, so that it stays when something ends this halfway
+trap { Write-Host $_.Exception.Message; Say "Stopped at line $($_.InvocationInfo.ScriptLineNumber): $($_.FullyQualifiedErrorId)"; exit 1 }
 function Get-Time([string]$What, [scriptblock]$Do) {
     $c = [Diagnostics.Stopwatch]::StartNew(); $r = & $Do; $s = $c.Elapsed.TotalSeconds
-    Write-Host ('  {0,8:n2} s  {1}{2}' -f $s, $What, $(if ($r) { ": $r" })); $script:last = $r
+    Say ('  {0,8:n2} s  {1}{2}' -f $s, $What, $(if ($r) { ": $r" })); $script:last = $r
 }
-Write-Host "$env:PROCESSOR_IDENTIFIER, $([Environment]::ProcessorCount) threads, PowerShell $($PSVersionTable.PSVersion), administrator: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544))"
+Say "$env:PROCESSOR_IDENTIFIER, $([Environment]::ProcessorCount) threads, PowerShell $($PSVersionTable.PSVersion), administrator: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544))"
 
 if ($Fill) {
     if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Set RMMTK_THROWAWAY_PC=yes to run it.' }
@@ -21,12 +24,12 @@ if ($Fill) {
     Get-Time "copied $($src.Count) programs to Downloads" { foreach ($f in $src) { $script:i++; Copy-Item $f.FullName "$env:USERPROFILE\Downloads\setup$i.exe" }; '{0:n0} MB' -f (($src | Measure-Object Length -Sum).Sum / 1MB) }
 }
 
-Write-Host "`nLoading"
+Say "`nLoading"
 Get-Time 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
 Get-Time 'names and rules' { $script:cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config') }
 $wl = $cfg.Watchlist; $since = (Get-Date).AddDays(-14)
 
-Write-Host "`nSearching the user folders"
+Say "`nSearching the user folders"
 $roots = @(Get-UserProfileFolders) + @('C:\Users\Public', "$env:ProgramData", "$env:SystemRoot\Temp")
 $arg = @{ Roots = $roots; HidingNames = @(Get-HelperPatterns $wl); ProgramNames = @($wl.recentProgramFileNames); BrowserDataNames = @($wl.browserDataFileNames); ExcludePattern = $wl.recentProgramExcludePattern; Since = $since; MaxSeconds = 600 }
 $say = { param($x) "$($x.Files) files in $($x.Folders) folders; $($x.Hiding.Count) hiding, $($x.NewPrograms.Count) new, $($x.DropPrograms.Count) downloads, $($x.Archives.Count) zips, $($x.BrowserData.Count) browser, $($x.Drivers.Count) drivers" }
@@ -43,10 +46,45 @@ foreach ($t in 1, 2, 4, 8) {
     }
 }
 foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'Drivers') {
-    $d = @(Compare-Object @($old.$p | ForEach-Object { $_.FullName } | Sort-Object) @($new.$p) | Select-Object -First 5); if ($d) { Write-Host "  different, ${p}: $(($d | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; ')" }
+    $d = @(Compare-Object @($old.$p | ForEach-Object { $_.FullName } | Sort-Object) @($new.$p) | Select-Object -First 5); if ($d) { Say "  different, ${p}: $($d.Count) or more$(if ($Fill) { ': ' + (($d | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join '; ') })" }
 }
 
-# The way WizTree does it: the drive's own list of files (NTFS), here only names and folders
+Say "`nIdentifying remote tools"
+Get-Time 'reading services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
+$loose = @($old.DropPrograms | Sort-Object CreationTime -Descending | Select-Object -First 300 | ForEach-Object { $_.FullName })
+$snap = New-ToolSnapshot -Collected $c -Files $loose
+Say "  $($snap.Services.Count) services, $($snap.Processes.Count) running, $($snap.Uninstall.Count) installed, $($snap.Msi.Count) installer records, $($snap.Tasks.Count) tasks, $($snap.RunKeys.Count) startup entries, $($loose.Count) downloads"
+Get-Time 'known folders' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
+$time = @{ N = 0; Clock = New-Object Diagnostics.Stopwatch }
+$id = { param($p) $time.N++; $time.Clock.Start(); try { Get-FileIdentity $p } finally { $time.Clock.Stop() } }
+foreach ($part in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files') {
+    $one = $snap.PSObject.Copy(); foreach ($q in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files', 'Connections') { if ($q -ne $part) { $one.$q = @() } }
+    $time.N = 0; $time.Clock.Reset()
+    Get-Time "matching $part" { $x = @(Resolve-RemoteTools -Snapshot $one -Index $cfg.Index -Catalog $cfg.Catalog -Identity $id); '{0} tools; {1:n2} s of it to look into {2} files' -f $x.Count, $time.Clock.Elapsed.TotalSeconds, $time.N }
+}
+Get-Time "the same $($loose.Count) downloads again: version" { foreach ($p in $loose) { [void][Diagnostics.FileVersionInfo]::GetVersionInfo($p) } }
+Get-Time "the same $($loose.Count) downloads again: signer" { foreach ($p in $loose) { try { [void][Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($p) } catch { } } }
+$text = @($snap.Processes | ForEach-Object { $_.Name }) + @($snap.Services | ForEach-Object { $_.Name })
+foreach ($f in 'processes', 'paths', 'names', 'products', 'signers', 'services') {
+    $r = $cfg.Index.Fields[$f]; if (-not $r) { continue }; $fast = New-Object regex($r.ToString(), ([Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')); [void]$fast.IsMatch('x')
+    $c1 = [Diagnostics.Stopwatch]::StartNew(); foreach ($t in $text) { [void]$r.IsMatch($t) }; $a = $c1.Elapsed.TotalMilliseconds; $c1.Restart(); foreach ($t in $text) { [void]$fast.IsMatch($t) }
+    Say ('  rule {0,-9} {1} characters, {2} texts: {3:n0} ms, compiled {4:n0} ms' -f $f, $r.ToString().Length, $text.Count, $a, $c1.Elapsed.TotalMilliseconds)
+}
+
+Say "`nThe whole scan"
+if (Test-Path $Out) { throw "$Out is there already" }
+$before = Get-Date
+Get-Time 'RMM-Triage.ps1 -IncludeBrowser' { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $Out); "exit $LASTEXITCODE" }
+$log = Get-ChildItem $Out -Recurse -Filter technician-log.txt | Sort-Object LastWriteTime | Select-Object -Last 1
+$lastTime = $before; $step = 'starting'
+foreach ($l in [IO.File]::ReadAllLines($log.FullName)) {
+    if ($l -match 'Read in|Looked through') { Say "  $($l.Substring(20))" }
+    if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*--- (.+) ---') { $now = [datetime]$Matches[1]; Say ('  {0,5:n0} s  {1}' -f ($now - $lastTime).TotalSeconds, $step); $lastTime = $now; $step = $Matches[2] }
+}
+if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }      # the scan's own folder, made above
+
+# The way WizTree does it: the drive's own list of files (NTFS), here only names and folders. Last, because a virus protection may object.
+Say "`nThe drive's own list, as WizTree reads it"
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using System.Text.RegularExpressions; using Microsoft.Win32.SafeHandles;
 public static class DriveIndex {
@@ -73,36 +111,4 @@ public static class DriveIndex {
 '@
 $names = & $rx (@($arg.HidingNames) + @($arg.ProgramNames) + @($arg.BrowserDataNames))
 Get-Time "the drive's own list" { [DriveIndex]::Run($env:SystemDrive, $names) }
-
-Write-Host "`nIdentifying remote tools"
-Get-Time 'reading services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
-$loose = @($old.DropPrograms | Sort-Object CreationTime -Descending | Select-Object -First 300 | ForEach-Object { $_.FullName })
-$snap = New-ToolSnapshot -Collected $c -Files $loose
-Write-Host "  $($snap.Services.Count) services, $($snap.Processes.Count) running, $($snap.Uninstall.Count) installed, $($snap.Msi.Count) installer records, $($snap.Tasks.Count) tasks, $($snap.RunKeys.Count) startup entries, $($loose.Count) downloads"
-Get-Time 'known folders' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
-$time = @{ N = 0; Clock = New-Object Diagnostics.Stopwatch }
-$id = { param($p) $time.N++; $time.Clock.Start(); try { Get-FileIdentity $p } finally { $time.Clock.Stop() } }
-foreach ($part in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files') {
-    $one = $snap.PSObject.Copy(); foreach ($q in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files', 'Connections') { if ($q -ne $part) { $one.$q = @() } }
-    $time.N = 0; $time.Clock.Reset()
-    Get-Time "matching $part" { $x = @(Resolve-RemoteTools -Snapshot $one -Index $cfg.Index -Catalog $cfg.Catalog -Identity $id); '{0} tools; {1:n2} s of it to look into {2} files' -f $x.Count, $time.Clock.Elapsed.TotalSeconds, $time.N }
-}
-Get-Time "the same $($loose.Count) downloads again: version" { foreach ($p in $loose) { [void][Diagnostics.FileVersionInfo]::GetVersionInfo($p) } }
-Get-Time "the same $($loose.Count) downloads again: signer" { foreach ($p in $loose) { try { [void][Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($p) } catch { } } }
-$text = @($snap.Processes | ForEach-Object { $_.Name }) + @($snap.Services | ForEach-Object { $_.Name })
-foreach ($f in 'processes', 'paths', 'names', 'products', 'signers', 'services') {
-    $r = $cfg.Index.Fields[$f]; if (-not $r) { continue }; $fast = New-Object regex($r.ToString(), ([Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')); [void]$fast.IsMatch('x')
-    $c1 = [Diagnostics.Stopwatch]::StartNew(); foreach ($t in $text) { [void]$r.IsMatch($t) }; $a = $c1.Elapsed.TotalMilliseconds; $c1.Restart(); foreach ($t in $text) { [void]$fast.IsMatch($t) }
-    Write-Host ('  rule {0,-9} {1} characters, {2} texts: {3:n0} ms, compiled {4:n0} ms' -f $f, $r.ToString().Length, $text.Count, $a, $c1.Elapsed.TotalMilliseconds)
-}
-
-Write-Host "`nThe whole scan"
-$before = Get-Date
-Get-Time 'RMM-Triage.ps1 -IncludeBrowser' { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $Out); "exit $LASTEXITCODE" }
-$log = Get-ChildItem $Out -Recurse -Filter technician-log.txt | Sort-Object LastWriteTime | Select-Object -Last 1
-$lastTime = $before; $step = 'starting'
-foreach ($l in [IO.File]::ReadAllLines($log.FullName)) {
-    if ($l -match 'Read in|Looked through') { Write-Host "  $($l.Substring(20))" }
-    if ($l -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*--- (.+) ---') { $now = [datetime]$Matches[1]; Write-Host ('  {0,5:n0} s  {1}' -f ($now - $lastTime).TotalSeconds, $step); $lastTime = $now; $step = $Matches[2] }
-}
-Write-Host "`nAll checks passed"
+Say "`nAll checks passed"
