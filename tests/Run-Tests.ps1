@@ -368,7 +368,7 @@ if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
     # The compiled search: what it takes, what it leaves, how deep, and where it stops
     & $mk "$u\Downloads" 'old.exe' ''; [IO.File]::SetCreationTime("$u\Downloads\old.exe", (Get-Date).AddYears(-1)); & $mk "$u\Downloads" 'new.ZIP' ''; & $mk "$u\a\b\c" 'new.exe' ''; & $mk "$u\a\b\c\d" 'deep.exe' ''
     & $mk "$u\node_modules" 'left.exe' ''; & $mk "$u\skip" 'left.exe' ''; & $mk "$u\a\HideUL" 'x.sys' ''; [void](cmd.exe /c mklink /J "$u\loop" "$u\a" 2>&1)
-    $x = Invoke-FileSweep -Roots $u, "$u\a" -HidingNames '^HideUL' -ProgramNames '\.exe$' -ExcludePattern '\\skip\\' -Since (Get-Date).AddDays(-1) -Depth 3
+    $x = Invoke-FileSweep -Roots $u, "$u\" -HidingNames '^HideUL' -ProgramNames '\.exe$' -ExcludePattern '\\skip\\' -Since (Get-Date).AddDays(-1) -Depth 3
     $n = { param($l) (@($l | ForEach-Object { $_.FullName.Substring($u.Length + 1) }) -join ' ') }
     Assert-Equal "$(& $n $x.NewPrograms) | $(& $n $x.DropPrograms) | $(& $n $x.Archives) | $(& $n $x.Hiding) | $(& $n $x.Drivers) | $($x.Truncated)" 'a\b\c\new.exe | Downloads\old.exe | Downloads\new.ZIP | a\HideUL | a\HideUL\x.sys | False' 'file search: new, old, too deep, left out, a folder that leads back'
     Assert-Equal "$($x.NewPrograms[0].Extension) $($x.NewPrograms[0].Length) $($x.NewPrograms[0].CreationTime.Date -ge (Get-Date).Date.AddDays(-1))" '.exe 1 True' 'file search: size and date come along'
