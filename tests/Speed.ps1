@@ -6,7 +6,7 @@
 param([switch]$Fill, [int]$Folders = 45000, [string]$Out = (Join-Path $env:TEMP 'rmmtk-speed'))
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
 $root = Split-Path -Parent $PSScriptRoot; $lib = Join-Path $root 'lib'
-function Measure([string]$What, [scriptblock]$Do) {
+function Get-Time([string]$What, [scriptblock]$Do) {
     $c = [Diagnostics.Stopwatch]::StartNew(); $r = & $Do; $s = $c.Elapsed.TotalSeconds
     Write-Host ('  {0,8:n2} s  {1}{2}' -f $s, $What, $(if ($r) { ": $r" })); $script:last = $r
 }
@@ -15,26 +15,26 @@ Write-Host "$env:PROCESSOR_IDENTIFIER, $([Environment]::ProcessorCount) threads,
 if ($Fill) {
     if ($env:RMMTK_THROWAWAY_PC -ne 'yes') { throw 'Only for throw-away machines. Set RMMTK_THROWAWAY_PC=yes to run it.' }
     Add-Type -TypeDefinition 'using System.IO; public static class Fill { public static void Run(string at, int folders) { string[] n = { "index.js", "readme.md", "data.json", "photo.jpg", "notes.txt" }; for (int i = 0; i < folders; i++) { string d = Path.Combine(at, "p" + (i / 900), "q" + (i / 30 % 30), "r" + (i % 30)); Directory.CreateDirectory(d); foreach (string f in n) File.Create(Path.Combine(d, f)).Dispose(); if (i % 40 == 0) File.Create(Path.Combine(d, "tool" + i + ".exe")).Dispose(); } } }'
-    Measure "made $Folders folders" { [Fill]::Run("$env:USERPROFILE\Projects", $Folders) }
+    Get-Time "made $Folders folders" { [Fill]::Run("$env:USERPROFILE\Projects", $Folders) }
     $src = @(Get-ChildItem "$env:ProgramFiles", "${env:ProgramFiles(x86)}" -Recurse -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 200KB } | Sort-Object Length -Descending | Select-Object -First 1500 | Get-Random -Count 300 -SetSeed 1)
     [void](New-Item -ItemType Directory "$env:USERPROFILE\Downloads" -Force); $i = 0
-    Measure "copied $($src.Count) programs to Downloads" { foreach ($f in $src) { $script:i++; Copy-Item $f.FullName "$env:USERPROFILE\Downloads\setup$i.exe" }; '{0:n0} MB' -f (($src | Measure-Object Length -Sum).Sum / 1MB) }
+    Get-Time "copied $($src.Count) programs to Downloads" { foreach ($f in $src) { $script:i++; Copy-Item $f.FullName "$env:USERPROFILE\Downloads\setup$i.exe" }; '{0:n0} MB' -f (($src | Measure-Object Length -Sum).Sum / 1MB) }
 }
 
 Write-Host "`nLoading"
-Measure 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
-Measure 'names and rules' { $script:cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config') }
+Get-Time 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
+Get-Time 'names and rules' { $script:cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config') }
 $wl = $cfg.Watchlist; $since = (Get-Date).AddDays(-14)
 
 Write-Host "`nSearching the user folders"
 $roots = @(Get-UserProfileFolders) + @('C:\Users\Public', "$env:ProgramData", "$env:SystemRoot\Temp")
 $arg = @{ Roots = $roots; HidingNames = @(Get-HelperPatterns $wl); ProgramNames = @($wl.recentProgramFileNames); BrowserDataNames = @($wl.browserDataFileNames); ExcludePattern = $wl.recentProgramExcludePattern; Since = $since; MaxSeconds = 600 }
 $say = { param($x) "$($x.Files) files in $($x.Folders) folders; $($x.Hiding.Count) hiding, $($x.NewPrograms.Count) new, $($x.DropPrograms.Count) downloads, $($x.Archives.Count) zips, $($x.BrowserData.Count) browser, $($x.Drivers.Count) drivers" }
-foreach ($n in 1, 2) { Measure "as it is, round $n" { $script:old = Invoke-FileSweep @arg; & $say $old } }
-Measure 'compiling' { Add-Type -TypeDefinition ([IO.File]::ReadAllText("$lib\FileSweep.cs")) }
+foreach ($n in 1, 2) { Get-Time "as it is, round $n" { $script:old = Invoke-FileSweep @arg; & $say $old } }
+Get-Time 'compiling' { Add-Type -TypeDefinition ([IO.File]::ReadAllText("$lib\FileSweep.cs")) }
 $rx = { param($l, $o = 'IgnoreCase, CultureInvariant, Compiled') New-Object regex($(if ($l) { ($l | ForEach-Object { "(?:$_)" }) -join '|' } else { '(?!)' }), [Text.RegularExpressions.RegexOptions]$o) }
 foreach ($t in 1, 2, 4, 8) {
-    Measure "compiled, $t threads" {
+    Get-Time "compiled, $t threads" {
         $w = New-Object RmmToolkit.FileSweep
         $w.Hide = & $rx $arg.HidingNames; $w.Program = & $rx $arg.ProgramNames; $w.Browser = & $rx $arg.BrowserDataNames; $w.Exclude = & $rx $arg.ExcludePattern
         $w.Prune = & $rx '^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$'
@@ -72,23 +72,23 @@ public static class DriveIndex {
 }
 '@
 $names = & $rx (@($arg.HidingNames) + @($arg.ProgramNames) + @($arg.BrowserDataNames))
-Measure "the drive's own list" { [DriveIndex]::Run($env:SystemDrive, $names) }
+Get-Time "the drive's own list" { [DriveIndex]::Run($env:SystemDrive, $names) }
 
 Write-Host "`nIdentifying remote tools"
-Measure 'reading services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
+Get-Time 'reading services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
 $loose = @($old.DropPrograms | Sort-Object CreationTime -Descending | Select-Object -First 300 | ForEach-Object { $_.FullName })
 $snap = New-ToolSnapshot -Collected $c -Files $loose
 Write-Host "  $($snap.Services.Count) services, $($snap.Processes.Count) running, $($snap.Uninstall.Count) installed, $($snap.Msi.Count) installer records, $($snap.Tasks.Count) tasks, $($snap.RunKeys.Count) startup entries, $($loose.Count) downloads"
-Measure 'known folders' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
+Get-Time 'known folders' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
 $time = @{ N = 0; Clock = New-Object Diagnostics.Stopwatch }
 $id = { param($p) $time.N++; $time.Clock.Start(); try { Get-FileIdentity $p } finally { $time.Clock.Stop() } }
 foreach ($part in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files') {
     $one = $snap.PSObject.Copy(); foreach ($q in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files', 'Connections') { if ($q -ne $part) { $one.$q = @() } }
     $time.N = 0; $time.Clock.Reset()
-    Measure "matching $part" { $x = @(Resolve-RemoteTools -Snapshot $one -Index $cfg.Index -Catalog $cfg.Catalog -Identity $id); '{0} tools; {1:n2} s of it to look into {2} files' -f $x.Count, $time.Clock.Elapsed.TotalSeconds, $time.N }
+    Get-Time "matching $part" { $x = @(Resolve-RemoteTools -Snapshot $one -Index $cfg.Index -Catalog $cfg.Catalog -Identity $id); '{0} tools; {1:n2} s of it to look into {2} files' -f $x.Count, $time.Clock.Elapsed.TotalSeconds, $time.N }
 }
-Measure "the same $($loose.Count) downloads again: version" { foreach ($p in $loose) { [void][Diagnostics.FileVersionInfo]::GetVersionInfo($p) } }
-Measure "the same $($loose.Count) downloads again: signer" { foreach ($p in $loose) { try { [void][Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($p) } catch { } } }
+Get-Time "the same $($loose.Count) downloads again: version" { foreach ($p in $loose) { [void][Diagnostics.FileVersionInfo]::GetVersionInfo($p) } }
+Get-Time "the same $($loose.Count) downloads again: signer" { foreach ($p in $loose) { try { [void][Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($p) } catch { } } }
 $text = @($snap.Processes | ForEach-Object { $_.Name }) + @($snap.Services | ForEach-Object { $_.Name })
 foreach ($f in 'processes', 'paths', 'names', 'products', 'signers', 'services') {
     $r = $cfg.Index.Fields[$f]; if (-not $r) { continue }; $fast = New-Object regex($r.ToString(), ([Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled')); [void]$fast.IsMatch('x')
@@ -98,7 +98,7 @@ foreach ($f in 'processes', 'paths', 'names', 'products', 'signers', 'services')
 
 Write-Host "`nThe whole scan"
 $before = Get-Date
-Measure 'RMM-Triage.ps1 -IncludeBrowser' { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $Out); "exit $LASTEXITCODE" }
+Get-Time 'RMM-Triage.ps1 -IncludeBrowser' { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $Out); "exit $LASTEXITCODE" }
 $log = Get-ChildItem $Out -Recurse -Filter technician-log.txt | Sort-Object LastWriteTime | Select-Object -Last 1
 $lastTime = $before; $step = 'starting'
 foreach ($l in [IO.File]::ReadAllLines($log.FullName)) {
