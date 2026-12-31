@@ -157,6 +157,12 @@ function Resolve-RemoteTools {
     # Windows' own programs are looked at by name only: hundreds of files, none of them a renamed remote tool
     $system = '^[A-Za-z]:\\Windows\\(System32|SysWOW64|WinSxS|SystemApps|servicing|Microsoft\.NET|ImmersiveControlPanel|UUS)\\'
 
+    if (-not $PSBoundParameters.ContainsKey('Identity')) {
+        $all = @($Snapshot.Services | ForEach-Object { Get-CommandTargetPath $_.PathName }) + @($Snapshot.Processes | ForEach-Object { $_.ExecutablePath }) + @($Snapshot.RunKeys | ForEach-Object { Get-CommandTargetPath $_.Command }) +
+            @($Snapshot.Tasks | ForEach-Object { $_.Actions -split ' \|\| ' } | ForEach-Object { Get-CommandTargetPath $_ })
+        Read-FilesAhead (@($all | Where-Object { $_ -match '\\' -and $_ -notmatch $system }) + @($Snapshot.Files)) -With Get-FileIdentity
+    }
+
     foreach ($s in $Snapshot.Services) {
         $path = Get-CommandTargetPath $s.PathName
         $hit = Get-ProgramVendor -Path $path -Index $Index -Identity $Identity -NameOnly:($path -match $system)

@@ -66,11 +66,25 @@ function Write-TriageLog {
     if ($script:ProgressWriter) { $script:ProgressWriter.WriteLine("L|$Level|$($Message -replace '\s*[\r\n]+\s*', ' ')") }
 }
 
+$script:Steps = [System.Collections.Generic.List[object]]::new()
+
 function Write-ToolkitProgress {
     # One step of the run: a heading in the log, and percent + text for the window
     param([Parameter(Mandatory)][ValidateRange(0,100)][int]$Percent, [Parameter(Mandatory)][string]$Text, [switch]$NoLog)
     if ($script:ProgressWriter) { $script:ProgressWriter.WriteLine("P|$Percent|$Text") }
-    if (-not $NoLog) { Write-TriageLog "--- $Text ---" }
+    if ($NoLog) { return }
+    Write-TriageLog "--- $Text ---"
+    $script:Steps.Add([pscustomobject]@{ Name = $Text; At = [datetime]::UtcNow })
+}
+
+function Get-StepSeconds {
+    # How long each step of this run took, up to now
+    $r = [ordered]@{}
+    for ($i = 0; $i -lt $script:Steps.Count; $i++) {
+        $end = if ($i + 1 -lt $script:Steps.Count) { $script:Steps[$i + 1].At } else { [datetime]::UtcNow }
+        $r[$script:Steps[$i].Name] = [Math]::Round([double]$r[$script:Steps[$i].Name] + ($end - $script:Steps[$i].At).TotalSeconds, 1)
+    }
+    $r
 }
 
 function New-Finding {
@@ -1339,10 +1353,45 @@ function Get-FileIdentity {
     return $r
 }
 
+function Read-FilesAhead {
+    <#
+        Reads many files at once, so that Get-FileIdentity or Get-SignatureSummary have the answer ready.
+        A virus protection looks at every file that is opened, and that wait is what makes one after the other slow.
+        Only fills their caches: what is missing here is read later, one by one.
+    #>
+    param([string[]]$Path, [Parameter(Mandatory)][ValidateSet('Get-FileIdentity', 'Get-SignatureSummary')][string]$With)
+    $cache = if ($With -eq 'Get-FileIdentity') { $script:IdentityCache } else { $script:SignatureCache }
+    $todo = @($Path | Where-Object { $_ -and -not $cache.ContainsKey($_) } | Sort-Object -Unique)
+    if ($todo.Count -lt 4) { return }
+    $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]' (,[string[]]$todo)
+    $iss = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($n in 'Get-FileIdentity', 'Get-SignatureSummary', 'Get-CommonName') { $iss.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($n, (Get-Content "function:$n")))) }
+    $threads = [Math]::Min(8, $todo.Count)       # more than processors: they mostly wait
+    $pool = [runspacefactory]::CreateRunspacePool(1, $threads, $iss, $Host)
+    try {
+        $pool.Open()
+        $jobs = @(foreach ($n in 1..$threads) {
+            $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+            [void]$ps.AddScript('param($Queue, $With) $script:IdentityCache = @{}; $script:SignatureCache = @{}; $p = $null; while ($Queue.TryDequeue([ref]$p)) { [pscustomobject]@{ Path = $p; Value = (& $With $p) } }').AddArgument($queue).AddArgument($With)
+            [pscustomobject]@{ Shell = $ps; Handle = $ps.BeginInvoke() }
+        })
+        foreach ($j in $jobs) { try { foreach ($x in $j.Shell.EndInvoke($j.Handle)) { $cache[$x.Path] = $x.Value } } catch { } finally { $j.Shell.Dispose() } }
+    } catch { } finally { $pool.Dispose() }
+}
+
 function Test-StandardPath {
     # Needs administrator rights to write to: Windows (except its Temp) and Program Files
     param([string]$Path)
     return ($Path -match '^[A-Za-z]:\\Windows\\' -and $Path -notmatch '^[A-Za-z]:\\Windows\\(System)?Temp\\') -or $Path -match '^[A-Za-z]:\\Program Files( \(x86\))?\\'
+}
+
+function Test-ProtectedOldFile($File, [datetime]$Since) { $File.CreationTime -lt $Since -and (Test-StandardPath $File.FullName) }
+
+function Read-FactsAhead {
+    # The signatures that Get-FileFacts will ask for, several at once
+    param([string[]]$Path, [datetime]$Since)
+    $files = foreach ($p in ($Path | Where-Object { $_ } | Sort-Object -Unique)) { try { $f = New-Object IO.FileInfo $p; if ($f.Exists -and -not (Test-ProtectedOldFile $f $Since)) { $f.FullName } } catch { } }
+    Read-FilesAhead $files -With Get-SignatureSummary
 }
 
 function Get-FileFacts {
@@ -1351,7 +1400,7 @@ function Get-FileFacts {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction SilentlyContinue)) { return $null }
     $i = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $i) { return $null }
-    if ($i.CreationTime -lt $Since -and (Test-StandardPath $i.FullName)) {
+    if (Test-ProtectedOldFile $i $Since) {
         return [pscustomobject]@{ Created = $i.CreationTime; Status = 'not checked'; Signer = $null }
     }
     $s = Get-SignatureSummary $i.FullName
@@ -1373,52 +1422,24 @@ function Invoke-FileSweep {
         [Parameter(Mandatory)][datetime]$Since,
         [int]$Depth = 6, [int]$MaxFolders = 200000, [int]$MaxSeconds = 90
     )
-    $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
-    $join = { param($l) if ($l) { New-Object regex((($l | ForEach-Object { "(?:$_)" }) -join '|'), $opt) } else { New-Object regex '(?!)' } }
-    $rxHide = & $join $HidingNames; $rxProg = & $join $ProgramNames; $rxBrowser = & $join $BrowserDataNames
-    $rxExclude = New-Object regex($ExcludePattern, $opt)
-    $rxPrune   = New-Object regex('^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$', $opt)
-    $rxDrop    = New-Object regex('\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)', $opt)
-    $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
-    $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
-    $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
-        DropPrograms = [System.Collections.Generic.List[object]]::new(); Archives = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); BrowserProfiles = [System.Collections.Generic.List[string]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $queue = New-Object System.Collections.Queue
-    $visited = @{}
-    foreach ($r in $Roots) { if ($r -and [IO.Directory]::Exists($r)) { $queue.Enqueue(@((New-Object IO.DirectoryInfo $r), 0)) } }
-    $folders = 0; $files = 0
-    while ($queue.Count) {
-        $item = $queue.Dequeue(); $dir = $item[0]; $level = $item[1]
-        if ($visited.ContainsKey($dir.FullName)) { continue }   # overlapping roots
-        $visited[$dir.FullName] = $true
-        if (++$folders -gt $MaxFolders -or $clock.Elapsed.TotalSeconds -gt $MaxSeconds) { $out.Truncated = $true; break }
-        $full = $dir.FullName
-        $drop = $rxDrop.IsMatch($full); $excluded = $rxExclude.IsMatch("$full\"); $ownBrowser = $rxOwnBrowser.IsMatch($full)
-        try {
-            foreach ($e in $dir.EnumerateFileSystemInfos()) {
-                $name = $e.Name
-                if ($e -is [IO.DirectoryInfo]) {
-                    if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
-                    if ($level -lt $Depth -and -not $rxPrune.IsMatch($name) -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $queue.Enqueue(@($e, ($level + 1))) }
-                    continue
-                }
-                $files++
-                if ($rxHide.IsMatch($name)) { $out.Hiding.Add($e) }
-                if ($name.EndsWith('.sys', [StringComparison]::OrdinalIgnoreCase)) { $out.Drivers.Add($e) }
-                elseif ($drop -and $e.CreationTime -ge $Since -and $name.EndsWith('.zip', [StringComparison]::OrdinalIgnoreCase)) { $out.Archives.Add($e) }
-                elseif ($rxProg.IsMatch($name)) {
-                    if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
-                    if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
-                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name)) {
-                    switch (Get-BrowserDataPlace $full) { 'Loose' { $out.BrowserData.Add($e) } 'Profile' { if (-not $out.BrowserProfiles.Contains($full)) { $out.BrowserProfiles.Add($full) } } }
-                }
-            }
-        } catch { }   # folder not readable or gone meanwhile
+    if (-not ('RmmToolkit.FileSweep' -as [type])) { Add-Type -TypeDefinition ([IO.File]::ReadAllText("$PSScriptRoot\FileSweep.cs")) }
+    $rx = { param($l) New-Object regex($(if ($l) { ($l | ForEach-Object { "(?:$_)" }) -join '|' } else { '(?!)' }), [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled') }
+    $w = New-Object RmmToolkit.FileSweep
+    $w.Hide = & $rx $HidingNames; $w.Program = & $rx $ProgramNames; $w.Browser = & $rx $BrowserDataNames; $w.Exclude = & $rx $ExcludePattern
+    $w.Prune = & $rx '^(node_modules|\.git|\.cache|WindowsApps|INetCache|WebCache|(Code |GPU|Shader|Dawn)?Cache(s|_Data)?|CacheStorage|Service Worker|IndexedDB|blob_storage|site-packages|WinSxS)$'
+    $w.Drop = & $rx '\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)'
+    $w.Exe = & $rx '\.(exe|msi|com|scr)$'; $w.OwnBrowser = & $rx '\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)'
+    $w.Since = $Since; $w.Depth = $Depth; $w.MaxFolders = $MaxFolders; $w.MaxSeconds = $MaxSeconds
+    $w.Threads = [Math]::Min(8, [Environment]::ProcessorCount)      # measured: 16 were slower on a small PC
+    $w.Run($Roots)
+    # shortcut: a path over 260 characters is found but can't be opened here, as before; needs a PowerShell with long paths
+    $item = { param($l) foreach ($f in $l) { try { $i = if ([IO.Directory]::Exists($f)) { New-Object IO.DirectoryInfo $f } else { New-Object IO.FileInfo $f }; if ($i.Exists) { $i } } catch { } } }
+    $place = @{}; foreach ($f in $w.BrowserData) { $d = $f.Substring(0, $f.LastIndexOf('\')); if (-not $place[$d]) { $place[$d] = Get-BrowserDataPlace $d } }
+    [pscustomobject]@{
+        Hiding = @(& $item $w.Hiding); NewPrograms = @(& $item $w.NewPrograms); DropPrograms = @(& $item $w.DropPrograms); Archives = @(& $item $w.Archives); Drivers = @(& $item $w.Drivers)
+        BrowserData = @(& $item @($w.BrowserData | Where-Object { $place[$_.Substring(0, $_.LastIndexOf('\'))] -eq 'Loose' })); BrowserProfiles = @($place.Keys | Where-Object { $place[$_] -eq 'Profile' } | Sort-Object)
+        Folders = $w.Folders; Files = $w.Files; Truncated = $w.Truncated
     }
-    $out.Folders = $folders; $out.Files = $files
-    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'BrowserData', 'BrowserProfiles', 'Drivers') { $out.$p = $out.$p.ToArray() }
-    return $out
 }
 
 function Get-InstanceKey {
@@ -1579,6 +1600,7 @@ function Write-ToolkitResult {
         [string[]]$Parts = @(),        # optional parts a scan looked at: Files, Browser
         [string]$NextStep = '',
         [ValidateSet('','Triage','DryRun','Cleanup','Verify')][string]$NextAction = '',
+        $Seconds = $null,              # how long each step of a scan took: name -> seconds
         [string]$About = '',           # make, model, Windows version and user, for the report
         [string]$SummaryPath = ''
     )
@@ -1609,6 +1631,7 @@ function Write-ToolkitResult {
         NextStep    = $NextStep
         NextAction  = $NextAction
         About       = $About
+        Seconds     = $Seconds
         SummaryPath = $SummaryPath
     }
     # Written under another name first, so the window never reads half a file
