@@ -7,7 +7,7 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      only: { description: 'Only this group (windows, package, end-to-end, awkward, fixes, block, opinion, update, window, browser); empty = all', default: '' }
+      only: { description: 'Only this group (windows, package, end-to-end, awkward, fixes, block, opinion, update, window, browser, speed); empty = all', default: '' }
 
 permissions:
   contents: read
@@ -55,6 +55,19 @@ jobs:
         with:
           name: RMM-Toolkit
           path: release
+
+  # Where the time of a scan goes, on a PC with a big user folder. Only by hand: it measures, it doesn't decide.
+  speed:
+    if: ${{ inputs.only == 'speed' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RMMTK_THROWAWAY_PC: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fill and measure
+        shell: powershell
+        run: ./tests/Run-Guarded.ps1 Speed.ps1 -Fill
 
   # Plants harmless fake remote tools on the throw-away runner, then scans, removes and verifies them
   end-to-end:
