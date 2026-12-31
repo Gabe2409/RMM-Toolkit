@@ -1372,6 +1372,15 @@ $p48 = @(Get-BrowserPolicyFindings -Read $read -Keys { param($h, $p) if ($p -lik
 Assert-Equal (@($p48 | ForEach-Object { "$($_.Title -replace ' \(all users\)'): $($_.Fix.Data.Changes.Count)" }) -join '; ') "Chrome is forced to keep an extension: $('b' * 32): 2; Chrome always opens these pages: http://y.test: 2; Chrome has a fixed search engine: http://x.test: 3" 'policies: everything that belongs to it goes, so that the browser is not "managed" any more'
 
 Assert-Equal "$(@(Get-BrowserList | Where-Object { $_[0] -eq 'Edge' })[0][2])" 'msedge' 'browser: the list gives one browser at a time'
+# 43b. Remote tools without a known name
+$pr = { param($id, $path, $parent = 4) [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; ExecutablePath = $path } }; $co = { param($id, $to, $state = 'Established') [pscustomobject]@{ OwningProcess = $id; State = $state; RemoteAddress = $to; RemotePort = 9500 } }
+$u43 = @(Select-UnknownRemote -Processes @((& $pr 10 'C:\ProgramData\X\a.exe'), (& $pr 11 'C:\ProgramData\X\sub\b.exe' 10), (& $pr 12 'C:\Other\c.exe' 10), (& $pr 13 'C:\Tool\known.exe'), (& $pr 14 'C:\App\d.exe'), (& $pr 15 'C:\App\e.exe')) `
+    -Connections @((& $co 10 '203.0.113.5'), (& $co 10 '203.0.113.6'), (& $co 11 '203.0.113.5'), (& $co 12 '203.0.113.5'), (& $co 13 '203.0.113.5'), (& $co 14 '192.168.1.5'), (& $co 15 '203.0.113.5' 'Listen'), (& $co 99 '203.0.113.5')) `
+    -Starts @([pscustomobject]@{ Path = 'c:\programdata\x\A.exe'; What = "service 'X'" }, [pscustomobject]@{ Path = 'C:\Tool\known.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\d.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\e.exe'; What = 't' }) -Known 13)
+Assert-Equal (($u43 | ForEach-Object { "$($_.Path) $($_.What)" }) -join '; ') "C:\ProgramData\X\a.exe service 'X'; C:\ProgramData\X\sub\b.exe service 'X'" 'unknown remote tool: starts by itself and is connected to the internet, also through a helper next to it'
+Assert-Equal "$(Format-FixedList 'Possible remote tool in C:\ProgramData\X\a.exe')" 'Unknown remote tool removed: a.exe' 'unknown remote tool: on the sheet'
+Assert-Equal (@(foreach ($h in '139.59.32.221', '139.59.32.22', 'dr.updateeasy.online', 'updateeasy.online.example') { Test-HostListed $h @($cfg.Watchlist.knownBadHosts) }) -join ' ') 'True False True False' 'known-bad: servers of InfraSync'
+
 # 48b. Firefox: the same rules, other files
 $pj = "// Mozilla User Preferences`r`nuser_pref(`"a.b`", `"x\`"y`");`r`nuser_pref(`"browser.startup.homepage`", `"http://quick-search.example.test/|https://mail.google.com/`");`r`nuser_pref(`"c`", 3);`r`n"
 $p = ConvertFrom-FirefoxPrefs $pj; Assert-Equal "$($p['a.b']) $($p['c']) $($p['browser.startup.homepage'])" 'x"y 3 http://quick-search.example.test/|https://mail.google.com/' 'firefox: settings read'

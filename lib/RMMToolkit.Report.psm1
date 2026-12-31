@@ -190,7 +190,7 @@ function Get-JobSummary {
             $x = Get-FindingFix $f; $k = if ($x) { [string]$x.Id } else { "$($f.Category)|$($f.Title)" }
             if ($x -and $f.Category -ne 'Keep out') { $text[$k] = [string]$f.Title }
             if ($s -eq $job.Last) { $still[$k] = [string]$f.Severity }
-            if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Adware', 'Not checked', 'Virus scan' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
+            if ($f.Severity -notin 'High', 'Medium' -or $f.Category -in 'Remote tool', 'Adware', 'Not checked', 'Virus scan', 'Possible remote tool' -or ($f.Category -eq 'ScreenConnect' -and $f.Title -like 'ScreenConnect connects to *')) { continue }
             if (-not $found.Contains($k) -or $rank[[string]$f.Severity] -lt $rank[$found[$k].Severity]) { $found[$k] = [pscustomobject]@{ Key = $k; Severity = [string]$f.Severity; Category = [string]$f.Category; Title = [string]$f.Title; Past = [bool](Get-Prop $f 'Past') -or [bool](Get-Prop $f 'Told'); State = ''; Here = $false; Unseen = $false; Raw = $f; Scan = $s } }
             $found[$k].Raw = $f; $found[$k].Scan = $s
         }
@@ -258,6 +258,7 @@ function Format-FixedList([string[]]$Titles) {
         elseif ($t -match '^(\w[\w ]*?) searches with (.+)$') { "Hijacked search in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) (?:opens at start:|has the start page) (.+)$') { "Start page in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) still hijacked after the cleaning\? .+ (\(.+\))$') { "$($Matches[1]) started afresh, with bookmarks and saved passwords $($Matches[2])" }
+        elseif ($t -match '^Possible remote tool in .*\\([^\\]+)$') { "Unknown remote tool removed: $($Matches[1])" }
         elseif ($t -match '^([A-Za-z]+:\S+) in [A-Za-z]:\\(?:.*\\)?([^\\]+)$') { "Malware removed: $($Matches[2]) ($($Matches[1]))" }
         else { $t }
     }

@@ -23,6 +23,8 @@ const call = async (method, p, body) => { const r = await (await fetch(base + p,
     Services.prefs.setStringPref('browser.startup.homepage', 'http://quick-search.example.test/home');
     for (const u of ['https://pop1.example.test', 'https://pop2.example.test', 'https://mail.google.com']) Services.perms.addFromPrincipal(site(u), 'desktop-notification', 1);
     Services.perms.addFromPrincipal(site('https://meet.example.test'), 'camera', 1);
+    // A new profile gets its own bookmarks first, which throws away others
+    await new Promise(r => ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs').setTimeout(r, 6000));
     await PlacesUtils.bookmarks.insert({ parentGuid: PlacesUtils.bookmarks.toolbarGuid, title: 'Kept', url: 'https://kept.example.test/' });
     for (const [url, title] of [['https://werrx01.web.core.windows.net/index.html?ph0n=1-888-555-0100', 'Microsoft Virus Alert'], ['https://private.example.test/diary', 'My diary']]) await PlacesUtils.history.insert({ url, title, visits: [{ date: new Date() }] });
     await new Promise(r => ChromeUtils.importESModule('resource://gre/modules/Timer.sys.mjs').setTimeout(r, 4000)); return (await search.getDefault()).name`)));

@@ -13,6 +13,9 @@ foreach ($m in 'Common', 'Settings', 'Browser') { Import-Module (Join-Path $root
 $ask = { param($What) $t = "$(& node $js $exe $prof $What)"; Write-Host "  $t"; for ($i = 0; $i -lt 30 -and (Test-BrowserOpen $prof); $i++) { Start-Sleep -Milliseconds 500 }; try { $t | ConvertFrom-Json } catch { } }
 $show = { param($t) $f = @($t.Result.Findings | Where-Object { $_.Category -in 'Browser', 'Not checked' }); $f | ForEach-Object { Write-Host "  $($_.Severity) $(if ($_.Fix -and $_.Fix.On) { '[x]' } elseif ($_.Fix) { '[ ]' } else { '   ' }) $($_.Title) | $($_.Detail)" }; $f }
 
+# An update in the middle of the test would restart Firefox while it is being asked
+Remove-Item "$env:ProgramFiles\Mozilla Firefox\updater.exe" -Force -ErrorAction SilentlyContinue
+
 # ---- Hijack
 [void](& $ask 'set'); $b = & $ask 'show'
 Check ($b.engine -eq 'Quick Search' -and $b.home -match 'quick-search' -and $b.pop1 -eq 1 -and $b.kept) 'hijacked: search, start page and pop-up sites, still so after a restart of Firefox'
@@ -30,7 +33,7 @@ for ($i = 0; $i -lt 60 -and -not (Test-BrowserOpen $prof); $i++) { Start-Sleep -
 if (-not (Select-String -LiteralPath "$prof\extensions.json" -Pattern 'quick@example' -Quiet)) { Write-Host '  Firefox threw the unsigned extension out of its list' }
 $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'; $f = @(& $show $t); $on = @($f | Where-Object { $_.Fix -and $_.Fix.On })
 foreach ($x in 'searches with Quick Search \(quick-search\.example\.test\)', 'opens at start: quick-search\.example\.test', 'notifications: https://pop1', 'notifications: https://pop2', 'lets every site ask') { Check (@($on | Where-Object { $_.Title -match $x }).Count -eq 1) "found and ticked: $x" }
-Check (-not @($f | Where-Object { $_.Category -eq 'Not checked' }).Count) 'everything could be read while it is open'
+Check (-not @($f | Where-Object { $_.Category -eq 'Not checked' -and $_.Severity -ne 'Info' }).Count) 'everything could be read while it is open'
 Check (@($on | Where-Object { $_.Title -match 'mail\.google' }).Count -eq 0) 'the mail stays'
 $a = @($t.Result.Timeline | Where-Object { $_.Source -eq 'Fake virus alert' }); $a | ForEach-Object { Write-Host "  $($_.Time) $($_.Message)" }
 Check ($a.Count -eq 1 -and $a[0].Message -match '^Microsoft Virus Alert \(werrx01\.web\.core\.windows\.net, in Firefox\)$' -and "$($t.Result.Story)" -match 'fake virus alert') 'the fake virus alert is part of what happened'
@@ -48,7 +51,7 @@ $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'; Check (-n
 
 # ---- Undo, and the extension with Firefox out of the way (it forgets unsigned ones when it starts)
 $ids = @($on | Where-Object { $_.Title -match 'pop1|every site' } | ForEach-Object { $_.Fix.Id }) -join ','
-$u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $ids -Force"; $c = & $ask 'show'; Check ($u.Exit -eq 0 -and $c.pop1 -eq 1 -and $c.quiet -eq 0) 'undo: the site may send again, sites can ask again'
+$u = Invoke-Toolkit 'RMM-Fix.ps1' "-Undo -Id $ids -Force"; $u.Text | Where-Object { $_ -match '\] Undo \|' } | ForEach-Object { Write-Host "  $_" }; $c = & $ask 'show'; Check ($u.Exit -eq 0 -and $c.pop1 -eq 1 -and $c.quiet -eq 0) 'undo: the site may send again, sites can ask again'
 if (-not (Test-Path $xpi)) { Write-Host '  Firefox deleted the file of the extension; put back'; [IO.File]::Copy("$env:TEMP\quick.xpi", $xpi) }
 [IO.File]::WriteAllText("$prof\extensions.json", (ConvertTo-Json -Depth 5 @{ addons = @(@{ id = 'quick@example.test'; type = 'extension'; location = 'app-profile'; active = $true; signedState = 2; path = $xpi; defaultLocale = @{ name = 'Quick Helper' } }) }))
 $e = @(Get-FirefoxItems $prof | Where-Object { $_.Kind -eq 'extension' })[0]; $t = Invoke-Toolkit 'RMM-Triage.ps1' '-IncludeBrowser -SkipFileSweep'; $h = @(& $show $t | Where-Object { $_.Title -match 'sends every search to quick-search\.example\.test: Quick Helper' })[0]

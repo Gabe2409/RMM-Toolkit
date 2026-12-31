@@ -88,7 +88,7 @@ $wanted = @($Id | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim(
 $needed = 'Services', 'Tasks', 'RunKeys', 'Settings', 'Hidden', 'Browser', 'Drivers', 'Virus protection'      # without these an item could look gone
 
 function Get-ReportedFiles {
-    foreach ($v in (Get-VirusFinds -OutputRoot $OutputRoot)) { if ($v.Fix) { $v.Fix | Add-Member -NotePropertyName Title -NotePropertyValue $v.Title -Force; $v.Fix } }
+    foreach ($v in @(Get-VirusFinds -OutputRoot $OutputRoot) + @(Get-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json')) { if ($v.Fix) { $v.Fix | Add-Member -NotePropertyName Title -NotePropertyValue $v.Title -Force; $v.Fix } }
     <#
         Files a scan reported, not only the last one: that may have been a fast
         scan, which skips files. The path comes from its report, so the

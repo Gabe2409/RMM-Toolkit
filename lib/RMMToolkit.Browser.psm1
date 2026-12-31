@@ -154,6 +154,7 @@ function ConvertFrom-FirefoxExtensions {
         $t = Get-Node $a 'installDate'
         $added = if ($t) { (New-Object datetime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).AddMilliseconds([double]$t).ToLocalTime() }
         $signed = Get-Node $a 'signedState'; $uri = [string](Get-Node $a 'sourceURI')
+        if ($signed -ge 3) { continue }      # a part of Firefox itself: Mozilla signs only its own like this
         $sev = ''; $why = ''
         if ($null -ne $signed -and $signed -le 0) { $sev = 'Medium'; $why = 'It is not signed by Mozilla, so nobody checked it. Normal Firefox refuses such extensions.' }
         $from = if ($uri -match '^https://addons(\.cdn)?\.mozilla\.org/') { 'the store' } elseif ($uri) { $uri } elseif (Get-Node $a 'foreignInstall') { 'another program' } else { '' }
@@ -310,7 +311,7 @@ function Get-FirefoxItems([string]$Dir) {
     $f = Join-Path $Dir 'permissions.sqlite'
     if ([IO.File]::Exists($f)) {
         try {
-            $sites = @{}; foreach ($r in (Invoke-Sqlite $f "SELECT origin FROM moz_perms WHERE type = 'desktop-notification' AND permission = 1")) { $sites[$r[0]] = @{ setting = 1 } }
+            $sites = @{}; foreach ($r in @(Invoke-Sqlite $f "SELECT origin FROM moz_perms WHERE type = 'desktop-notification' AND permission = 1")) { $sites[$r[0]] = @{ setting = 1 } }
             $n = @(ConvertFrom-ChromiumNotifications $sites); & $at 'permissions.sqlite' $n
             if (@($n | Where-Object { $_.On }).Count -and $prefs['permissions.default.desktop-notification'] -ne '2') { & $at 'prefs.js' (New-QuietItem) }
         } catch { & $bad $f }

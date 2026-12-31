@@ -1,6 +1,6 @@
 {
   "_comment": "Indicators that are not tied to one RMM vendor. Extend freely. Regex is case-insensitive.",
-  "version": "2026.12.29",
+  "version": "2026.12.31",
 
   "hidingToolFiles": [
     "^HideUL(_x64)?\\.exe$",
@@ -151,7 +151,24 @@
     "(^|\\.)alfiaji\\.net$",
     "(^|\\.)jexynewtronpanl90\\.us$",
     "^instance-dkrbfc-relay\\.screenconnect\\.com$",
-    "^instance-eymmz3-relay\\.screenconnect\\.com$"
+    "^instance-eymmz3-relay\\.screenconnect\\.com$",
+    "(^|\\.)academetricsecurity\\.tech$",
+    "(^|\\.)brtecnologia\\.online$",
+    "(^|\\.)cdnmaanger\\.com$",
+    "(^|\\.)ebsinformatica\\.pro$",
+    "(^|\\.)fidtecnologia\\.online$",
+    "(^|\\.)forjaconversorpdf\\.online$",
+    "(^|\\.)mhdparticipacoes\\.com$",
+    "(^|\\.)ti-next\\.cloud$",
+    "(^|\\.)updateeasy\\.online$",
+    "^139\\.59\\.32\\.221$",
+    "^142\\.93\\.132\\.27$",
+    "^143\\.110\\.247\\.250$",
+    "^152\\.42\\.128\\.178$",
+    "^165\\.232\\.178\\.45$",
+    "^167\\.71\\.70\\.111$",
+    "^168\\.144\\.127\\.212$",
+    "^206\\.189\\.3\\.36$"
   ],
 
   "_trustedToolsComment": "Tools YOUR company installs on customer PCs, by key from rmm-signatures.json (for example ninjaone, splashtop). Reported as expected, never pre-selected.",

@@ -420,6 +420,20 @@ foreach ($h in $d['Hidden']) {
 }
 Save-Csv 'autostart' $autoRows.ToArray()
 
+# A remote tool that nobody has a name for yet: not signed, starts by itself, connected right now
+$starts = @($auto | ForEach-Object { [pscustomobject]@{ Path = (Get-CommandTargetPath $_.Command); What = "$($_.Kind.ToLowerInvariant()) '$($_.Name)'" } }) + @($services | Where-Object { $_.StartMode -like 'Auto*' } | ForEach-Object { [pscustomobject]@{ Path = (Get-CommandTargetPath $_.PathName); What = "service '$($_.Name)'" } })
+$knownIds = @($found | ForEach-Object { $_.Processes } | ForEach-Object { $_.ProcessId }) + @($scInstances | ForEach-Object { Get-Prop $_ 'ProcessId' } | Where-Object { $_ })
+$new = @(foreach ($x in (Select-UnknownRemote -Processes $processes -Connections $d['Connections'] -Starts $starts -Known $knownIds)) {
+    if ((Get-SignatureSummary $x.Path).Status -eq 'Valid') { continue }
+    [pscustomobject][ordered]@{ Name = 'Possible remote tool'; Path = $x.Path; Sha = (Get-FileHashSafe $x.Path); Note = "It starts by itself ($($x.What)) and was connected to $($x.To), port $($x.Port)."; Bad = (Test-HostListed $x.To @($wl.knownBadHosts)) }
+})
+$seen = @(Get-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' | Where-Object { $p = $_.Path; -not @($new | Where-Object { $_.Path -eq $p }).Count })      # connected at an earlier scan
+if ($isAdmin -and ($new -or $seen)) { try { Save-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' -Finds (@($new) + @($seen | Select-Object Name, Path, Sha, Note)) } catch { Write-TriageLog "The list of possible remote tools could not be saved: $($_.Exception.Message)" -Level WARN } }
+foreach ($x in $new + $seen) {
+    $bad = [bool](Get-Prop $x 'Bad'); $fix = New-VirusFix $x.Path $x.Sha; if ($fix) { $fix.On = $bad }
+    Add-Finding $(if ($bad) { 'High' } else { 'Medium' }) 'Possible remote tool' "$($x.Name) in $($x.Path)" "$($x.Note) It is not signed, and none of the tools the toolkit knows.$(if ($bad) { ' That address is on the known-bad list.' } else { ' Home-made and small programs look the same: ask the customer. Can be undone.' })" -Fix $fix
+}
+
 $wmi = @($d['Wmi'])[0]
 foreach ($c in @(if ($wmi) { $wmi.Consumers })) {
     if ($c.Name -eq 'SCM Event Log Consumer') { continue }   # Windows default
@@ -555,7 +569,7 @@ if ($IncludeBrowser) {
 Write-ToolkitProgress 97 'Writing the reports'
 if (-not $files) { $downloads = @() }
 $order = @{ High = 0; Medium = 1; Low = 2; Info = 3 }
-$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Adware = 5; Startup = 6; 'Last resort' = 99 }
+$first = @{ 'Known attack' = -1; 'Device management' = 1; ScreenConnect = 0; 'Remote tool' = 1; 'Possible remote tool' = 1; Hiding = 2; 'Windows remote access' = 3; Download = 4; Adware = 5; Startup = 6; 'Last resort' = 99 }
 $toolRows = $toolRows.ToArray()
 foreach ($t in $toolRows) { $t | Add-Member Pick (Test-ToolPick -Tool $t -Vendor @($cfg.Signatures.vendors | Where-Object { $_.key -eq $t.Key })[0] -Managed $managed) }
 $sorted = @($findings | Sort-Object { $order[$_.Severity] }, { if ($first.ContainsKey($_.Category)) { $first[$_.Category] } else { 9 } }, Category, Title)

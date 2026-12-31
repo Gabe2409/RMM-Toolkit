@@ -859,6 +859,8 @@ function Invoke-FixAction {
         'File' {
             $why = Test-FixFile $d.Path -Programs:([bool]$d['Virus']); if ($why) { throw "left alone: $why" }
             $Back.State = Move-ToUndo $d.Path; & $Save
+            # A service that was stopped is not started again by Windows, one that was killed is
+            if ($d['Virus']) { foreach ($s in (Get-CimInstance Win32_Service | Where-Object { $_.State -eq 'Running' -and (Get-CommandTargetPath $_.PathName) -eq $d.Path })) { try { Stop-Service -Name $s.Name -Force -ErrorAction Stop } catch { } } }
             if ($d['Virus']) { foreach ($p in (Get-Process | Where-Object { $_.Path -eq $d.Path })) { try { $p.Kill(); [void]$p.WaitForExit(5000) } catch { } } }
             try { if ($Back.State.Folder) { Remove-Item -LiteralPath $d.Path -Recurse -Force -ErrorAction Stop } else { [IO.File]::SetAttributes($d.Path, 'Normal'); [IO.File]::Delete($d.Path) } }
             catch {      # in use: Windows deletes it while it starts
@@ -1136,7 +1138,7 @@ function Undo-Fix {
             }
             'Browser' {
                 if (Test-BrowserOpen $s.Root) { throw "$($s.Browser) is open: close it first" }
-                if ($s.File -like '*.js') { [void](Edit-BrowserFile $s.File { param($t) Edit-FirefoxPref $t 'permissions.default.desktop-notification' }) }
+                if ((Get-Prop $s 'File') -like '*.js') { [void](Edit-BrowserFile $s.File { param($t) Edit-FirefoxPref $t 'permissions.default.desktop-notification' }) }
                 elseif ($s.What -eq 'quiet') { [void](Edit-BrowserFile $s.File { param($t) $x = Edit-JsonMember -Text $t -Path 'profile', 'default_content_setting_values', 'notifications' -From '2'; $y = if ($x) { Edit-JsonMember -Text $x -Path 'profile', 'default_content_setting_values' -From '{}' }; if ($y) { $y } else { $x } }) }
                 elseif (-not [IO.Directory]::Exists($s.Old)) { throw 'the old profile is not there any more' }
                 else {
