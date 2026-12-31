@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.11.0' }
+function Get-ToolkitVersion { '2.12.0' }
 
 function New-Fix {
     <#
