@@ -119,6 +119,13 @@ function ConvertFrom-SafetyScannerLog {
     [pscustomobject]@{ Finished = $null -ne $code; Code = $code; Lines = $mine; Found = @($found.Values) }
 }
 
+function Test-DefenderSwitch {
+    # Pure. Is this find only the setting that keeps Defender off, while another virus protection is on? Then that is how it should be. Status = Get-DefenderStatus
+    param($Found, $Status)
+    $Found.Name -like '*DefenderTampering*' -and $Found.Items.Count -and -not @($Found.Items | Where-Object { $_ -notmatch '^hklm\\software\\microsoft\\windows defender\\+Disable(AntiSpyware|AntiVirus)$' }).Count -and
+        [bool]@(Get-Prop $Status 'Others' | Where-Object { $_ -and $_.On }).Count
+}
+
 function Get-Detections {
     # What Defender itself has on record since a moment, one line per thing found. Name, Items, Done (dealt with), Ran
     param([datetime]$Since)

@@ -404,7 +404,7 @@ function Complete-Run {
 function Add-RemovalJobs([string[]]$Keys, [bool]$Preview) {
     $sc = @($Keys | Where-Object { $_ -like 'sc:*' } | ForEach-Object { $_.Substring(3) }); $tools = @($Keys | Where-Object { (Get-ResultGroup $_) -eq 'tools' }); $fixes = @($Keys | Where-Object { $_ -like 'fix:*' })
     $kind = if ($Preview) { 'Preview' } else { 'Remove' }; $step = if ($Preview) { 2 } else { 4 }
-    $title = if ($Preview) { 'Preparing the preview' } else { 'Removing' }
+    $title = if ($Preview) { 'Preparing the preview of' } else { 'Removing' }
     $note = if ($Preview) { 'Lists every step. Nothing is changed.' } elseif (@($Keys | Where-Object { Test-WayIn $_ }).Count) { 'Evidence is saved first. Leave the PC on and offline.' } else { 'Evidence is saved first. Leave the PC on.' }
     $mode = if ($Preview) { '-WhatIf' } else { '-Force' }
     $trust = if (@($tblTools.Rows | Where-Object { $Keys -contains $_.Key -and $_.Trusted }).Count) { ' -IncludeTrusted' } else { '' }

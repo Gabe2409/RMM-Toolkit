@@ -2,9 +2,10 @@
 
 ## 2.12.1
 
-- **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file, portable browsers and a Spotify
-  that was just installed no longer
-  count as stolen passwords, so the sheet no longer tells the customer to change them all because of that.
+- **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file, portable browsers and a freshly
+  installed Spotify no longer count as stolen passwords, so the sheet no longer tells the customer to change them all.
+- **Second opinion with Bitdefender:** works on a real PC with Bitdefender Total Security. The setting that keeps Microsoft Defender
+  off is no longer called a virus while another virus protection is on.
 - Hidden accounts that Codex and Odoo make for their own parts are only mentioned, unless one is an administrator or may use
   Remote Desktop.
 - ZeroTier's usual folder and NordVPN's DNS servers are no longer called unusual. Pages on the PC itself (localhost) are no
