@@ -1117,12 +1117,19 @@ $m43 = ConvertFrom-SafetyScannerLog $log43
 Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count) $($m43.Found[0].Name) $($m43.Found[0].Items -join ',') $($m43.Found[0].Running)" 'True 7 1 Trojan:Win32/Gracing.I C:\Users\Pat\AppData\Local\Temp\setup.exe True' 'second opinion: Safety Scanner, what and where, only the last run'
 $m43 = ConvertFrom-SafetyScannerLog "Started On Sat Dec 26 05:54:07 2026`nNo infection found.`nReturn code: 0 (0x0)"
 Assert-Equal "$($m43.Finished) $($m43.Code) $($m43.Found.Count)" 'True 0 0' 'second opinion: Safety Scanner, nothing found'
-$def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false }
+$def43 = { param($mode, $on = $true) [pscustomobject]@{ Available = $true; AMServiceEnabled = $on; AMRunningMode = $mode } }; $good43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true; Made = (Get-Date).AddDays(-2) }; $fake43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $false; Made = (Get-Date) }; $old43 = [pscustomobject]@{ Path = 'E:\msert.exe'; Good = $true; Made = (Get-Date).AddDays(-11) }
 Assert-Equal ((@((Get-ScannerChoice (& $def43 'Normal') $good43), (Get-ScannerChoice (& $def43 'Passive Mode') $null), (Get-ScannerChoice (& $def43 'Not running' $false) $good43), (Get-ScannerChoice $null $good43), (Get-ScannerChoice (& $def43 'Normal') $good43 'SafetyScanner')) |
     ForEach-Object { $_.Name }) -join ',') 'Defender,Defender,SafetyScanner,SafetyScanner,SafetyScanner' 'second opinion: which scanner'
 Assert-Equal ((@((Get-ScannerChoice $null $null), (Get-ScannerChoice $null $fake43), (Get-ScannerChoice (& $def43 'Normal') $null 'SafetyScanner'), (Get-ScannerChoice (& $def43 'Normal') $fake43 'SafetyScanner')) | ForEach-Object { "$($_.Name)|$($_.Why -match 'not signed by Microsoft')" }) -join ',') '|False,|True,|False,|True' 'second opinion: a msert.exe of somebody else is never started'
 $other43 = [pscustomobject]@{ Available = $false; AMRunningMode = ''; Others = @([pscustomobject]@{ Name = 'Sample Antivirus'; On = $true }) }
-Assert-Equal ((Get-ScannerChoice $other43 $null).Why -match '^Sample Antivirus is in charge .* Run a full scan with Sample Antivirus, or: Download') $true 'second opinion: names the virus protection in charge'
+Assert-Equal ((Get-ScannerChoice $other43 $null).Why -match '^Sample Antivirus is in charge .* Put this PC online: the toolkit then downloads') $true 'second opinion: names the virus protection in charge'
+$both43 = [pscustomobject]@{ Available = $true; AMServiceEnabled = $true; AMRunningMode = 'Passive Mode'; Others = @([pscustomobject]@{ Name = 'Sample Antivirus'; On = $true }) }
+Assert-Equal ((@((Get-ScannerChoice $both43 $good43), (Get-ScannerChoice $both43 $null 'Auto' $true), (Get-ScannerChoice $both43 $old43 'Auto' $true), (Get-ScannerChoice $both43 $fake43 'Auto' $true), (Get-ScannerChoice $both43 $null), (Get-ScannerChoice $other43 $old43), (Get-ScannerChoice (& $def43 'Normal') $null 'Auto' $true)) | ForEach-Object { "$($_.Name) $($_.Fetch)" }) -join ',') `
+    'SafetyScanner False,SafetyScanner True,SafetyScanner True,SafetyScanner True,Defender False, False,Defender False' 'second opinion: with another virus protection the Safety Scanner, fetched when there is none that works'
+Assert-Equal ((Get-FoundFiles @('C:\a\x.exe', 'C:\a\mail.zip->inside.exe', 'C:\a\box.pst->mail->x.exe', 'pid:12,ProcessStart:1', 'HKLM\SOFTWARE\x', 'C:\gone.exe', 'C:\a\x.exe') { param($p) $p -notlike '*gone*' }) -join ',') 'C:\a\x.exe,C:\a\mail.zip' 'second opinion: which files can be moved away, never a whole mailbox'
+Assert-Equal ((@('C:\Program Files\App\a.exe', 'C:\Windows\a.exe', 'C:\Program Files (x86)\App\sub\b.dll') | ForEach-Object { [bool](Test-FixFile $_ { $true } -Programs) }) -join ',') 'False,True,False' 'virus find: a file of a program may go, one of Windows never'
+Assert-Equal ([bool](Test-FixFile 'C:\Program Files\App' { $false } -Programs)) $true 'virus find: never the folder of a program'
+Assert-Equal ((New-Fix -Kind File -Target 'C:\x\a.exe' -Value 'virus AA' -Text t).Id -ne (New-Fix -Kind File -Target 'C:\x\a.exe' -Value 'virus BB' -Text t).Id) $true 'virus find: another content is another item'
 $t43 = @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found 1 threats.`r`n`r`n<===LIST OF DETECTED THREATS===>`r`n----- Threat information -----`r`nThreat                  : Virus:DOS/EICAR_Test_File`r`nResources               : 2 total`r`n    file                : C:\x\a b.com`r`n    containerfile       : C:\x\c.zip`r`n-----`r`n")
 Assert-Equal "$($t43.Count) $($t43[0].Name) $($t43[0].Items -join '|')" '1 Virus:DOS/EICAR_Test_File C:\x\a b.com|C:\x\c.zip' 'second opinion: reads Defender''s list'
 Assert-Equal @(ConvertFrom-DefenderText "Scan starting...`r`nScan finished.`r`nScanning C:\x found no threats.").Count 0 'second opinion: nothing found'
@@ -1132,6 +1139,17 @@ Assert-Equal @(Get-ScannerSummary -Results $ok43 -Now ([datetime]'2026-12-20') |
 $job43 = @($job41 + [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @('Microsoft Defender'); NextStep = 'Microsoft Defender found nothing (quick scan, 4 minutes).' })
 Assert-Equal "$((New-JobReport -Results $job43) -match 'Virus scan</h2><ul class=''dash''>\s*<li><span>Microsoft Defender found nothing')" 'True' 'second opinion: in the report'
 Assert-Equal (Get-ToolkitGuide -Results $job43).Title (Get-ToolkitGuide -Results $job41).Title 'second opinion: does not change what comes next'
+# Something found: with a tick in the next scan, and the sheet says when it is dealt with
+$fix43 = New-Fix -Kind File -Target 'C:\Users\Pat\a.exe' -Value 'virus AA' -Text 'Stop it and move it to the evidence folder'
+$see43 = [pscustomobject]@{ Tool = 'Triage'; Time = '2026-12-01T11:30:00'; Verdict = 'Amber'; Findings = @([pscustomobject]@{ Severity = 'Medium'; Category = 'Virus scan'; Title = 'Trojan:Win32/Sample.A in C:\Users\Pat\a.exe'; Fix = $fix43 }); Tools = @(); Instances = @(); Sessions = @(); Connections = @() }
+$hit43 = [pscustomobject]@{ Tool = 'Scanner'; Time = '2026-12-01T11:00:00'; Verdict = 'Red'; ExitCode = 2; Targets = @('Microsoft Safety Scanner', $fix43.Id); NextStep = 'Microsoft Safety Scanner found 1 thing that needs your attention.' }
+$gone43 = [pscustomobject]@{ Tool = 'Cleanup'; Time = '2026-12-01T12:00:00'; Verdict = 'Green'; ExitCode = 0; DryRun = $false; Targets = @($fix43.Id); Findings = @() }
+Assert-Equal (Get-JobSummary -Results @($hit43, $see43)).Scanner.Text $hit43.NextStep 'virus find: open until somebody deals with it'
+$j43 = Get-JobSummary -Results @($hit43, $see43, $gone43); Assert-Equal "$($j43.Scanner.Text) $(Format-FixedList $j43.Fixed)" 'Microsoft Safety Scanner found 1 file, removed. Malware removed: a.exe (Trojan:Win32/Sample.A)' 'virus find: removed, on the sheet'
+Assert-Equal (Get-JobSummary -Results @($hit43, $see43) -Marks @{ 'Virus scan|Trojan:Win32/Sample.A in C:\Users\Pat\a.exe' = 'wrong' }).Scanner.Text 'Microsoft Safety Scanner found nothing harmful.' 'virus find: a false alarm is not on the customer''s sheet'
+$one43 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk43-$PID"; [void][IO.Directory]::CreateDirectory($one43); Save-OneClickJob -OutputRoot $one43 -Job (New-OneClickJob -Keys 'anydesk' -VirusScan $true)
+Assert-Equal (Get-OneClickJob -OutputRoot $one43).VirusScan $true 'one-click: the virus scan at the end is remembered across a restart'
+Remove-Item $one43 -Recurse -Force
 
 # ---------------------------------------------------------------------------
 # Version 2.5: the toolkit updates itself

@@ -78,6 +78,7 @@ $script:job = $null                                          # the one-click job
 $script:kept = @()                                           # what the technician unticked for it: stays unticked
 $script:picked = @{}                                         # what the scan wants ticked
 $script:restarting = $false
+$script:after = $false                                       # the job is done, a virus scan ends it; the report opens after that
 $exitText = @{ 10 = 'not running as administrator'; 11 = 'more than one ScreenConnect client; tick the ones to remove'; 12 = 'nothing to remove while other clients stay'; 13 = 'a file in the config folder is broken'; 14 = 'nothing that can be changed was ticked'; 15 = 'Windows could not list its services; restart and try again'; 17 = 'no scanner of Microsoft can be used here. If another virus protection is in charge, scan with that one, or put msert.exe (Microsoft Safety Scanner) next to Launch.bat'; 16 = 'an unexpected error, see the Log tab. Try once more; if it stays, restart this PC first' }
 $brush = { param($hex) (New-Object Windows.Media.BrushConverter).ConvertFromString($hex) }
 $tone = @{ Neutral = '#1F4FCC'; Red = '#C0262D'; Amber = '#D98A00'; Green = '#1E8A44' }
@@ -290,6 +291,7 @@ function Update-Window {
     $ui.BtnNet.Visibility = if (Get-NetworkOff -OutputRoot $OutputRoot) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnScan', 'BtnSecond') { $ui[$b].Visibility = if ($script:scan) { 'Visible' } else { 'Collapsed' } }; $ui.BtnVerify.Visibility = if (@($g.Cleaned).Count) { 'Visible' } else { 'Collapsed' }
     foreach ($b in 'BtnReport', 'BtnJob', 'BtnImprove') { $ui[$b].IsEnabled = [bool]$script:scan }
+    $ui.ChkVirus.Visibility = if (-not $busy -and $g.Action -eq 'Job' -and @(Get-Ticked | Where-Object { $_ -notlike 'fix:*' })) { 'Visible' } else { 'Collapsed' }
     foreach ($l in 'LstTools', 'LstFind', 'BlockBox') { $ui[$l].IsEnabled = -not $busy -and -not $script:job }
     $ui.BtnUndo.Visibility = if (@($g.Fixed).Count) { 'Visible' } else { 'Collapsed' }; $ui.BtnUndo.IsEnabled = -not $busy -and -not $script:job
     # Ticks on the other tab must not go unnoticed
@@ -369,6 +371,7 @@ function Complete-Run {
     if ($j.Kind -in 'Offline', 'Online') {
         $script:online = @(Get-OnlineAdapters); $script:offline = $false; Update-Window
         if ($code -eq 16 -and $script:job) { $script:job.Cuts = 3 }      # Remote Desktop: trying again would only say the same again
+        if ($code) { $script:queue.Clear() } else { Start-Next }      # no virus scan without a network
         if ($code -and ($j.Kind -eq 'Online' -or $j.Contains('Said'))) { [void](Show-Message "$(if ($j.Kind -eq 'Online') { 'The network could not be switched on again.' } else { 'This PC was not taken offline.' })`n`n$(if ($j.Contains('Said')) { $j.Said } else { "Exit code $code." })" 'OK' 'Warning') }
         return
     }
@@ -391,6 +394,8 @@ function Complete-Run {
     $ui.Tabs.SelectedItem = if (-not $r -and -not $j.Cancelled) { $ui.TabLog } elseif ($j.Kind -eq 'Scan' -and $tblTools.Rows.Count) { $ui.TabTools } elseif ($r) { $ui.TabFind } else { $ui.Tabs.SelectedItem }
     $script:batch = @()
     if (-not $win.IsActive) { [Media.SystemSounds]::Asterisk.Play() }
+    # What the virus scan named gets its ticks from a new scan
+    if ($r -and $j.Kind -eq 'Scanner' -and @($r.Targets).Count -gt 1) { $after = $script:after; $script:after = $true; Invoke-Step 'Scan'; $script:after = $after }
 }
 
 # ---------------------------------------------------------------------------
@@ -420,7 +425,7 @@ function Invoke-Step([string]$Action) {
         'Scan' {
             $days = [int]$ui.CmbDays.SelectedItem.Tag; $fast = $ui.ChkFast.IsChecked
             # At the end of a job: look where the first scan looked, or the two can't be compared
-            if ($script:job) { $days = [math]::Min(365, [math]::Max($days, [int](Get-Prop $script:scan 'Days'))); $parts = @(Get-Prop $script:scan 'Parts'); $fast = $parts -notcontains 'Files' }
+            if ($script:job -or $script:after) { $days = [math]::Min(365, [math]::Max($days, [int](Get-Prop $script:scan 'Days'))); $parts = @(Get-Prop $script:scan 'Parts'); $fast = $parts -notcontains 'Files' }
             $a = "-RecentDays $days"
             $a += ' -IncludeBrowser'
             if ($fast) { $a += ' -SkipFileSweep' }
@@ -435,8 +440,9 @@ function Invoke-Step([string]$Action) {
             $names = @($keys | ForEach-Object { $k = $_; $row = @($tblTools.Rows | Where-Object { $_.Key -eq $k })[0]; if ($k -like 'fix:*') { "  $(Get-FixTitle $k)" } elseif ($row) { "  $($row.Name)$(if ($row.Connects -ne '-') { "  ($($row.Connects))" })$(if ($row.Trusted) { '   ON YOUR TRUSTED LIST' })" } else { "  $k" } })
             $tools = @($keys | Where-Object { $_ -notlike 'fix:*' }).Count; $fixes = $keys.Count - $tools; $wayIn = [bool]@($keys | Where-Object { Test-WayIn $_ }).Count
             $shut = [bool]@($script:scan.Findings | ForEach-Object { Get-FindingFix $_ } | Where-Object { $_ -and $keys -contains $_.Id -and (Get-Prop $_ 'Kind') -in 'Notify', 'Browser' }).Count
+            $virus = $ui.ChkVirus.Visibility -eq 'Visible' -and [bool]$ui.ChkVirus.IsChecked
             if ($names.Count -gt 18) { $names = @($names | Select-Object -First 17) + "  and $($names.Count - 17) more" }
-            $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit $(if ($wayIn) { 'takes the PC offline, ' })$(if ($shut) { 'closes the open browsers, ' })removes these, checks it and opens the report. It asks before a restart.`n`nRemoving programs can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
+            $ask = if ($tools) { 'Clean this PC? This goes:', "The toolkit $(if ($wayIn) { 'takes the PC offline, ' })$(if ($shut) { 'closes the open browsers, ' })removes these, checks it$(if ($virus) { ", lets Microsoft's virus scanner look over it" }) and opens the report. It asks before a restart.`n`nRemoving programs can't be undone.$(if ($fixes) { ' The rest can, unless the list says no undo.' })" } else { 'Put these right?', 'How it was is saved first. Can be undone, unless the list says no undo.' }
             # Working on this PC from afar? Then going offline would leave it without anybody
             $mine = @(Get-OwnConnection $script:scan)
             if ($wayIn -and $mine) { $ask[1] = "STOP if you work on this PC through $($mine -join ' or ') right now: going offline cuts you off, and you can't get back in.`n`n$($ask[1])" }
@@ -445,7 +451,7 @@ function Invoke-Step([string]$Action) {
             if ($logins) { $ask[1] = "PASSWORDS may be saved in $($logins -join ' and '). They go with it: have the customer write them down first. The bookmarks are saved to the desktop.`n`n$($ask[1])" }
             if ((Show-Message "$($ask[0])`n`n$($names -join "`n")`n`n$($ask[1])" 'OKCancel' 'Warning') -ne 'OK') { return }
             $script:kept = @(Get-KeptKeys -Picked $script:picked -Unticked (@($tblTools.Rows | Where-Object { $_.CanTick -and -not $_.On -and $_.Severity -ne 'Gone' } | ForEach-Object { [string]$_.Key }) + @($script:ticks.Keys | Where-Object { -not $script:ticks[$_] })))
-            $script:job = New-OneClickJob -Keys $keys -Kept $script:kept
+            $script:job = New-OneClickJob -Keys $keys -Kept $script:kept -VirusScan $virus
             Save-OneClickJob -OutputRoot $OutputRoot -Job $script:job
             Update-Window; Step-OneClick
         }
@@ -461,10 +467,9 @@ function Invoke-Step([string]$Action) {
             Start-Next
         }
         'Scanner' {
-            $a = Show-Message "Let a virus scanner from Microsoft look over this PC as well?`n`nYes: quick scan, some minutes. No: every file, can take hours.`n`nMicrosoft Defender removes what it finds, as always. If another virus protection is in charge here, put msert.exe (Microsoft Safety Scanner) next to Launch.bat first." 'YesNoCancel' 'Question'
+            $a = Show-Message "Let a virus scanner from Microsoft look over this PC as well?`n`nYes: quick scan, some minutes. No: every file, can take hours.`n`nIf another virus protection is in charge on this PC, such as Bitdefender, the toolkit downloads Microsoft Safety Scanner (about 230 MB) and uses that. What it finds comes with a tick, and nothing goes by itself. Microsoft Defender removes what it finds, as always." 'YesNoCancel' 'Question'
             if ($a -notin 'Yes', 'No') { return }
-            Add-Job 'Scanner' $script:guide.Step 'Getting a second opinion' $(if ($a -eq 'Yes') { 'Microsoft''s scanner looks where malware usually sits. You can keep working.' } else { 'Microsoft''s scanner looks at every file. That can take hours; leave the PC on.' }) 'Second-Opinion.ps1' "-Scan $(if ($a -eq 'Yes') { 'Quick' } else { 'Full' })"
-            Start-Next
+            Add-VirusScan $(if ($a -eq 'Yes') { 'Quick' } else { 'Full' })
         }
         'Undo' {
             $keys = @($script:guide.Fixed); $names = @($keys | Select-Object -First 18 | ForEach-Object { "  $(Get-FixTitle $_)" })
@@ -482,6 +487,10 @@ function Invoke-Step([string]$Action) {
         'Summary' { Open-JobReport }
         'Online' { Add-Job 'Online' $script:guide.Step 'Going back online' 'Switches on again what the toolkit switched off.' 'Switch-Network.ps1' '-On'; Start-Next }
     }
+}
+function Add-VirusScan([string]$Scan) {
+    Add-Job 'Scanner' $script:guide.Step 'Virus scan' $(if ($Scan -eq 'Quick') { 'Microsoft''s scanner looks where malware usually sits. You can keep working.' } else { 'Microsoft''s scanner looks at every file. That can take hours; leave the PC on.' }) 'Second-Opinion.ps1' "-Scan $Scan"
+    Start-Next
 }
 function Get-ToRemove {
     # What is ticked and not done yet, otherwise what the check still found
@@ -515,11 +524,12 @@ function Stop-OneClick {
 }
 function Complete-OneClick {
     # The scan at the end says how it went. Back online only when nothing is left that should go.
-    Stop-OneClick
+    $virus = $script:job.VirusScan; Stop-OneClick
     $left = @($tblTools.Rows | Where-Object { $_.On } | ForEach-Object { $_.Name })
     if ($left) { Add-LogLine "Still there after the job: $($left -join ', ')." } else { Add-LogLine 'The job is finished.' }
     if (Get-NetworkOff -OutputRoot $OutputRoot) { if ($left) { Add-LogLine 'The PC stays offline. "Go back online" switches the network on again.' } else { Invoke-Step 'Online' } }
-    Open-JobReport
+    if ($virus -and $left) { Add-LogLine 'The virus scan waits until that is gone.' }
+    if ($virus -and -not $left) { $script:after = $true; Add-VirusScan 'Quick' } else { Open-JobReport }
 }
 function Get-FixTitle([string]$Id) {
     foreach ($r in @($script:scan) + @($script:results | Where-Object { $_.Tool -eq 'Triage' } | Sort-Object { [datetime]$_.Time } -Descending)) {
@@ -654,6 +664,7 @@ $ui.BtnAlso.Add_Click({ Invoke-Safely {
 $ui.BtnNet.Add_Click({ Invoke-Safely { Invoke-Step 'Online' } })
 $ui.BtnScan.Add_Click({ Invoke-Safely { Invoke-Step 'Scan' } })
 $ui.BtnVerify.Add_Click({ Invoke-Safely { Invoke-Step 'Verify' } })
+foreach ($e in 'Checked', 'Unchecked') { $ui.ChkVirus."Add_$e"({ Invoke-Safely { if ($script:loading) { return }; $s = Get-MySettings -ConfigDir $configDir; $s.virusScan = [bool]$ui.ChkVirus.IsChecked; Save-MySettings -ConfigDir $configDir -Settings $s } }) }
 $ui.BtnSecond.Add_Click({ Invoke-Safely { Invoke-Step 'Scanner' } })
 $ui.BtnReport.Add_Click({ Invoke-Safely { Open-JobReport } })
 $ui.BtnAbuse.Add_Click({ Invoke-Safely { Open-AbuseReport } })
@@ -703,6 +714,7 @@ $timer.Add_Tick({ Invoke-Safely {
     }
     if ($again) { foreach ($t in $tblTools, $tblFind) { foreach ($r in $t.Rows) { $r.EndEdit() } }; Update-Window }
     Step-OneClick
+    if ($script:after -and -not $script:run -and -not $script:queue.Count) { $script:after = $false; Open-JobReport }
 } })
 $win.Add_Closing({
     param($s, $e)
@@ -728,6 +740,7 @@ if (-not $isAdmin) { $ui.PillAdmin.Background = & $brush '#C0262D' }
 $ui.TxtStory.Text = 'Nothing scanned yet.'; $ui.TxtWho.Text = 'Nothing scanned yet.'
 $script:online = @(Get-OnlineAdapters)
 if ($isAdmin -and -not $SavePicture) { Clear-OpenAgain }
+$script:loading = $true; $ui.ChkVirus.IsChecked = [bool](Get-MySettings -ConfigDir $configDir).virusScan; $script:loading = $false
 $last = Get-OneClickJob -OutputRoot $OutputRoot
 if ($last) { $script:kept = $last.Kept; if (-not $last.Done) { $script:job = $last } }
 Add-LogLine "Signatures $($cfg.Signatures.version): $(@($cfg.Signatures.vendors).Count) tools in depth$(if ($cfg.Catalog) { ", $(@($cfg.Catalog.Tools).Count) more by name" }). Results are kept in $OutputRoot"

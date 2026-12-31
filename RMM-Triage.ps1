@@ -291,8 +291,9 @@ if ($rules) {
 }
 
 # What Microsoft's scanner said about this PC lately (Second-Opinion.ps1)
-$opinion = Get-ScannerSummary -Results $earlier
-if ($opinion) { Add-Finding $(if ($opinion.Verdict -eq 'Red') { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($opinion.Verdict -eq 'Red') { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
+$opinion = Get-ScannerSummary -Results $earlier; $virus = @(Get-VirusFinds -OutputRoot $OutputRoot)
+foreach ($v in $virus) { Add-Finding 'Medium' 'Virus scan' $v.Title "Found by $($v.Scanner). $(if ($v.Fix) { 'Nothing is ticked by itself: it now and then flags harmless programs too. Look at the name and the place, or ask the customer. Can be undone.' } else { "The toolkit does not touch this place. Start msert.exe next to the toolkit by hand to have it removed." })" -Fix $v.Fix }
+if ($opinion) { $open = $opinion.Verdict -eq 'Red' -and -not $opinion.Watched; Add-Finding $(if ($open) { 'Medium' } else { 'Info' }) 'Virus scan' "Second opinion of $($opinion.Time.ToString('yyyy-MM-dd HH:mm')): $($opinion.Text)" $(if ($open) { 'Ask for a second opinion again once that is dealt with.' } else { '' }) }
 
 # Remote access that is part of Windows
 foreach ($b in $d['BuiltIn']) { Add-Finding $b.Severity 'Windows remote access' $b.Title $b.Detail -Fix $b.Fix }

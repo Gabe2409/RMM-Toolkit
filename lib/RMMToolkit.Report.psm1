@@ -90,10 +90,10 @@ function Get-IncidentStory {
 # ---------------------------------------------------------------------------
 
 function Get-ScannerSummary {
-    # Pure. The latest second opinion among the results of this PC: Name, Time, Verdict, Text. For reports.
+    # Pure. The latest second opinion among the results of this PC: Name, Time, Verdict, Text. For reports. Watched = the scan has a line of its own for each file it named
     param($Results = @(), [int]$Days = 7, [datetime]$Now = (Get-Date))
     $r = @($Results | Where-Object { $_ -and $_.Tool -eq 'Scanner' -and ([datetime]$_.Time) -gt $Now.AddDays(-$Days) } | Sort-Object { [datetime]$_.Time } -Descending)[0]
-    if ($r) { [pscustomobject]@{ Name = [string]@($r.Targets)[0]; Time = [datetime]$r.Time; Verdict = [string]$r.Verdict; Text = [string]$r.NextStep; Finished = $r.ExitCode -in 0, 2 } }
+    if ($r) { [pscustomobject]@{ Name = [string]@($r.Targets)[0]; Time = [datetime]$r.Time; Verdict = [string]$r.Verdict; Text = [string]$r.NextStep; Finished = $r.ExitCode -in 0, 2; Watched = @($r.Targets).Count -gt 1; Finds = @($r.Targets | Select-Object -Skip 1) } }
 }
 
 function Get-JobSummary {
@@ -211,6 +211,13 @@ function Get-JobSummary {
     $job.Unfixed += @($job.Blocked | Where-Object { $holds -notcontains $_ -and ($still.ContainsKey($_) -or $wrong.ContainsKey($_)) } | ForEach-Object { "$($blocks[$_] -replace ' / .*$') is not blocked" })
     $job.Blocked = @($holds | ForEach-Object { $blocks[$_] } | Sort-Object -Unique)
     $job.Scanner = Get-ScannerSummary -Results $all -Now ([datetime]$all[-1].Time)
+    if ($job.Scanner -and $job.Scanner.Watched) {
+        # Every file it named was moved away or is a false alarm: say that instead of "needs your attention"
+        $sure = @($job.Scanner.Finds | Where-Object { $done.ContainsKey($_) -and (& $state $_ $still[$_] $false) -notin $bad })
+        if (-not @($job.Scanner.Finds | Where-Object { $sure -notcontains $_ -and $Marks["Virus scan|$($text[$_])"] -ne 'wrong' }).Count) {
+            $job.Scanner.Verdict = 'Green'; $job.Scanner.Text = if ($sure) { "$($job.Scanner.Name) found $($sure.Count) file$(if ($sure.Count -ne 1) { 's' }), removed." } else { "$($job.Scanner.Name) found nothing harmful." }
+        }
+    }
     if ($done.Count) {
         $end = @($done.Values | Sort-Object)[-1]
         $job.CleanAfter = $lastTime -gt $end -and $job.Last.Verdict -ne 'Red'
@@ -247,6 +254,7 @@ function Format-FixedList([string[]]$Titles) {
         elseif ($t -match '^(\w[\w ]*?) searches with (.+)$') { "Hijacked search in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) (?:opens at start:|has the start page) (.+)$') { "Start page in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) still hijacked after the cleaning\? .+ (\(.+\))$') { "$($Matches[1]) started afresh, with bookmarks and saved passwords $($Matches[2])" }
+        elseif ($t -match '^([A-Za-z]+:\S+) in [A-Za-z]:\\(?:.*\\)?([^\\]+)$') { "Malware removed: $($Matches[2]) ($($Matches[1]))" }
         else { $t }
     }
     if ($sites) { "$sites pop-up site$(if ($sites -ne 1) { 's' }) removed" }

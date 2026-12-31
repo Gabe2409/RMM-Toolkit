@@ -857,8 +857,9 @@ function Invoke-FixAction {
     switch ($Fix.Kind) {
         'Registry' { $Back.State = @{ Registry = $before }; & $Save; & $registry }
         'File' {
-            $why = Test-FixFile $d.Path; if ($why) { throw "left alone: $why" }
+            $why = Test-FixFile $d.Path -Programs:([bool]$d['Virus']); if ($why) { throw "left alone: $why" }
             $Back.State = Move-ToUndo $d.Path; & $Save
+            if ($d['Virus']) { foreach ($p in (Get-Process | Where-Object { $_.Path -eq $d.Path })) { try { $p.Kill(); [void]$p.WaitForExit(5000) } catch { } } }
             try { if ($Back.State.Folder) { Remove-Item -LiteralPath $d.Path -Recurse -Force -ErrorAction Stop } else { [IO.File]::SetAttributes($d.Path, 'Normal'); [IO.File]::Delete($d.Path) } }
             catch {      # in use: Windows deletes it while it starts
                 $all = @(if ($Back.State.Folder) { @(Get-FolderTree $d.Path | Sort-Object Length -Descending) + $d.Path } else { $d.Path })
@@ -1084,7 +1085,7 @@ function Undo-Fix {
             'File' {
                 $from = Join-Path $Record.Folder $s.File
                 if (Test-Path -LiteralPath $s.Path) { throw 'there is something with that name again' }
-                $why = Test-FixFile $s.Path; if ($why) { throw $why }       # a folder on the way may have been swapped for a link meanwhile
+                $why = Test-FixFile $s.Path -Programs -IsFile { -not $s.Folder }; if ($why) { throw $why }       # a folder on the way may have been swapped for a link meanwhile
                 if ($s.Sha -and (Get-FileHashSafe $from) -ne $s.Sha) { throw 'the saved copy was changed' }
                 $dir = [IO.Path]::GetDirectoryName($s.Path); if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
                 Copy-Item -LiteralPath $from -Destination $s.Path -Recurse -Force -ErrorAction Stop

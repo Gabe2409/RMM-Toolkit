@@ -14,10 +14,10 @@ function New-OneClickJob {
     <#
         Keys = what was approved ('sc:<id>', tool key, 'fix:<id>'). Kept = what the scan had ticked and
         the technician unticked: a later scan must not tick it again. Tries, Cuts, Checks = how often it
-        was removed, taken offline and verified. NoRestart = go on without. Done = finished or stopped.
+        was removed, taken offline and verified. NoRestart = go on without. VirusScan = Microsoft's scanner looks over the PC at the end. Done = finished or stopped.
     #>
-    param([Parameter(Mandatory)][string[]]$Keys, [string[]]$Kept = @(), [datetime]$Now = (Get-Date))
-    [pscustomobject][ordered]@{ Computer = $env:COMPUTERNAME; Time = $Now.ToString('o'); Keys = @($Keys); Kept = @($Kept | Where-Object { $_ }); Tries = 0; Cuts = 0; Checks = 0; NoRestart = $false; Done = $false }
+    param([Parameter(Mandatory)][string[]]$Keys, [string[]]$Kept = @(), [bool]$VirusScan = $false, [datetime]$Now = (Get-Date))
+    [pscustomobject][ordered]@{ Computer = $env:COMPUTERNAME; Time = $Now.ToString('o'); Keys = @($Keys); Kept = @($Kept | Where-Object { $_ }); Tries = 0; Cuts = 0; Checks = 0; NoRestart = $false; VirusScan = $VirusScan; Done = $false }
 }
 
 function Save-OneClickJob {
@@ -31,7 +31,7 @@ function Get-OneClickJob {
     $j = Read-AdminFile (Join-Path $OutputRoot 'one-click.json'); if (-not $j) { return }
     try {
         $new = New-OneClickJob -Keys @($j.Keys | Where-Object { Test-ItemKey $_ } | ForEach-Object { [string]$_ }) -Kept @($j.Kept | ForEach-Object { [string]$_ }) -Now ([datetime]$j.Time)
-        foreach ($n in 'Tries', 'Cuts', 'Checks') { $new.$n = [int]$j.$n }; foreach ($n in 'NoRestart', 'Done') { $new.$n = [bool]$j.$n }
+        foreach ($n in 'Tries', 'Cuts', 'Checks') { $new.$n = [int]$j.$n }; foreach ($n in 'NoRestart', 'Done') { $new.$n = [bool]$j.$n }; $new.VirusScan = [bool](Get-Prop $j 'VirusScan')
         if (($Now - [datetime]$j.Time).TotalDays -lt 7) { return $new }
     } catch { Write-Verbose "No one-click job: $($_.Exception.Message)" }
 }

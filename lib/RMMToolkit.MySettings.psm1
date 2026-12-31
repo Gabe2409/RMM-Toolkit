@@ -3,7 +3,8 @@
     RMMToolkit.MySettings.psm1
     --------------------------
     What belongs to your company, not to the toolkit: company details for the
-    report, your trusted addresses and tools, known-bad addresses. The window
+    report, your trusted addresses and tools, known-bad addresses, and whether
+    a virus scan ends the job. The window
     saves it in config\my-settings.json, which no download contains, so copying a
     new version over the old folder keeps it.
 #>
@@ -13,7 +14,7 @@ Set-StrictMode -Version 2.0
 $script:MyFile = 'my-settings.json'
 $script:MyLists = 'trustedTenantHosts', 'trustedTools', 'knownBadHosts'
 
-function New-MySettings { [pscustomobject][ordered]@{ company = [pscustomobject][ordered]@{ name = ''; phone = ''; email = ''; website = '' }; trustedTenantHosts = @(); trustedTools = @(); knownBadHosts = @() } }
+function New-MySettings { [pscustomobject][ordered]@{ company = [pscustomobject][ordered]@{ name = ''; phone = ''; email = ''; website = '' }; trustedTenantHosts = @(); trustedTools = @(); knownBadHosts = @(); virusScan = $false } }
 
 function Get-MySettings {
     # A missing file is normal; a broken one must not pass silently, or a trusted address would stop being one
@@ -23,6 +24,7 @@ function Get-MySettings {
     try { $j = [IO.File]::ReadAllText($f) | ConvertFrom-Json -ErrorAction Stop } catch { throw "$($script:MyFile) can't be read: $($_.Exception.Message)" }
     if (-not $j) { return $s }
     foreach ($l in $script:MyLists) { $p = $j.PSObject.Properties[$l]; if ($p) { $s.$l = @($p.Value | Where-Object { $_ } | ForEach-Object { [string]$_ }) } }
+    $p = $j.PSObject.Properties['virusScan']; if ($p) { $s.virusScan = [bool]$p.Value }
     $c = $j.PSObject.Properties['company']
     if ($c -and $c.Value) { foreach ($n in 'name', 'phone', 'email', 'website') { $p = $c.Value.PSObject.Properties[$n]; if ($p) { $s.company.$n = [string]$p.Value } } }
     return $s

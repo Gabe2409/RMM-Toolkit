@@ -212,6 +212,7 @@
         </StackPanel>
         <StackPanel Grid.Column="2" Margin="0,16,20,16" VerticalAlignment="Center">
           <Button x:Name="BtnMain" Style="{StaticResource BtnMain}" MinWidth="200"/>
+          <CheckBox x:Name="ChkVirus" Content="Virus scan at the end" Margin="0,10,0,0" HorizontalAlignment="Center" ToolTip="When everything is gone and the PC is back online, Microsoft's scanner looks over it. About 10 minutes, more on a slow PC."/>
           <Button x:Name="BtnAlso" Style="{StaticResource Btn}" Margin="0,8,0,0"/>
         </StackPanel>
       </Grid>
@@ -404,7 +405,7 @@
       <WrapPanel>
         <Button x:Name="BtnScan" Style="{StaticResource Btn}" Content="Scan again" Margin="0,0,8,0"/>
         <Button x:Name="BtnVerify" Style="{StaticResource Btn}" Content="Verify" Margin="0,0,8,0"/>
-        <Button x:Name="BtnSecond" Style="{StaticResource Btn}" Content="Second opinion" Margin="0,0,20,0" ToolTip="Let Microsoft Defender look over this PC too, and add its answer to the report"/>
+        <Button x:Name="BtnSecond" Style="{StaticResource Btn}" Content="Second opinion" Margin="0,0,20,0" ToolTip="Let Microsoft's virus scanner look over this PC too, and add its answer to the report"/>
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Report" Margin="0,0,8,0" ToolTip="The whole job on one page. Opens in the browser, ready to print"/>
         <Button x:Name="BtnAbuse" Style="{StaticResource Btn}" Content="Abuse report" Margin="0,0,8,0" Visibility="Collapsed"/>
         <Button x:Name="BtnFolder" Style="{StaticResource Btn}" Content="All files" Margin="0,0,8,0"/>
