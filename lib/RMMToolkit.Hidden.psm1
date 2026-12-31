@@ -159,12 +159,8 @@ function Get-HiddenStarts {
     # Windows' own files are as new as the last big update. Only what came later, or lies where anyone can write, needs a look at its signature.
     $v = Get-RegValues HKLM $script:NT; $from = $Since
     if ($v -and $v['InstallDate']) { $day = ([datetime]'1970-01-01').AddSeconds([int]$v['InstallDate']).ToLocalTime().AddDays(1); if ($day -gt $from) { $from = $day } }
-    $judge = {
-        param($what, $hive, $path, $name, $cmd)
-        $file = Resolve-StartFile $cmd $true
-        if (-not $seen.ContainsKey($file)) { $seen[$file] = Get-StartRating -Rare $false -Suspicious $false -Facts (Get-FileFacts $file $from) -Path $file -Since $from }
-        if ($seen[$file].Severity) { & $tell (& $make $what $hive $path $name $cmd) $seen[$file].Severity $seen[$file].Why }
-    }
+    $todo = [System.Collections.Generic.List[object]]::new()
+    $judge = { param($what, $hive, $path, $name, $cmd) $todo.Add([pscustomobject]@{ File = (Resolve-StartFile $cmd $true); Args = @($what, $hive, $path, $name, $cmd) }) }
     foreach ($n in (Get-RegSubKeyNames HKLM $script:Svc)) {
         foreach ($p in "$script:Svc\$n\Parameters", "$script:Svc\$n") { $v = Get-RegValues HKLM $p; if ($v -and $v['ServiceDll']) { & $judge "part of the service '$n'" 'HKLM' $p 'ServiceDll' ([string]$v['ServiceDll']); break } }
     }
@@ -176,6 +172,12 @@ function Get-HiddenStarts {
             $p = "$sid\SOFTWARE\Classes\CLSID\$g\InprocServer32"; $v = Get-RegValues HKU $p
             if ($v -and $v[''] -and (Get-RegValues HKLM "SOFTWARE\Classes\CLSID\$g\InprocServer32")) { & $judge 'in place of a part of Windows' 'HKU' $p '' ([string]$v['']) }
         }
+    }
+    Read-FactsAhead @($todo | ForEach-Object { $_.File }) $from
+    foreach ($x in $todo) {
+        $file = $x.File; $in = $x.Args
+        if (-not $seen.ContainsKey($file)) { $seen[$file] = Get-StartRating -Rare $false -Suspicious $false -Facts (Get-FileFacts $file $from) -Path $file -Since $from }
+        if ($seen[$file].Severity) { & $tell (& $make @in) $seen[$file].Severity $seen[$file].Why }
     }
     $bits = Get-Service BITS -ErrorAction SilentlyContinue
     if ($bits -and $bits.Status -eq 'Running') {

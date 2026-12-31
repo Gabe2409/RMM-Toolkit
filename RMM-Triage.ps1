@@ -519,7 +519,7 @@ if ($files) {
     }
     # New programs and scripts elsewhere: one line per folder so an installer doesn't flood the list
     $newest = @($files.NewPrograms | Sort-Object CreationTime -Descending | Select-Object -First 500)
-    Read-FilesAhead @($newest | Where-Object { $_.Extension -in '.exe', '.msi', '.scr' } | ForEach-Object { $_.FullName }) -With Get-FileIdentity
+    Read-IdentitiesAhead @($newest | Where-Object { $_.Extension -in '.exe', '.msi', '.scr' } | ForEach-Object { $_.FullName })
     $newRows = @(foreach ($x in $newest) {
         $id = if ($x.Extension -in '.exe', '.msi', '.scr') { Get-FileIdentity $x.FullName }
         [pscustomobject]@{ Folder = $x.DirectoryName; Name = $x.Name; Created = $x.CreationTime; SizeKB = [Math]::Round($x.Length / 1KB); Signer = $(if ($id -and $id.Signer) { $id.Signer } else { '' }); Product = $(if ($id) { $id.Product }) }

@@ -160,7 +160,7 @@ function Resolve-RemoteTools {
     if (-not $PSBoundParameters.ContainsKey('Identity')) {
         $all = @($Snapshot.Services | ForEach-Object { Get-CommandTargetPath $_.PathName }) + @($Snapshot.Processes | ForEach-Object { $_.ExecutablePath }) + @($Snapshot.RunKeys | ForEach-Object { Get-CommandTargetPath $_.Command }) +
             @($Snapshot.Tasks | ForEach-Object { $_.Actions -split ' \|\| ' } | ForEach-Object { Get-CommandTargetPath $_ })
-        Read-FilesAhead (@($all | Where-Object { $_ -match '\\' -and $_ -notmatch $system }) + @($Snapshot.Files)) -With Get-FileIdentity
+        Read-IdentitiesAhead (@($all | Where-Object { $_ -match '\\' -and $_ -notmatch $system }) + @($Snapshot.Files))
     }
 
     foreach ($s in $Snapshot.Services) {

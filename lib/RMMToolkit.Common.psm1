@@ -491,7 +491,7 @@ function Invoke-ParallelCollect {
         [Parameter(Mandatory)][System.Collections.IDictionary]$Work,   # name -> scriptblock
         [string[]]$Modules = @(),
         [hashtable]$Arguments = @{},                                   # passed to every collector that declares them
-        [int]$Threads = [Math]::Max(2, [Math]::Min(6, [Environment]::ProcessorCount)),
+        [int]$Threads = [Math]::Max(2, [Math]::Min(10, [Environment]::ProcessorCount)),
         [int]$TimeoutSeconds = 120,
         [scriptblock]$OnProgress = $null                               # called with (finished, total, names still running)
     )
@@ -1341,42 +1341,59 @@ function Get-FileIdentity {
     try {
         $f = New-Object IO.FileInfo($Path)
         if ($f.Exists) {
-            $r = [pscustomobject][ordered]@{ Path = $f.FullName; Created = $f.CreationTime; Size = $f.Length; Product = ''; Description = ''; OriginalName = ''; Company = ''; Signer = '' }
-            try {
-                $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($f.FullName)
-                $r.Product = "$($v.ProductName)".Trim(); $r.Description = "$($v.FileDescription)".Trim(); $r.OriginalName = "$($v.OriginalFilename)".Trim(); $r.Company = "$($v.CompanyName)".Trim()
-            } catch { }
-            try { $r.Signer = Get-CommonName ([Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($f.FullName).Subject) } catch { }   # throws when unsigned
+            $made = @('', '', '', '', '')
+            try { $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($f.FullName); $made = @($v.ProductName, $v.FileDescription, $v.OriginalFilename, $v.CompanyName, '') } catch { }
+            try { $made[4] = [Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($f.FullName).Subject } catch { }   # throws when unsigned
+            $r = New-FileIdentity $f $made
         }
     } catch { }
     $script:IdentityCache[$Path] = $r
     return $r
 }
 
-function Read-FilesAhead {
-    <#
-        Reads many files at once, so that Get-FileIdentity or Get-SignatureSummary have the answer ready.
-        A virus protection looks at every file that is opened, and that wait is what makes one after the other slow.
-        Only fills their caches: what is missing here is read later, one by one.
-    #>
-    param([string[]]$Path, [Parameter(Mandatory)][ValidateSet('Get-FileIdentity', 'Get-SignatureSummary')][string]$With)
-    $cache = if ($With -eq 'Get-FileIdentity') { $script:IdentityCache } else { $script:SignatureCache }
-    $todo = @($Path | Where-Object { $_ -and -not $cache.ContainsKey($_) } | Sort-Object -Unique)
+function New-FileIdentity {
+    # Made = product, description, original name, company, signer
+    param([IO.FileInfo]$File, $Made)
+    $m = @($Made | ForEach-Object { "$_".Trim() })
+    [pscustomobject][ordered]@{ Path = $File.FullName; Created = $File.CreationTime; Size = $File.Length; Product = $m[0]; Description = $m[1]; OriginalName = $m[2]; Company = $m[3]; Signer = [string](Get-CommonName $m[4]) }
+}
+
+function Import-FileTools {
+    # Compiles lib\FileSweep.cs once. Two collectors may ask at the same moment.
+    $lock = [AppDomain]::CurrentDomain; [Threading.Monitor]::Enter($lock)
+    try { if (-not ('RmmToolkit.FileSweep' -as [type])) { Add-Type -IgnoreWarnings -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FileSweep.cs'))) } } finally { [Threading.Monitor]::Exit($lock) }
+}
+
+function Read-IdentitiesAhead {
+    # Has the answers of Get-FileIdentity ready for many files, several at once. What is missing here is read later, one by one.
+    param([string[]]$Path)
+    $files = @(foreach ($p in ($Path | Where-Object { $_ -and -not $script:IdentityCache.ContainsKey($_) } | Sort-Object -Unique)) { try { $f = New-Object IO.FileInfo $p; if ($f.Exists) { [pscustomobject]@{ Path = $p; File = $f } } } catch { } })
+    if ($files.Count -lt 4) { return }
+    try {
+        Import-FileTools; $made = [RmmToolkit.FileReader]::Makers([string[]]@($files | ForEach-Object { $_.File.FullName }))
+        for ($i = 0; $i -lt $files.Count; $i++) { $script:IdentityCache[$files[$i].Path] = New-FileIdentity $files[$i].File $made[$i] }
+    } catch { Write-Verbose "Read one by one instead: $($_.Exception.Message)" }
+}
+
+function Read-SignaturesAhead {
+    # The same for Get-SignatureSummary, whose check only PowerShell itself has
+    param([string[]]$Path)
+    $todo = @($Path | Where-Object { $_ -and -not $script:SignatureCache.ContainsKey($_) } | Sort-Object -Unique)
     if ($todo.Count -lt 4) { return }
     $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]' (,[string[]]$todo)
-    $iss = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($n in 'Get-FileIdentity', 'Get-SignatureSummary', 'Get-CommonName') { $iss.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry($n, (Get-Content "function:$n")))) }
-    $threads = [Math]::Min(8, $todo.Count)       # more than processors: they mostly wait
+    $iss = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+    $iss.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry('Get-SignatureSummary', (Get-Content 'function:Get-SignatureSummary'))))
+    $threads = [Math]::Min(8, $todo.Count)
     $pool = [runspacefactory]::CreateRunspacePool(1, $threads, $iss, $Host)
     try {
         $pool.Open()
         $jobs = @(foreach ($n in 1..$threads) {
             $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-            [void]$ps.AddScript('param($Queue, $With) $script:IdentityCache = @{}; $script:SignatureCache = @{}; $p = $null; while ($Queue.TryDequeue([ref]$p)) { [pscustomobject]@{ Path = $p; Value = (& $With $p) } }').AddArgument($queue).AddArgument($With)
+            [void]$ps.AddScript('param($Queue) $script:SignatureCache = @{}; $p = $null; while ($Queue.TryDequeue([ref]$p)) { [pscustomobject]@{ Path = $p; Value = (Get-SignatureSummary $p) } }').AddArgument($queue)
             [pscustomobject]@{ Shell = $ps; Handle = $ps.BeginInvoke() }
         })
-        foreach ($j in $jobs) { try { foreach ($x in $j.Shell.EndInvoke($j.Handle)) { $cache[$x.Path] = $x.Value } } catch { } finally { $j.Shell.Dispose() } }
-    } catch { } finally { $pool.Dispose() }
+        foreach ($j in $jobs) { try { foreach ($x in $j.Shell.EndInvoke($j.Handle)) { $script:SignatureCache[$x.Path] = $x.Value } } catch { } finally { $j.Shell.Dispose() } }
+    } catch { Write-Verbose "Checked one by one instead: $($_.Exception.Message)" } finally { $pool.Dispose() }
 }
 
 function Test-StandardPath {
@@ -1391,7 +1408,7 @@ function Read-FactsAhead {
     # The signatures that Get-FileFacts will ask for, several at once
     param([string[]]$Path, [datetime]$Since)
     $files = foreach ($p in ($Path | Where-Object { $_ } | Sort-Object -Unique)) { try { $f = New-Object IO.FileInfo $p; if ($f.Exists -and -not (Test-ProtectedOldFile $f $Since)) { $f.FullName } } catch { } }
-    Read-FilesAhead $files -With Get-SignatureSummary
+    Read-SignaturesAhead $files
 }
 
 function Get-FileFacts {
@@ -1422,7 +1439,7 @@ function Invoke-FileSweep {
         [Parameter(Mandatory)][datetime]$Since,
         [int]$Depth = 6, [int]$MaxFolders = 200000, [int]$MaxSeconds = 90
     )
-    if (-not ('RmmToolkit.FileSweep' -as [type])) { Add-Type -TypeDefinition ([IO.File]::ReadAllText("$PSScriptRoot\FileSweep.cs")) }
+    Import-FileTools
     $rx = { param($l) New-Object regex($(if ($l) { ($l | ForEach-Object { "(?:$_)" }) -join '|' } else { '(?!)' }), [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled') }
     $w = New-Object RmmToolkit.FileSweep
     $w.Hide = & $rx $HidingNames; $w.Program = & $rx $ProgramNames; $w.Browser = & $rx $BrowserDataNames; $w.Exclude = & $rx $ExcludePattern

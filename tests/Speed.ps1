@@ -2,10 +2,9 @@
 <#
     Measures where the time of a scan goes. Reads only, changes nothing, except with
     -Fill: that makes a big user folder first, for THROW-AWAY machines.
-    -Threads tries the reading with other numbers of threads as well.
     The result (-Result: also in this file) holds times and counts, no names from the PC.
 #>
-param([switch]$Fill, [int]$Folders = 45000, [string]$Threads = '', [string]$Result = '')
+param([switch]$Fill, [int]$Folders = 45000, [string]$Result = '')
 $ErrorActionPreference = 'Stop'; Set-StrictMode -Version 2.0
 $root = Split-Path -Parent $PSScriptRoot; $lib = Join-Path $root 'lib'; $work = Join-Path $env:TEMP 'rmmtk-speed'
 function Say([string]$Text) { Write-Host $Text; if ($Result) { [IO.File]::AppendAllText($Result, "$Text`r`n") } }      # at once, so that it stays when something ends this halfway
@@ -26,32 +25,24 @@ if ($Fill) {
     Get-Time "copied $($src.Count) programs to Downloads" { foreach ($f in $src) { $script:i++; Copy-Item $f.FullName "$env:USERPROFILE\Downloads\setup$i.exe" }; '{0:n0} MB' -f (($src | Measure-Object Length -Sum).Sum / 1MB) }
 }
 
-# The whole scan, from the same toolkit with another number of threads for the reading
-function Measure-Scan([string]$Name, [string]$From) {
+function Measure-Scan([string]$Name) {
     $out = Join-Path $work ($Name -replace '\W')
-    Get-Time "the whole scan, $Name" { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$From\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $out); "exit $LASTEXITCODE" }
+    Get-Time "the whole scan, $Name" { [void](& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\RMM-Triage.ps1" -IncludeBrowser -OutputRoot $out); "exit $LASTEXITCODE" }
     $log = Get-ChildItem $out -Recurse -Filter technician-log.txt | Select-Object -First 1
     foreach ($l in [IO.File]::ReadAllLines($log.FullName)) { if ($l -match '\] (Read in|Looked through|Seconds:) ') { Say "              $($l.Substring($l.IndexOf(']') + 2))" } }
 }
 Say "`nThe whole scan (the first one also reads the files from the disk for the first time)"
-Measure-Scan 'as it is' $root
-Measure-Scan 'as it is, again' $root
-foreach ($t in ($Threads -split ',' | Where-Object { $_ })) {
-    $kit = Join-Path $work "kit$t"; [void](New-Item -ItemType Directory $kit -Force)
-    foreach ($x in 'RMM-Triage.ps1', 'lib', 'config') { Copy-Item (Join-Path $root $x) $kit -Recurse }
-    $f = "$kit\lib\RMMToolkit.Common.psm1"; $s = [IO.File]::ReadAllText($f); $n = [regex]::Replace($s, '(?m)^(\s+\[int\]\$Threads = ).+,(\r?)$', "`${1}$t,`$2")
-    if ($n -eq $s) { throw 'The number of threads was not found in the module' }
-    [IO.File]::WriteAllText($f, $n); Measure-Scan "$t threads" $kit
-}
+Measure-Scan 'first time'
+Measure-Scan 'again'
 
 Say "`nPieces"
 Get-Time 'modules' { Get-ChildItem $lib -Filter *.psm1 | ForEach-Object { Import-Module $_.FullName -Force -DisableNameChecking } }
 $programs = @(Get-ChildItem $env:ProgramFiles -Recurse -Include *.exe, *.dll -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 50KB } | Select-Object -First 4000 | Get-Random -Count 240 -SetSeed 2 | ForEach-Object { $_.FullName })
 $part = { param($n) for ($i = $n; $i -lt $programs.Count; $i += 4) { $programs[$i] } }
 Get-Time "who made $($programs.Count / 4) programs, one by one" { foreach ($p in (& $part 0)) { [void](Get-FileIdentity $p) } }
-Get-Time 'the same number of others at once' { Read-FilesAhead (& $part 1) -With Get-FileIdentity }
+Get-Time 'the same number of others at once' { Read-IdentitiesAhead (& $part 1) }
 Get-Time "signature of $($programs.Count / 4) programs, one by one" { foreach ($p in (& $part 2)) { [void](Get-SignatureSummary $p) } }
-Get-Time 'the same number of others at once' { Read-FilesAhead (& $part 3) -With Get-SignatureSummary }
+Get-Time 'the same number of others at once' { Read-SignaturesAhead (& $part 3) }
 $cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
 $c = $null; Get-Time 'services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
 $snap = New-ToolSnapshot -Collected $c -Files @(Get-LooseProgramPaths | Select-Object -First 300)

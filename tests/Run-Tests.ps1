@@ -381,9 +381,9 @@ Assert-Equal (Get-BrowserDataPlace 'C:\Users\b\Downloads\Default') 'Loose' 'copi
 # Several files at once give the same answers as one by one
 $common = Get-Module RMMToolkit.Common; $some = @(Get-ChildItem (Join-Path $PSHOME '*') -Include '*.exe', '*.dll' | Select-Object -First 12 | ForEach-Object { $_.FullName }) + @($PSCommandPath, (Join-Path $PSHOME 'not-there.exe'))
 foreach ($with in 'Get-FileIdentity', 'Get-SignatureSummary') {
-    $look = { param($with, $some, [switch]$Ahead) $script:IdentityCache = @{}; $script:SignatureCache = @{}; if ($Ahead) { Read-FilesAhead $some -With $with }; "$($script:IdentityCache.Count + $script:SignatureCache.Count) read"; $some | ForEach-Object { & $with $_ } | ConvertTo-Json -Compress }
+    $look = { param($with, $some, [switch]$Ahead) $script:IdentityCache = @{}; $script:SignatureCache = @{}; if ($Ahead) { if ($with -eq 'Get-FileIdentity') { Read-IdentitiesAhead $some } else { Read-SignaturesAhead $some } }; "$($script:IdentityCache.Count + $script:SignatureCache.Count) read"; $some | ForEach-Object { & $with $_ } | ConvertTo-Json -Compress }
     $one = @(& $common $look $with $some); $many = @(& $common $look $with $some -Ahead)
-    Assert-Equal "$($many[0]) $($many[1] -ceq $one[1]) $($one[1].Length -gt 100)" "$($some.Count) read True True" "several files at once: $with"
+    Assert-Equal "$($many[0]) $($many[1] -ceq $one[1]) $($one[1].Length -gt 100)" "$($some.Count - [int]($with -eq 'Get-FileIdentity')) read True True" "several files at once: $with"
 }
 $grp = { param($g) if ($g -eq 'S-1-5-32-544') { 'S-1-5-21-1-1001' } else { 'S-1-5-21-1-1002' } }; $acc = { param($name, $sid, $in = $grp) Test-ProgramAccount $name $sid @($wl.programAccounts) $in }
 Assert-Equal "$(& $acc 'CodexSandboxOffline' 'S-1-5-21-1-1005') $(& $acc 'openpgsvc' 'S-1-5-21-1-1005') $(& $acc 'helpdesk' 'S-1-5-21-1-1005')" 'True True False' 'hidden account: Codex and Odoo make their own'

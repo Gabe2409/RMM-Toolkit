@@ -1,14 +1,44 @@
-// The inner loop of Invoke-FileSweep: a read-only walk over folders that looks at names, dates and attributes only.
-// Compiled when it is used (Add-Type), because PowerShell needs many times longer per file. C# 5, for Windows PowerShell 5.1.
+// The few loops of the scan that go through thousands of files. Read-only.
+// Compiled when they are used (Import-FileTools), because PowerShell can't do several at once cheaply. C# 5, for Windows PowerShell 5.1.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace RmmToolkit {
+    public static class FileReader {
+        // More than processors: a virus protection looks at every file that is opened, and that is mostly waiting
+        static readonly ParallelOptions Several = new ParallelOptions { MaxDegreeOfParallelism = 8 };
+
+        // Reads files once, so that Windows has them in memory for whoever needs them next
+        public static void Warm(string[] files, long maxBytes) {
+            Parallel.ForEach(files, Several, f => {
+                try {
+                    using (FileStream s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        byte[] b = new byte[1 << 18]; if (s.Length <= maxBytes) while (s.Read(b, 0, b.Length) > 0) { }
+                    }
+                } catch { }
+            });
+        }
+
+        // Product, description, original name, company and signer of each file, in the order of the files
+        public static string[][] Makers(string[] files) {
+            string[][] all = new string[files.Length][];
+            Parallel.For(0, files.Length, Several, i => {
+                string[] r = new string[5]; all[i] = r;
+                try { FileVersionInfo v = FileVersionInfo.GetVersionInfo(files[i]); r[0] = v.ProductName; r[1] = v.FileDescription; r[2] = v.OriginalFilename; r[3] = v.CompanyName; } catch { }
+                try { r[4] = X509Certificate.CreateFromSignedFile(files[i]).Subject; } catch { }      // throws when unsigned
+            });
+            return all;
+        }
+    }
+
+    // The inner loop of Invoke-FileSweep: looks at names, dates and attributes only
     public class FileSweep {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct FindData {
