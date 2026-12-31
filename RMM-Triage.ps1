@@ -431,7 +431,7 @@ $seen = @(Get-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' | W
 if ($isAdmin -and ($new -or $seen)) { try { Save-VirusFinds -OutputRoot $OutputRoot -File 'possible-tools.json' -Finds (@($new) + @($seen | Select-Object Name, Path, Sha, Note)) } catch { Write-TriageLog "The list of possible remote tools could not be saved: $($_.Exception.Message)" -Level WARN } }
 foreach ($x in $new + $seen) {
     $bad = [bool](Get-Prop $x 'Bad'); $fix = New-VirusFix $x.Path $x.Sha; if ($fix) { $fix.On = $bad }
-    Add-Finding $(if ($bad) { 'High' } else { 'Medium' }) 'Possible remote tool' "$($x.Name) in $($x.Path)" "$($x.Note) It is not signed, and none of the tools the toolkit knows.$(if ($bad) { ' That address is on the known-bad list.' } else { ' Home-made and small programs look the same: ask the customer. Can be undone.' })" -Fix $fix
+    Add-Finding $(if ($bad) { 'High' } else { 'Medium' }) 'Possible remote tool' "Possible remote tool in $($x.Path)" "$($x.Note) It is not signed, and none of the tools the toolkit knows.$(if ($bad) { ' That address is on the known-bad list.' } else { ' Home-made and small programs look the same: ask the customer. Can be undone.' })" -Fix $fix
 }
 
 $wmi = @($d['Wmi'])[0]
