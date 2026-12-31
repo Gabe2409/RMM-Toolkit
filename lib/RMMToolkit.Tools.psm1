@@ -115,7 +115,7 @@ function New-ToolRecord {
     }
 }
 
-function Test-UserWritablePath { param([string]$Path) return [bool]$Path -and $Path -match '^[A-Za-z]:\\' -and -not (Test-StandardPath $Path) -and $Path -notmatch '^[A-Za-z]:\\ProgramData\\(ScreenConnect|chocolatey)\\' }
+function Test-UserWritablePath { param([string]$Path) return [bool]$Path -and $Path -match '^[A-Za-z]:\\' -and -not (Test-StandardPath $Path) -and $Path -notmatch '^[A-Za-z]:\\ProgramData\\(ScreenConnect|chocolatey|ZeroTier)\\' }
 
 function Resolve-RemoteTools {
     <#
@@ -736,13 +736,22 @@ function ConvertTo-ScriptText {
 # Ways in that need no extra software
 # ---------------------------------------------------------------------------
 
+function Test-ProgramAccount {
+    # An account that a program made to run its own parts (Codex, Odoo). Anyone can take such a name, so not when it is an
+    # administrator or may use Remote Desktop, and not when that can't be read.
+    param([string]$Name, [string]$Sid, [string[]]$Patterns = @(), [scriptblock]$Members = { param($group) @(Get-LocalGroupMember -SID $group -ErrorAction Stop | ForEach-Object { [string]$_.SID }) })
+    if (-not $Sid -or -not $Patterns -or -not (Test-PatternMatch -Text $Name -Patterns $Patterns)) { return $false }
+    foreach ($g in 'S-1-5-32-544', 'S-1-5-32-555') { try { if (@(& $Members $g) -contains $Sid) { return $false } } catch { return $false } }
+    $true
+}
+
 function Get-BuiltInRemoteAccess {
     <#
         Windows' own remote access, and changes that open it up. Report only:
         many offices use Remote Desktop on purpose. Fix says how RMM-Fix.ps1 can
         switch it off when the customer doesn't want it.
     #>
-    param([bool]$DomainJoined = $false)
+    param([bool]$DomainJoined = $false, [string[]]$ProgramAccounts = @())
     $add = { param($sev, $title, $detail, $fix = $null) [pscustomobject]@{ Severity = $sev; Title = $title; Detail = $detail; Fix = $fix } }
     $values = { param($target, $value, $text, $changes, [switch]$on) if (-not $DomainJoined) { New-Fix -Kind 'Registry' -Target $target -Value $value -Text $text -Data @{ Changes = @($changes) } -On:$on } }
     $soft = { param($s) if ($DomainJoined -and $s -eq 'High') { 'Medium' } elseif ($DomainJoined) { 'Info' } else { $s } }
@@ -781,7 +790,9 @@ function Get-BuiltInRemoteAccess {
         $real = @(try { Get-LocalUser -ErrorAction Stop | Where-Object Enabled } catch { }); $inUse = @(if ($real) { Get-SidsInUse })
         foreach ($n in $hidden.Keys) {
             $who = @($real | Where-Object { $_.Name -eq $n })[0]
-            if ($hidden[$n] -eq 0 -and $who) { & $add 'High' "Account hidden from the sign-in screen: $n" 'An enabled account that Windows is told not to show. Check who made it, then disable it.' (New-AccountFix $who $inUse) }
+            if ($hidden[$n] -ne 0 -or -not $who) { continue }
+            if (Test-ProgramAccount $n ([string]$who.SID) $ProgramAccounts) { & $add 'Info' "Account of a program, hidden from the sign-in screen: $n" 'Codex and Odoo make such accounts for their own parts. It is no administrator and may not use Remote Desktop.' }
+            else { & $add 'High' "Account hidden from the sign-in screen: $n" 'An enabled account that Windows is told not to show. Check who made it, then disable it.' (New-AccountFix $who $inUse) }
         }
     }
     foreach ($n in 'sethc', 'utilman', 'osk', 'magnify', 'narrator', 'displayswitch') {

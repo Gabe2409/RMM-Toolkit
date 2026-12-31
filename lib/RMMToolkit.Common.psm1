@@ -105,7 +105,7 @@ function Get-FixId {
 }
 
 # The one place for the version. Building a release checks it against CHANGELOG.md.
-function Get-ToolkitVersion { '2.12.0' }
+function Get-ToolkitVersion { '2.12.1' }
 
 function New-Fix {
     <#
@@ -180,7 +180,7 @@ function Get-Prop {
 # ---------------------------------------------------------------------------
 
 $script:RequiredLists = 'hidingToolFiles', 'passwordToolFiles', 'pinToolFiles', 'coverToolFiles', 'defenderToolFiles', 'suspiciousDropFileNames', 'suspiciousDropLocations', 'lureFileNames', 'suspiciousCommandPatterns', 'scriptHosts',
-    'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages', 'knownAttacks'
+    'typedCommandPatterns', 'typedRunPatterns', 'typedLurePatterns', 'protectedSites', 'knownDnsServers', 'programAccounts', 'screenBlockerPatterns', 'recentProgramFileNames', 'recentProgramExcludePattern', 'browserDataFileNames', 'sensitiveFileNames', 'expectedLsaAuthenticationPackages', 'knownAttacks'
 $script:SignatureFields = 'names', 'services', 'processes', 'paths', 'signers', 'products'
 
 function Import-ToolkitConfig {
@@ -1077,12 +1077,14 @@ function Get-CommandTargetPath {
     return Resolve-AppAlias $p
 }
 
-function Test-EmbeddedBrowserProfile([string]$Folder) {
-    # Spotify, Discord, Teams and many others contain a browser with its own (empty) password file. Such a folder also
-    # holds the browser's working data and lies in AppData, but not in Temp; a stolen copy is a loose file.
-    if ($Folder -notmatch '\\AppData\\(Local|LocalLow|Roaming)\\(?!Temp(\\|$))[^\\]+') { return $false }
-    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage') { if ([IO.Directory]::Exists((Join-Path $Folder $n))) { return $true } }
-    return $false
+function Get-BrowserDataPlace([string]$Folder) {
+    # Whose password file is in this folder? Spotify, Discord, Teams, Thunderbird and many others have one of their own, in AppData ('Own').
+    # Portable browsers and developer tools keep a whole profile anywhere ('Profile'). A stolen copy is a loose file, or lies in Temp or Downloads ('Loose').
+    $whole = [IO.File]::Exists("$Folder\prefs.js")      # Firefox, Thunderbird and relatives
+    foreach ($n in 'Local Storage', 'GPUCache', 'Code Cache', 'Session Storage') { if ([IO.Directory]::Exists("$Folder\$n")) { $whole = $true } }
+    if (-not $whole -or $Folder -match '\\AppData\\[^\\]+\\Temp(\\|$)|\\Downloads(\\|$)|^[A-Za-z]:\\(Users\\Public|Windows|Temp)(\\|$)') { return 'Loose' }
+    if ($Folder -match '\\AppData\\(Local|LocalLow|Roaming)\\[^\\]+') { return 'Own' }
+    'Profile'
 }
 
 function Get-OwningProgram {
@@ -1368,7 +1370,7 @@ function Invoke-FileSweep {
         [string[]]$BrowserDataNames = @(),   # password/cookie stores
         [string]$ExcludePattern = '(?!)',    # full path; applies to new programs only
         [Parameter(Mandatory)][datetime]$Since,
-        [int]$Depth = 6, [int]$MaxFolders = 40000, [int]$MaxSeconds = 90
+        [int]$Depth = 6, [int]$MaxFolders = 200000, [int]$MaxSeconds = 90
     )
     $opt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
     $join = { param($l) if ($l) { New-Object regex((($l | ForEach-Object { "(?:$_)" }) -join '|'), $opt) } else { New-Object regex '(?!)' } }
@@ -1379,7 +1381,7 @@ function Invoke-FileSweep {
     $rxExe     = New-Object regex('\.(exe|msi|com|scr)$', $opt)
     $rxOwnBrowser = New-Object regex('\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)', $opt)
     $out = [pscustomobject]@{ Hiding = [System.Collections.Generic.List[object]]::new(); NewPrograms = [System.Collections.Generic.List[object]]::new()
-        DropPrograms = [System.Collections.Generic.List[object]]::new(); Archives = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
+        DropPrograms = [System.Collections.Generic.List[object]]::new(); Archives = [System.Collections.Generic.List[object]]::new(); BrowserData = [System.Collections.Generic.List[object]]::new(); BrowserProfiles = [System.Collections.Generic.List[string]]::new(); Drivers = [System.Collections.Generic.List[object]]::new(); Folders = 0; Files = 0; Truncated = $false }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $queue = New-Object System.Collections.Queue
     $visited = @{}
@@ -1407,12 +1409,14 @@ function Invoke-FileSweep {
                 elseif ($rxProg.IsMatch($name)) {
                     if (-not $excluded -and $e.CreationTime -ge $Since) { $out.NewPrograms.Add($e) }
                     if ($drop -and $rxExe.IsMatch($name)) { $out.DropPrograms.Add($e) }
-                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name) -and -not (Test-EmbeddedBrowserProfile $full)) { $out.BrowserData.Add($e) }
+                } elseif (-not $ownBrowser -and $rxBrowser.IsMatch($name)) {
+                    switch (Get-BrowserDataPlace $full) { 'Loose' { $out.BrowserData.Add($e) } 'Profile' { if (-not $out.BrowserProfiles.Contains($full)) { $out.BrowserProfiles.Add($full) } } }
+                }
             }
         } catch { }   # folder not readable or gone meanwhile
     }
     $out.Folders = $folders; $out.Files = $files
-    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'BrowserData', 'Drivers') { $out.$p = $out.$p.ToArray() }
+    foreach ($p in 'Hiding', 'NewPrograms', 'DropPrograms', 'Archives', 'BrowserData', 'BrowserProfiles', 'Drivers') { $out.$p = $out.$p.ToArray() }
     return $out
 }
 

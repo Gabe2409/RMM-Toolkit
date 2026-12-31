@@ -72,6 +72,9 @@ New-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -Property @{
 $pw = (New-Object Net.NetworkCredential('', ('Aa1!' + [guid]::NewGuid().ToString('N')))).SecurePassword
 New-LocalUser rmmtk-hidden -Password $pw | Out-Null; Add-LocalGroupMember -SID 'S-1-5-32-544' -Member rmmtk-hidden
 & $set 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' 'rmmtk-hidden' 0 DWord
+# Accounts with the names that Codex and Odoo use: believed, unless one is an administrator
+foreach ($n in 'CodexSandboxOnline', 'openpgsvc') { New-LocalUser $n -Password $pw | Out-Null; & $set 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' $n 0 DWord }
+Add-LocalGroupMember -SID 'S-1-5-32-544' -Member openpgsvc
 & $plant 'hidden account' 'hidden from the sign-in screen: rmmtk-hidden' $false { (Get-LocalUser rmmtk-hidden).Enabled }
 
 # Works as before as long as the first server answers
@@ -188,6 +191,8 @@ foreach ($n in $plants.Keys) {
     if ($f) { $ids[$n] = $f.Fix.Id }
     Check ([bool]$f -and $f.Fix.On -eq $plants[$n].Ticked) "scan: $n $(if ($f) { "[$($f.Severity)] $($f.Title) -> $($f.Fix.Text)$(if ($f.Fix.On) { ', ticked' })" } else { 'NOT FOUND' })"
 }
+$own = @($t.Result.Findings | Where-Object { $_.Title -match 'CodexSandboxOnline|openpgsvc' } | ForEach-Object { "$($_.Severity) $($_.Title -replace ' \d{4}-\d\d-\d\d \d\d:\d\d', '')" } | Sort-Object); $own | ForEach-Object { Write-Host "  $_" }
+Check ($own -contains 'Info Account of a program, hidden from the sign-in screen: CodexSandboxOnline' -and $own -contains 'High Account hidden from the sign-in screen: openpgsvc' -and -not @($own | Where-Object { $_ -match '^(High|Medium).*Codex' }).Count) 'scan: a program''s own hidden account is only mentioned, but not one that is an administrator'
 $m = @($t.Result.Findings | Where-Object { $_.Category -eq 'Device management' }); $m | ForEach-Object { Write-Host "  $($_.Severity) $($_.Title) | $($_.Detail)" }
 Check ($m.Count -eq 1 -and $m[0].Severity -eq 'High' -and $m[0].Title -match 'abc-api\.bait\.example\.test \(pat@bait\.example\.test\)') 'scan: an unknown server manages this PC'
 Remove-Item $enrolled -Recurse -Force

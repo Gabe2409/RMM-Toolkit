@@ -91,11 +91,14 @@
     "(^|\\.)(malwarebytes|mbamupdates|avast|avg|avira|bitdefender|eset|f-secure|kaspersky|mcafee|norton|symantec|sophos|trendmicro|webroot|emsisoft|drweb|gdata|pandasecurity|virustotal)\\.(com|org|net|de|ru)$"
   ],
 
-  "_knownDnsComment": "Public DNS services people choose on purpose: Google, Cloudflare, Quad9, OpenDNS, AdGuard, Level 3, NextDNS, CleanBrowsing, Control D, Comodo, Azure.",
+  "_knownDnsComment": "Public DNS services people choose on purpose: Google, Cloudflare, Quad9, OpenDNS, AdGuard, Level 3, NextDNS, CleanBrowsing, Control D, Comodo, Azure, NordVPN.",
   "knownDnsServers": [
-    "^8\\.8\\.(8\\.8|4\\.4)$", "^1\\.(1\\.1|0\\.0)\\.[1-3]$", "^(9\\.9\\.9|149\\.112\\.112)\\.", "^208\\.67\\.22[02]\\.", "^94\\.140\\.1[45]\\.", "^(4\\.2\\.2|209\\.244\\.0)\\.", "^45\\.90\\.(28|30)\\.", "^185\\.228\\.16[89]\\.", "^76\\.76\\.(2|10)\\.", "^8\\.(26\\.56|20\\.247)\\.", "^168\\.63\\.129\\.16$",
+    "^8\\.8\\.(8\\.8|4\\.4)$", "^1\\.(1\\.1|0\\.0)\\.[1-3]$", "^(9\\.9\\.9|149\\.112\\.112)\\.", "^208\\.67\\.22[02]\\.", "^94\\.140\\.1[45]\\.", "^(4\\.2\\.2|209\\.244\\.0)\\.", "^45\\.90\\.(28|30)\\.", "^185\\.228\\.16[89]\\.", "^76\\.76\\.(2|10)\\.", "^8\\.(26\\.56|20\\.247)\\.", "^168\\.63\\.129\\.16$", "^103\\.86\\.(96\\.(96|100)|99\\.(99|100))$",
     "^2001:4860:4860:", "^2606:4700:4700:", "^2620:(fe|119):", "^2a10:50c0:", "^2a07:a8c"
   ],
+
+  "_programAccountsComment": "Accounts that programs make for their own parts and hide from the sign-in screen: the sandbox of OpenAI Codex, the database of Odoo. Only believed if the account is no administrator and may not use Remote Desktop.",
+  "programAccounts": [ "^CodexSandbox(Offline|Online|User)$", "^openpgsvc$" ],
 
   "scriptHosts": [
     "powershell", "pwsh", "cmd.exe", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "msiexec", "certutil", "bitsadmin"

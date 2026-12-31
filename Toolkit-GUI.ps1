@@ -226,7 +226,7 @@ function Show-Findings($list) {
         $r = $script:shown[0]
         $what = if ($isScan) { 'Scan' } elseif ($r.Tool -eq 'Undo') { 'Undo' } elseif ($r.Tool -eq 'Verify') { 'Check' } elseif ($r.Tool -eq 'Scanner') { 'Second opinion' } elseif ($r.DryRun) { 'Preview' } else { 'Removal' }
         $since = Get-Prop $r 'Since'
-        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })"
+        $ui.TxtShown.Text = "Showing: $what, $(([datetime]$r.Time).ToString('yyyy-MM-dd HH:mm'))$(if ($since) { ". Since the one before: $($since.Fresh) new, $($since.Gone) gone" })$(if ($isScan -and [string](Get-Prop $r 'Version') -ne (Get-ToolkitVersion)) { '. Made with another version of the toolkit: scan again' })"
     } else { $ui.TxtShown.Text = 'No results yet' }
     $ui.TxtFind.Text = if ($isScan) { 'Ticked findings will be put right, and can be put back unless it says no undo. The others need you: click one to mark it as dealt with or as a false alarm.' } elseif (-not $script:shown.Count) { '' } elseif ($r.Tool -eq 'Cleanup' -and $r.DryRun) { 'These steps will be taken. To change the ticks, go back to the scan.' } else { 'What was done and what is left.' }
     $ui.BtnBack.Visibility = if ($script:shown.Count -and -not $isScan -and $script:scan) { 'Visible' } else { 'Collapsed' }

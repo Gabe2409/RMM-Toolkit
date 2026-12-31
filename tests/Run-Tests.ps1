@@ -355,11 +355,23 @@ Assert-Equal (Get-ToolRating -Tool $hide -Since $recent -KnownBadHosts @()).Seve
 $t0 = Join-Path ([IO.Path]::GetTempPath()) "rmmtk-$([guid]::NewGuid().ToString('N'))"
 if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
     $live = "$t0\AppData\Local\Player\Default"; [void](New-Item -ItemType Directory "$live\GPUCache" -Force); [void](New-Item -ItemType Directory "$t0\AppData\Local\Loot" -Force)
-    Assert-Equal (Test-EmbeddedBrowserProfile $live) $true 'password file of a browser inside another program: no alarm'
-    Assert-Equal (Test-EmbeddedBrowserProfile "$t0\AppData\Local\Loot") $false 'loose copy of a password file: alarm'
+    Assert-Equal (Get-BrowserDataPlace $live) 'Own' 'password file of a browser inside another program: no alarm'
+    Assert-Equal (Get-BrowserDataPlace "$t0\AppData\Local\Loot") 'Loose' 'loose copy of a password file: alarm'
+    # Thunderbird, a portable Chrome, a loose copy and a whole copy in Downloads
+    $mk = { param($dir, $file, $with) [void](New-Item -ItemType Directory $dir -Force); [IO.File]::WriteAllText("$dir\$file", 'x'); if ($with -like '*.js') { [IO.File]::WriteAllText("$dir\$with", 'x') } elseif ($with) { [void](New-Item -ItemType Directory "$dir\$with" -Force) } }
+    $u = "$env:SystemDrive\rmmtk-sweep"; $mail = "$u\AppData\Roaming\Thunderbird\Profiles\ab12.default-release"; & $mk $mail 'key4.db' 'prefs.js'
+    & $mk "$u\Desktop\Portable\Data\profile\Default" 'Login Data' 'GPUCache'; & $mk "$u\Desktop\Portable\Data\profile\Default" 'Login Data For Account' 'GPUCache'; & $mk "$u\Desktop\loot" 'Login Data' ''; & $mk "$u\Downloads\Default" 'Login Data' 'GPUCache'
+    $x = Invoke-FileSweep -Roots $u -BrowserDataNames @($wl.browserDataFileNames) -Since (Get-Date)
+    Assert-Equal ($x.BrowserProfiles -join '|') "$u\Desktop\Portable\Data\profile\Default" 'password files: a portable browser is named once, and not as stolen'
+    Assert-Equal (@($x.BrowserData | ForEach-Object { $_.FullName } | Sort-Object) -join '|') "$u\Desktop\loot\Login Data|$u\Downloads\Default\Login Data" 'password files: the two copies are the alarm, Thunderbird is not'
+    Remove-Item -LiteralPath $u -Recurse -Force
     Remove-Item -LiteralPath $t0 -Recurse -Force
 }
-Assert-Equal (Test-EmbeddedBrowserProfile 'C:\Users\b\Downloads\Default') $false 'copied profile in Downloads: alarm'
+Assert-Equal (Get-BrowserDataPlace 'C:\Users\b\Downloads\Default') 'Loose' 'copied profile in Downloads: alarm'
+$grp = { param($g) if ($g -eq 'S-1-5-32-544') { 'S-1-5-21-1-1001' } else { 'S-1-5-21-1-1002' } }; $acc = { param($name, $sid, $in = $grp) Test-ProgramAccount $name $sid @($wl.programAccounts) $in }
+Assert-Equal "$(& $acc 'CodexSandboxOffline' 'S-1-5-21-1-1005') $(& $acc 'openpgsvc' 'S-1-5-21-1-1005') $(& $acc 'helpdesk' 'S-1-5-21-1-1005')" 'True True False' 'hidden account: Codex and Odoo make their own'
+Assert-Equal "$(& $acc 'openpgsvc' 'S-1-5-21-1-1001') $(& $acc 'openpgsvc' 'S-1-5-21-1-1002') $(& $acc 'openpgsvc' 'S-1-5-21-1-1005' { throw 'x' })" 'False False False' 'hidden account: such a name helps nobody who is administrator, may use Remote Desktop, or when that is unknown'
+Assert-Equal (Test-UserWritablePath 'C:\ProgramData\ZeroTier\One\zerotier-one_x64.exe') $false 'ZeroTier always runs from there'
 $inst = @([pscustomobject]@{ DisplayName = 'Codec Pack'; InstallLocation = '"C:\Program Files (x86)\Codec Pack\"'; SystemComponent = $false }, [pscustomobject]@{ DisplayName = 'Hidden'; InstallLocation = 'C:\Program Files\Hidden'; SystemComponent = $true }, [pscustomobject]@{ DisplayName = 'Too wide'; InstallLocation = 'C:\Program Files\'; SystemComponent = $false })
 Assert-Equal (Get-OwningProgram 'C:\Program Files (x86)\Codec Pack\Tools\t.exe' $inst) 'Codec Pack' 'startup: file of an installed program'
 foreach ($x in 'C:\Program Files (x86)\Codec Pack2\t.exe', 'C:\Program Files\Hidden\t.exe', 'C:\Program Files\x\t.exe', 'C:\Users\b\t.exe', '') { Assert-Equal (Get-OwningProgram $x $inst) '' "startup: no owner for '$x'" }
@@ -497,7 +509,7 @@ $f = @(Get-ProxyFindings -Values @{ ProxyEnable = 1; ProxyServer = '203.0.113.9:
 Assert-Equal "$($f.Count) $($f[0].Fix.Data.Changes[0].Name) $($f[0].Fix.Data.Changes[1].ClearBit) $($f[1].Fix.Data.Changes[1].ClearBit)" '2 ProxyEnable 2 4' 'proxy: server and script'
 Assert-Equal @(Get-ProxyFindings -Values @{ ProxyEnable = 0; ProxyServer = '203.0.113.9:8080' } -Hive HKU -Path x -User Pat).Count 0 'proxy: switched off is fine'
 $nic = { param($s) [pscustomobject]@{ Name = 'Wi-Fi'; Guid = '{A}'; Family = 'IPv4'; Servers = @($s -split ',') } }
-foreach ($s in '8.8.8.8,8.8.4.4', '1.1.1.1', '9.9.9.9', '192.168.1.1', '10.0.0.2,1.0.0.1') { Assert-Equal @(Get-DnsFindings -Adapters @(& $nic $s) -Known $w.knownDnsServers).Count 0 "dns: $s is normal" }
+foreach ($s in '8.8.8.8,8.8.4.4', '1.1.1.1', '9.9.9.9', '192.168.1.1', '10.0.0.2,1.0.0.1', '103.86.96.100,103.86.99.100') { Assert-Equal @(Get-DnsFindings -Adapters @(& $nic $s) -Known $w.knownDnsServers).Count 0 "dns: $s is normal" }
 Assert-Equal (& $sum (Get-DnsFindings -Adapters @(& $nic '8.8.8.8,203.0.113.53') -Known $w.knownDnsServers)) 'Medium: Wi-Fi asks an unusual DNS server: 203.0.113.53' 'dns: names only the odd one'
 $x = @(Get-DnsFindings -Adapters @(& $nic '8.8.8.8,203.0.113.53') -Known $w.knownDnsServers)[0].Fix
 Assert-Equal "$($x.Text)|$(@($x.Data.To).Count)" 'Go back to automatic DNS|0' 'dns: back to automatic'
