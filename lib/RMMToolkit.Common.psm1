@@ -1456,7 +1456,7 @@ function Invoke-FileSweep {
     $w.Drop = & $rx '\\(Downloads|Desktop|Documents|Temp|Public|OneDrive[^\\]*|Videos|Music|Pictures)(\\|$)'
     $w.Exe = & $rx '\.(exe|msi|com|scr)$'; $w.OwnBrowser = & $rx '\\(User Data|Firefox\\Profiles|Opera Software)(\\|$)'
     $w.Since = $Since; $w.Depth = $Depth; $w.MaxFolders = $MaxFolders; $w.MaxSeconds = $MaxSeconds
-    $w.Threads = [Math]::Min(8, [Environment]::ProcessorCount)      # measured: 16 were slower on a small PC
+    $w.Threads = [Math]::Min(4, [Environment]::ProcessorCount)      # 8 at once took a third longer on a slow disk, and hardly less on a fast one
     $w.Run($Roots)
     # shortcut: a path over 260 characters is found but can't be opened here, as before; needs a PowerShell with long paths
     $item = { param($l) foreach ($f in $l) { try { $i = if ([IO.Directory]::Exists($f)) { New-Object IO.DirectoryInfo $f } else { New-Object IO.FileInfo $f }; if ($i.Exists) { $i } } catch { } } }
