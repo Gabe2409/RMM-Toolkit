@@ -1,5 +1,14 @@
 # Changes
 
+## 2.13.0
+
+- **Faster scan.** On five test PCs with 234,000 files, a scan took a fifth to almost half less time than with 2.12.1 when Windows
+  still had the files in memory. The first scan after a start took up to 30% less; on two of the five hardly any less.
+- The search through user folders is now compiled and looks in several folders at once.
+- Drivers, signatures and the makers of programs are read several at a time instead of one by one.
+- Windows' PowerShell logs are read without writing out the message of every entry.
+- The log and the improvement file say how many seconds each part of a scan took.
+
 ## 2.12.1
 
 - **Fewer false alarms**, found on a PC full of developer tools. Thunderbird's own password file, portable browsers and a freshly

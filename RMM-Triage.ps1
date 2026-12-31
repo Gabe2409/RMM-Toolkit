@@ -135,7 +135,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Scripts = 'scripts that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Scripts = 'scripts that ran'; Browser = 'browsers'; Alerts = 'browser history' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{
@@ -347,6 +347,7 @@ foreach ($r in ($uninstall | Where-Object { $_.DisplayName -and $_.InstallDate -
     $bait = -not $r.Publisher -and (Test-PatternMatch -Text $r.DisplayName -Patterns @($wl.lureFileNames))
     Add-Finding $(if ($bait) { 'Medium' } elseif (-not $r.Publisher) { 'Low' } else { 'Info' }) 'New program' "Installed $($r.InstallDate.ToString('yyyy-MM-dd')): $($r.DisplayName) $($r.DisplayVersion)" "Publisher: $(if ($r.Publisher) { $r.Publisher } else { 'none given' })"
 }
+Read-FactsAhead @($d['Events'] | Where-Object { $_.Id -eq 7045 } | ForEach-Object { Get-CommandTargetPath $_.Values[1] }) $since
 $managed = Test-ManagedPC -Watchlist $wl      # on a company's PC nothing is ticked that its own IT may have set
 foreach ($e in ($d['Events'] | Where-Object { $_.Id -eq 7045 })) {
     $image = $e.Values[1]; $path = Get-CommandTargetPath $image
@@ -380,6 +381,7 @@ foreach ($t in ($tasks | Where-Object { -not $_.IsMicrosoft -or $_.NetworkTrigge
 $netServices = @($d['NetServices'])
 foreach ($s in ($services | Where-Object { $netServices -contains $_.Name })) { $auto.Add([pscustomobject]@{ Kind = 'Service'; Name = $s.Name; Command = $s.PathName; Trigger = 'network connect'; Where = ''; Added = $null; Origin = $s }) }
 
+Read-FactsAhead @($auto | ForEach-Object { Get-CommandTargetPath $_.Command }) $since
 $ownStartup = @{}   # already reported with its remote tool
 foreach ($t in $found) { foreach ($x in $t.RunKeys) { $ownStartup["Startup entry|$($x.Name)"] = $t.Name }; foreach ($x in $t.Startup) { $ownStartup["Startup folder|$($x.Name)"] = $t.Name }; foreach ($x in $t.Tasks) { $ownStartup["Scheduled task|$($x.TaskPath)$($x.TaskName)"] = $t.Name } }
 $autoRows = [System.Collections.Generic.List[object]]::new()
@@ -516,7 +518,9 @@ if ($files) {
         Add-Finding $rate.Severity 'Download' "$($x.Name): $($rate.Why)" "$($x.FullName); saved $($x.CreationTime.ToString('yyyy-MM-dd HH:mm'))$(if ($from) { "; from $from" })$(if ($rate.Signer) { "; signed by $($rate.Signer)" }); SHA256 $($downloads[-1].Sha256)" -Fix (New-FileFix $x.FullName -On:($rate.Severity -eq 'High'))
     }
     # New programs and scripts elsewhere: one line per folder so an installer doesn't flood the list
-    $newRows = @(foreach ($x in ($files.NewPrograms | Sort-Object CreationTime -Descending | Select-Object -First 500)) {
+    $newest = @($files.NewPrograms | Sort-Object CreationTime -Descending | Select-Object -First 500)
+    Read-IdentitiesAhead @($newest | Where-Object { $_.Extension -in '.exe', '.msi', '.scr' } | ForEach-Object { $_.FullName })
+    $newRows = @(foreach ($x in $newest) {
         $id = if ($x.Extension -in '.exe', '.msi', '.scr') { Get-FileIdentity $x.FullName }
         [pscustomobject]@{ Folder = $x.DirectoryName; Name = $x.Name; Created = $x.CreationTime; SizeKB = [Math]::Round($x.Length / 1KB); Signer = $(if ($id -and $id.Signer) { $id.Signer } else { '' }); Product = $(if ($id) { $id.Product }) }
     })
@@ -646,7 +650,9 @@ if ($abuse) { $abuse | Set-Content -Path (Join-Path $out 'abuse-report.txt') -En
 
 $report = Join-Path $out 'report.html'
 $pc = @(if ($computer) { "$($computer.Manufacturer) $($computer.Model)".Trim(); $computer.System; if ($computer.UserName) { "signed in: $($computer.UserName -replace '^.*\\')" } }) -join ', '
-Write-ToolkitResult -Folder $out -Tool Triage -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
+$took = Get-StepSeconds; foreach ($x in ($read.Seconds.GetEnumerator() | Where-Object { $_.Value -ge 0.5 } | Sort-Object Value -Descending)) { $took[[string]$labels[$x.Key]] = $x.Value }
+Write-TriageLog "Seconds: $(($took.Keys | ForEach-Object { "$_ $($took[$_])" }) -join ', ')"
+Write-ToolkitResult -Folder $out -Tool Triage -Seconds $took -ExitCode $code -Verdict @('Green', 'Amber', 'Red')[$code] -Instances $scInstances -TrustedHosts $trustedHosts -Tools $toolRows `
     -Sessions ($sessions | Select-Object -First 200) -Connections $connections -Findings $sorted -Timeline @($timeline | Select-Object -Last 300) -Story $story -Blockable $blockable -Since $compared -Days ([int][Math]::Floor(((Get-Date) - $since).TotalDays)) -Parts $parts -NextStep $next[0] -NextAction $next[1] -About $pc -SummaryPath $report
 # The whole job on one page. The window writes it again when it is opened, with everything that was done since.
 [void](Write-JobReport -Folder $out -Results @(Get-ToolkitResults -OutputRoot $OutputRoot) -ConfigDir (Join-Path $PSScriptRoot 'config'))

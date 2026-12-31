@@ -134,7 +134,8 @@ function New-ImprovementData {
         $kind = switch ($r.Tool) { 'Triage' { 'Scan' } 'Cleanup' { if ($r.DryRun) { 'Preview' } else { 'Remove' } } 'Verify' { 'Verify' } 'Undo' { 'Undo' } 'Scanner' { 'Second opinion' } default { '*' } }
         $what = @(@($r.Targets) | Where-Object { $_ } | ForEach-Object { Get-ResultGroup $_ } | Select-Object -Unique)
         $said = @(Group-Rows @($x.Warnings | ForEach-Object { [pscustomobject][ordered]@{ Text = (& $text $_); Codes = @(Get-ErrorCodes $_) } }))
-        [pscustomobject][ordered]@{ Step = $kind; Toolkit = (& $version $r); What = $what; Result = (& $word $r.Verdict); ExitCode = [int]$r.ExitCode; Days = [int](Get-Prop $r 'Days'); Seconds = $x.Seconds; Warnings = $said }
+        $parts = [ordered]@{}; $p = Get-Prop $r 'Seconds'; if ($p) { foreach ($n in $p.PSObject.Properties) { $parts[(& $word $n.Name)] = [double]$n.Value } }
+        [pscustomobject][ordered]@{ Step = $kind; Toolkit = (& $version $r); What = $what; Result = (& $word $r.Verdict); ExitCode = [int]$r.ExitCode; Days = [int](Get-Prop $r 'Days'); Seconds = $x.Seconds; Parts = $parts; Warnings = $said }
     }
     # Each tool as the first scan saw it
     $seen = @{}

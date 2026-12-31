@@ -257,6 +257,7 @@ RMM-Toolkit\
 |-- Update-Toolkit.ps1          Looks for a new version and installs it.
 |-- Get-InstalledPrograms.ps1   Installed-program inventory from the registry.
 |-- lib\RMMToolkit.Common.psm1  Shared helpers, read-only.
+|-- lib\FileSweep.cs           The search through user folders, compiled by Windows when a scan starts. Read-only.
 |-- lib\RMMToolkit.Tools.psm1   Recognises and rates remote tools, reads session logs. Read-only.
 |-- lib\RMMToolkit.Settings.psm1 Checks settings and pasted commands, says how to fix them. Read-only.
 |-- lib\RMMToolkit.Hidden.psm1  Hidden startup places, device management, known attacks. Read-only.

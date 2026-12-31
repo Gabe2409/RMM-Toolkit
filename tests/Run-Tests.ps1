@@ -130,7 +130,7 @@ Write-ToolkitResult -Folder $tmp -Tool Triage -ExitCode 2 -Verdict Red -Instance
 $j = Get-Content -Raw (Join-Path $tmp 'result.json') | ConvertFrom-Json
 Remove-Item $tmp -Recurse -Force
 Assert-Equal ($null -eq $j.Findings[0].Fix) $true 'result: a finding without a fix says null'
-Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,Version,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Days,Parts,NextStep,NextAction,About,SummaryPath' 'result: all fields'
+Assert-Equal (($j.PSObject.Properties.Name) -join ',') 'Tool,Computer,Time,Version,ExitCode,Verdict,DryRun,Targets,Instances,Tools,Sessions,Connections,Findings,Timeline,Story,Blockable,Since,Days,Parts,NextStep,NextAction,About,Seconds,SummaryPath' 'result: all fields'
 Assert-Equal "$($j.Instances[0].ClientId) $($j.Instances[0].Trusted)" 'aaaa1111 True' 'result: single instance stays an array, trusted flag'
 Assert-Equal "$($j.Connections[0].Remote) $($j.Connections[0].State)" '1.2.3.4:443 Established' 'result: connection'
 Assert-Equal "$($j.Verdict) $($j.NextAction) $($j.ExitCode)" 'Red DryRun 2' 'result: verdict/next/exit'
@@ -365,10 +365,26 @@ if ($env:OS -eq 'Windows_NT') {      # the rule is about Windows paths
     $x = Invoke-FileSweep -Roots $u -BrowserDataNames @($wl.browserDataFileNames) -Since (Get-Date)
     Assert-Equal ($x.BrowserProfiles -join '|') "$u\Desktop\Portable\Data\profile\Default" 'password files: a portable browser is named once, and not as stolen'
     Assert-Equal (@($x.BrowserData | ForEach-Object { $_.FullName } | Sort-Object) -join '|') "$u\Desktop\loot\Login Data|$u\Downloads\Default\Login Data" 'password files: the two copies are the alarm, Thunderbird is not'
+    # The compiled search: what it takes, what it leaves, how deep, and where it stops
+    & $mk "$u\Downloads" 'old.exe' ''; [IO.File]::SetCreationTime("$u\Downloads\old.exe", (Get-Date).AddYears(-1)); & $mk "$u\Downloads" 'new.ZIP' ''; & $mk "$u\a\b\c" 'new.exe' ''; & $mk "$u\a\b\c\d" 'deep.exe' ''
+    & $mk "$u\node_modules" 'left.exe' ''; & $mk "$u\skip" 'left.exe' ''; & $mk "$u\a\HideUL" 'x.sys' ''; [void](cmd.exe /c mklink /J "$u\loop" "$u\a" 2>&1)
+    $x = Invoke-FileSweep -Roots $u, "$u\" -HidingNames '^HideUL' -ProgramNames '\.exe$' -ExcludePattern '\\skip\\' -Since (Get-Date).AddDays(-1) -Depth 3
+    $n = { param($l) (@($l | ForEach-Object { $_.FullName.Substring($u.Length + 1) }) -join ' ') }
+    Assert-Equal "$(& $n $x.NewPrograms) | $(& $n $x.DropPrograms) | $(& $n $x.Archives) | $(& $n $x.Hiding) | $(& $n $x.Drivers) | $($x.Truncated)" 'a\b\c\new.exe | Downloads\old.exe | Downloads\new.ZIP | a\HideUL | a\HideUL\x.sys | False' 'file search: new, old, too deep, left out, a folder that leads back'
+    Assert-Equal "$($x.NewPrograms[0].Extension) $($x.NewPrograms[0].Length) $($x.NewPrograms[0].CreationTime.Date -ge (Get-Date).Date.AddDays(-1))" '.exe 1 True' 'file search: size and date come along'
+    $x = Invoke-FileSweep -Roots $u -Since (Get-Date) -MaxFolders 2; Assert-Equal "$($x.Folders) $($x.Truncated)" '2 True' 'file search: stops at its limit and says so'
+    [IO.Directory]::Delete("$u\loop")
     Remove-Item -LiteralPath $u -Recurse -Force
     Remove-Item -LiteralPath $t0 -Recurse -Force
 }
 Assert-Equal (Get-BrowserDataPlace 'C:\Users\b\Downloads\Default') 'Loose' 'copied profile in Downloads: alarm'
+# Several files at once give the same answers as one by one
+$common = Get-Module RMMToolkit.Common; $some = @(Get-ChildItem (Join-Path $PSHOME '*') -Include '*.exe', '*.dll' | Select-Object -First 12 | ForEach-Object { $_.FullName }) + @($PSCommandPath, (Join-Path $PSHOME 'not-there.exe'))
+foreach ($with in 'Get-FileIdentity', 'Get-SignatureSummary') {
+    $look = { param($with, $some, [switch]$Ahead) $script:IdentityCache = @{}; $script:SignatureCache = @{}; if ($Ahead) { if ($with -eq 'Get-FileIdentity') { Read-IdentitiesAhead $some } else { Read-SignaturesAhead $some } }; "$($script:IdentityCache.Count + $script:SignatureCache.Count) read"; $some | ForEach-Object { & $with $_ } | ConvertTo-Json -Compress }
+    $one = @(& $common $look $with $some); $many = @(& $common $look $with $some -Ahead)
+    Assert-Equal "$($many[0]) $($many[1] -ceq $one[1]) $($one[1].Length -gt 100)" "$($some.Count - [int]($with -eq 'Get-FileIdentity')) read True True" "several files at once: $with"
+}
 $grp = { param($g) if ($g -eq 'S-1-5-32-544') { 'S-1-5-21-1-1001' } else { 'S-1-5-21-1-1002' } }; $acc = { param($name, $sid, $in = $grp) Test-ProgramAccount $name $sid @($wl.programAccounts) $in }
 Assert-Equal "$(& $acc 'CodexSandboxOffline' 'S-1-5-21-1-1005') $(& $acc 'openpgsvc' 'S-1-5-21-1-1005') $(& $acc 'helpdesk' 'S-1-5-21-1-1005')" 'True True False' 'hidden account: Codex and Odoo make their own'
 Assert-Equal "$(& $acc 'openpgsvc' 'S-1-5-21-1-1001') $(& $acc 'openpgsvc' 'S-1-5-21-1-1002') $(& $acc 'openpgsvc' 'S-1-5-21-1-1005' { throw 'x' })" 'False False False' 'hidden account: such a name helps nobody who is administrator, may use Remote Desktop, or when that is unknown'
@@ -859,7 +875,7 @@ $run44 = { param($name, $min, $tool, $verdict, $dry, $targets, $findings, $more 
 $f44 = { param($sev, $cat, $title, $detail = '', $fix = $null) [pscustomobject]@{ Severity = $sev; Category = $cat; Title = $title; Detail = $detail; Fix = $fix } }
 $find44 = @((& $f44 'High' 'Hiding' 'Tool that hides programs from the uninstall list: C:\Users\Zebra\HideUL.exe' "Created x; SHA256 $sum44. y" ([pscustomobject]@{ Id = 'fix:0123456789ab'; Kind = 'File'; Target = 'C:\Users\Zebra\HideUL.exe' })),
     (& $f44 'Medium' 'Files' 'New program or archive directly in Downloads: Quagga tax 2026.exe' "Modified x; SHA256 $('CD' * 32)"), (& $f44 'High' 'Zebra Quagga' 'Zebra Quagga'))
-$a44 = & $run44 'triage' 60 'Triage' 'Red' $false @() $find44 @{ Instances = @([pscustomobject]@{ Id = '00aa11bb22cc33dd'; CallbackHost = 'relay.quagga.example'; SessionType = 'Access'; Trusted = $false }); Tools = @([pscustomobject]@{ Key = 'anydesk'; Severity = 'High'; Why = 'running now'; Trusted = $false; Removable = $true; Running = $true }, [pscustomobject]@{ Key = 'zebra'; Severity = 'zebra'; Why = 'Quagga'; Trusted = $false; Removable = $false; Running = $false }) }
+$a44 = & $run44 'triage' 60 'Triage' 'Red' $false @() $find44 @{ Seconds = [ordered]@{ 'Reading the PC' = 11.2; 'Zebra Quagga' = 3.5 }; Instances = @([pscustomobject]@{ Id = '00aa11bb22cc33dd'; CallbackHost = 'relay.quagga.example'; SessionType = 'Access'; Trusted = $false }); Tools = @([pscustomobject]@{ Key = 'anydesk'; Severity = 'High'; Why = 'running now'; Trusted = $false; Removable = $true; Running = $true }, [pscustomobject]@{ Key = 'zebra'; Severity = 'zebra'; Why = 'Quagga'; Trusted = $false; Removable = $false; Running = $false }) }
 "2026-01-02 03:04:05 [WARN  ] The file C:\Users\Zebra\a.txt of Quagga is gone`r`n2026-01-02 03:04:05 [INFO  ] User Zebra`r`n2026-01-02 03:04:05 [ERROR ] Config error: Zebra 0x80070005 Fix the config files. Nothing was changed." | Set-Content "$a44/technician-log.txt" -Encoding UTF8
 $b44 = & $run44 'sc-cleanup' 50 'Cleanup' 'Red' $false @('sc:00aa11bb22cc33dd', 'sc:*') @()
 @([pscustomobject]@{ Time = 'x'; Step = 'Service'; Target = 'ScreenConnect Client (00aa11bb22cc33dd)'; Result = 'Removed'; Code = '' }, [pscustomobject]@{ Time = 'x'; Step = 'Folder'; Target = 'C:\Users\Zebra'; Result = 'FAILED: Zugriff auf Quagga verweigert'; Code = 'UnauthorizedAccessException 0x80070005' }, [pscustomobject]@{ Time = 'x'; Step = 'Zebra'; Target = 'Quagga'; Result = 'Zebra'; Code = 'Quagga' }) | Export-Csv "$b44/actions.csv" -NoTypeInformation -Encoding UTF8
@@ -873,6 +889,7 @@ $p44 = Save-ImprovementFile -OutputRoot $o44 -ToolkitRoot $kit44; $t44 = [IO.Fil
 Assert-Equal ([regex]::Matches($t44, "(?i)zebra|quagga|00aa11bb|10\.1\.|Users|0123456789ab$(if ($env:COMPUTERNAME) { "|$([regex]::Escape($env:COMPUTERNAME))" })").Count) 0 'improvement: no name, path, address or number of the PC in it'
 Assert-Equal "$($p44 -match 'improvement[\\/]improvement-[0-9a-f]{12}\.txt$') $((Split-Path -Parent (Split-Path -Parent $p44)) -eq $kit44)" 'True True' 'improvement: a file with a random name in the toolkit''s folder'
 Assert-Equal (@($j44.Steps | ForEach-Object { "$($_.Step)/$($_.Toolkit)/$($_.Result)/$($_.Seconds)" }) -join ' ') 'Scan/2.8.0/Red/60 Remove/2.8.0/Red/60 Verify/2.8.0/Red/60' 'improvement: what was done, with which version, how long'
+Assert-Equal ($j44.Steps[0].Parts | ConvertTo-Json -Compress) '{"Reading the PC":11.2,"*":3.5}' 'improvement: seconds of each part, by the toolkit''s own words'
 Assert-Equal (@($j44.Steps[0].Warnings | ForEach-Object { "$($_.Text) [$($_.Codes -join ',')]" }) -join ' ') '* [] Config error: * Fix the config files. Nothing was changed. [0x80070005]' 'improvement: warnings of the log without their contents'
 Assert-Equal (@($j44.Tools | ForEach-Object { "$($_.Tool)/$($_.Rating)/$($_.Why)" }) -join ' ') '*/*/* anydesk/High/running now' 'improvement: only tools that are on the public lists'
 Assert-Equal "$($j44.ScreenConnectClients[0].Server) $($j44.ScreenConnectClients[0].Removed)" 'own address True' 'improvement: ScreenConnect without its address'
@@ -1437,5 +1454,18 @@ $c49 = & $whole 'Cleanup' 50 'Green' $false @('ad-wavebrowser'); $c49.Findings =
 $l = New-JobReport -Results @((& $whole 'Triage' 60 'Amber' $false @() $ad49), $c49) -Computer 'PC1'
 Assert-Equal "$($l -match 'Verify to be sure\.') $($l -match 'Verify the removal\.') $($l -match 'Bookmarks of Wave Browser are on the desktop') $($l -match 'offline|estart')" 'True True True False' 'sheet: adware removed, no restart, where the bookmarks are'
 Assert-Equal ((Format-FixedList @('Chrome lets this site send notifications: https://a.test (pat)', 'Chrome lets this site send notifications: https://b.test (pat)', 'Chrome lets every site ask to send notifications (pat)', 'Chrome extension sends every search to q.test: Quick: Find (pat)', 'Edge searches with Quick (q.test) (pat)', 'Proxy set')) -join ' / ') 'Chrome extension removed: Quick: Find (pat) / Hijacked search in Edge removed: Quick (q.test) (pat) / Proxy set / 2 pop-up sites removed / Website notifications turned off in Chrome' 'sheet: one line per extension, only a number for the sites'
+
+# 50. Everything the scan reads has a name of its own: progress, log and result.json use it, and Windows PowerShell can't read a result with an empty name
+$src50 = [IO.File]::ReadAllText((Join-Path $root 'RMM-Triage.ps1')); $line50 = [regex]::Match($src50, '(?ms)^\$labels = @\{(.+?)^Write-ToolkitProgress').Groups[1].Value
+$name50 = @{}; foreach ($m in [regex]::Matches($line50, "(\w+) = '([^']+)'")) { $name50[$m.Groups[1].Value] = $m.Groups[2].Value }
+$work50 = @((Get-ToolSnapshotWork).Keys) + @([regex]::Matches($src50, "\`$work\['(\w+)'\]") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+Assert-Equal "$($work50.Count -gt 30) $(@($work50 | Where-Object { -not $name50[$_] }) -join ' ') $(@($name50.Values | Select-Object -Unique).Count -eq $name50.Count)" 'True  True' 'scan: every part that is read has its own name'
+
+# 51. Reading a Windows log without the messages gives the same entries as Get-WinEvent, and nothing for a log that isn't there
+if ($env:OS -eq 'Windows_NT') {
+    $from51 = (Get-Date).AddDays(-30); $a51 = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7036, 7040, 6005, 6013, 1; StartTime = $from51 } -MaxEvents 200 -ErrorAction SilentlyContinue | Group-Object Id | Sort-Object Count)[-1].Group
+    $b51 = @(Read-LogEvent 'System' $a51[0].Id -Since $from51 -Max $a51.Count)
+    Assert-Equal "$($a51.Count -gt 0) $(($b51 | ForEach-Object { $_.RecordId }) -join ' ') $(@(Read-LogEvent 'No-Such-Log/Here' 1 -Since $from51).Count) $(@(Read-LogEvent 'System' $a51[0].Id -Since (Get-Date).AddDays(1)).Count)" "True $(($a51 | ForEach-Object { $_.RecordId }) -join ' ') 0 0" 'log entries without their messages: the same ones, newest first'
+}
 
 if ($fail) { Write-Host "`n$fail test(s) failed\" -ForegroundColor Red; exit 1 } else { Write-Host "`nAll tests passed" -ForegroundColor Green }

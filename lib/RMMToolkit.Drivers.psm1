@@ -113,10 +113,15 @@ function Get-DriverFindings {
     # Every driver Windows knows, whether it runs or not. Compared by content: names prove nothing.
     $running = @{}; foreach ($x in (Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue)) { $running[$x.Name] = [string]$x.State }
     $root = 'SYSTEM\CurrentControlSet\Services'; $filters = $null; $checked = @{}
-    foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
+    $drivers = @(foreach ($n in (Get-RegSubKeyNames HKLM $root)) {
         $v = Get-RegValues HKLM "$root\$n"
         if (-not $v -or [int]$v['Type'] -notin 1, 2) { continue }
-        $path = Resolve-DriverPath $v['ImagePath'] $n; if (-not [IO.File]::Exists($path)) { continue }
+        $path = Resolve-DriverPath $v['ImagePath'] $n; if ([IO.File]::Exists($path)) { [pscustomobject]@{ Name = $n; Values = $v; Path = $path } }
+    })
+    # Several hundred files, and the disk is what takes long when none of them was read since the PC started
+    try { Import-FileTools; [RmmToolkit.FileReader]::Warm([string[]]@($drivers | ForEach-Object { $_.Path } | Select-Object -Unique), 60MB) } catch { Write-Verbose "Read one by one instead: $($_.Exception.Message)" }
+    foreach ($x in $drivers) {
+        $n = $x.Name; $v = $x.Values; $path = $x.Path
         if (-not $checked.ContainsKey($path)) { $checked[$path] = Find-BadDriver $path }
         $hit = $checked[$path]; if (-not $hit) { continue }
         if ($null -eq $filters) { $filters = Get-FilterDrivers }
