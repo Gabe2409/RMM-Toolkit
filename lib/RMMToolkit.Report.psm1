@@ -258,6 +258,7 @@ function Format-FixedList([string[]]$Titles) {
         elseif ($t -match '^(\w[\w ]*?) searches with (.+)$') { "Hijacked search in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) (?:opens at start:|has the start page) (.+)$') { "Start page in $($Matches[1]) removed: $($Matches[2])" }
         elseif ($t -match '^(\w[\w ]*?) still hijacked after the cleaning\? .+ (\(.+\))$') { "$($Matches[1]) started afresh, with bookmarks and saved passwords $($Matches[2])" }
+        elseif ($t -match '^Virus protection \(Defender real-time\) is off$') { 'Virus protection switched back on' }
         elseif ($t -match '^Possible remote tool in .*\\([^\\]+)$') { "Unknown remote tool removed: $($Matches[1])" }
         elseif ($t -match '^([A-Za-z]+:\S+) in [A-Za-z]:\\(?:.*\\)?([^\\]+)$') { "Malware removed: $($Matches[2]) ($($Matches[1]))" }
         else { $t }

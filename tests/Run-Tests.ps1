@@ -1378,6 +1378,7 @@ $u43 = @(Select-UnknownRemote -Processes @((& $pr 10 'C:\ProgramData\X\a.exe'), 
     -Connections @((& $co 10 '203.0.113.5'), (& $co 10 '203.0.113.6'), (& $co 11 '203.0.113.5'), (& $co 12 '203.0.113.5'), (& $co 13 '203.0.113.5'), (& $co 14 '192.168.1.5'), (& $co 15 '203.0.113.5' 'Listen'), (& $co 99 '203.0.113.5')) `
     -Starts @([pscustomobject]@{ Path = 'c:\programdata\x\A.exe'; What = "service 'X'" }, [pscustomobject]@{ Path = 'C:\Tool\known.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\d.exe'; What = 't' }, [pscustomobject]@{ Path = 'C:\App\e.exe'; What = 't' }) -Known 13)
 Assert-Equal (($u43 | ForEach-Object { "$($_.Path) $($_.What)" }) -join '; ') "C:\ProgramData\X\a.exe service 'X'; C:\ProgramData\X\sub\b.exe service 'X'" 'unknown remote tool: starts by itself and is connected to the internet, also through a helper next to it'
+Assert-Equal "$(Format-FixedList 'Virus protection (Defender real-time) is OFF')" 'Virus protection switched back on' 'sheet: says what was done, not what was wrong'
 Assert-Equal "$(Format-FixedList 'Possible remote tool in C:\ProgramData\X\a.exe')" 'Unknown remote tool removed: a.exe' 'unknown remote tool: on the sheet'
 Assert-Equal (@(foreach ($h in '139.59.32.221', '139.59.32.22', 'dr.updateeasy.online', 'updateeasy.online.example') { Test-HostListed $h @($cfg.Watchlist.knownBadHosts) }) -join ' ') 'True False True False' 'known-bad: servers of InfraSync'
 
