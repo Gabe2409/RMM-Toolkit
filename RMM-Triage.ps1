@@ -135,7 +135,7 @@ if (-not $SkipFileSweep) {
 }
 $labels = @{ Services = 'services'; Processes = 'running programs'; Uninstall = 'installed programs'; Msi = 'installer records'; Tasks = 'scheduled tasks'; RunKeys = 'startup entries'; Startup = 'startup folder'; Connections = 'network connections'
     Computer = 'computer details'; SafeMode = 'Safe Mode services'; NetServices = 'network-started services'; Logon = 'sign-in settings'; Wmi = 'WMI startup'; Accounts = 'accounts'; Defender = 'Microsoft Defender'; Detections = 'Defender history'
-    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Scripts = 'scripts that ran'; Browser = 'browsers' }
+    Sessions = 'remote session history'; Opened = 'recently opened files'; BuiltIn = 'Windows remote access'; Events = 'event logs'; Files = 'user folders'; Settings = 'Windows and browser settings'; Hidden = 'hidden startup places'; Management = 'device management'; Rules = 'blocked programs'; Drivers = 'drivers'; Typed = 'typed commands'; Ran = 'programs that ran'; Scripts = 'scripts that ran'; Browser = 'browsers'; Alerts = 'browser history' }
 Write-ToolkitProgress 3 'Reading the PC'
 $hives = if ($isAdmin) { Mount-UserHives }      # copies, so users who aren't signed in are read too
 $read = Invoke-ParallelCollect -Work $work -Modules $modules -TimeoutSeconds 180 -Arguments @{

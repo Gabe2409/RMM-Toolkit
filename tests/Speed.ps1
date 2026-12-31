@@ -39,7 +39,7 @@ Measure-Scan 'as it is, again' $root
 foreach ($t in ($Threads -split ',' | Where-Object { $_ })) {
     $kit = Join-Path $work "kit$t"; [void](New-Item -ItemType Directory $kit -Force)
     foreach ($x in 'RMM-Triage.ps1', 'lib', 'config') { Copy-Item (Join-Path $root $x) $kit -Recurse }
-    $f = "$kit\lib\RMMToolkit.Common.psm1"; $s = [IO.File]::ReadAllText($f); $n = [regex]::Replace($s, '(?m)^(\s+\[int\]\$Threads = ).+?,(\s+#.*)?$', "`${1}$t,")
+    $f = "$kit\lib\RMMToolkit.Common.psm1"; $s = [IO.File]::ReadAllText($f); $n = [regex]::Replace($s, '(?m)^(\s+\[int\]\$Threads = ).+,(\r?)$', "`${1}$t,`$2")
     if ($n -eq $s) { throw 'The number of threads was not found in the module' }
     [IO.File]::WriteAllText($f, $n); Measure-Scan "$t threads" $kit
 }
@@ -52,5 +52,14 @@ Get-Time "who made $($programs.Count / 4) programs, one by one" { foreach ($p in
 Get-Time 'the same number of others at once' { Read-FilesAhead (& $part 1) -With Get-FileIdentity }
 Get-Time "signature of $($programs.Count / 4) programs, one by one" { foreach ($p in (& $part 2)) { [void](Get-SignatureSummary $p) } }
 Get-Time 'the same number of others at once' { Read-FilesAhead (& $part 3) -With Get-SignatureSummary }
+$cfg = Import-ToolkitConfig -ConfigDir (Join-Path $root 'config')
+$c = $null; Get-Time 'services, programs, tasks' { $script:c = Invoke-ParallelCollect -Work (Get-ToolSnapshotWork) -Modules @("$lib\RMMToolkit.Common.psm1", "$lib\RMMToolkit.Tools.psm1") }
+$snap = New-ToolSnapshot -Collected $c -Files @(Get-LooseProgramPaths | Select-Object -First 300)
+Get-Time 'folders of remote tools' { "$(@(Find-ToolFolders -Index $cfg.Index).Count) found" }
+foreach ($n in 'which remote tools are here', 'again, every file known') { Get-Time $n { "$(@(Resolve-RemoteTools -Snapshot $snap -Index $cfg.Index -Catalog $cfg.Catalog).Count) found" } }
+foreach ($q in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'Files') {
+    $one = $snap.PSObject.Copy(); foreach ($x in 'Services', 'Processes', 'Uninstall', 'Msi', 'Tasks', 'RunKeys', 'Startup', 'Files', 'Connections') { if ($x -ne $q) { $one.$x = @() } }
+    Get-Time "again, only $q" { [void](Resolve-RemoteTools -Snapshot $one -Index $cfg.Index -Catalog $cfg.Catalog); $one.$q.Count }
+}
 Remove-Item $work -Recurse -Force      # made above
 Say "`nAll checks passed"
