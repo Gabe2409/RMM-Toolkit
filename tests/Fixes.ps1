@@ -321,6 +321,7 @@ Use-Window $ui {
     Check (-not @(& $state $true -Undone)) "window: undone again ($title)"
 }
 # Leave the PC clean for whatever is tested on it next
+foreach ($n in 'CodexSandboxOnline', 'openpgsvc') { Remove-LocalUser $n; Remove-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' $n }
 $c = Invoke-Toolkit 'RMM-Fix.ps1' "-Id $all -Force"; & $log $c
 Check ($c.Exit -eq 0 -and -not @(& $state $false)) "at the end: everything is put right for good (exit $($c.Exit))"
 if ($dns -and $byHand -eq '') { Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ResetServerAddresses }
